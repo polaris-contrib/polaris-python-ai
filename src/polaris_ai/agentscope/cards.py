@@ -17,8 +17,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+
+from polaris_ai.a2a._card import A2A_VERSION_10, prepare_agent_card
 
 try:
     from a2a.types import (
@@ -43,6 +45,21 @@ def _agent_skill(skill) -> AgentSkill:
     return AgentSkill(id=name, name=name, description=description, tags=["polaris"])
 
 
+def _capabilities(
+    *,
+    streaming: bool,
+    push_notifications: bool | None,
+    extended_agent_card: bool | None,
+    extensions,
+) -> AgentCapabilities:
+    return AgentCapabilities(
+        streaming=streaming,
+        push_notifications=bool(push_notifications),
+        extended_agent_card=bool(extended_agent_card),
+        extensions=list(extensions or ()),
+    )
+
+
 def build_agent_card(
     *,
     name: str,
@@ -56,6 +73,15 @@ def build_agent_card(
     input_modes: Sequence[str] = ("text/plain",),
     output_modes: Sequence[str] = ("text/plain",),
     streaming: bool = True,
+    push_notifications: bool | None = None,
+    extended_agent_card: bool | None = None,
+    extensions: Sequence | None = None,
+    provider=None,
+    documentation_url: str = "",
+    icon_url: str = "",
+    security_schemes: Mapping | None = None,
+    security_requirements: Sequence | None = None,
+    signatures: Sequence | None = None,
 ) -> AgentCard:
     """Build a native A2A card while preserving framework-owned types."""
     if not isinstance(name, str) or not name.strip():
@@ -83,11 +109,59 @@ def build_agent_card(
         description=description,
         version=version,
         supported_interfaces=selected_interfaces,
-        capabilities=AgentCapabilities(streaming=streaming),
+        capabilities=_capabilities(
+            streaming=streaming,
+            push_notifications=push_notifications,
+            extended_agent_card=extended_agent_card,
+            extensions=extensions,
+        ),
         default_input_modes=list(input_modes),
         default_output_modes=list(output_modes),
         skills=[_agent_skill(skill) for skill in skills],
+        provider=provider,
+        documentation_url=documentation_url,
+        icon_url=icon_url,
+        security_schemes=dict(security_schemes or {}),
+        security_requirements=list(security_requirements or ()),
+        signatures=list(signatures or ()),
     )
+
+
+@dataclass(frozen=True)
+class PolarisAgentCardDocument:
+    """A native card, its exact registration payload and instance identity."""
+
+    card: AgentCard
+    payload: str
+    a2a_version: str = A2A_VERSION_10
+    host: str = ""
+
+
+def build_agent_card_document(**kwargs) -> PolarisAgentCardDocument:
+    """Build and validate one card for registration."""
+    card = build_agent_card(**kwargs)
+    prepared = prepare_agent_card(card)
+    return PolarisAgentCardDocument(
+        card=card,
+        payload=prepared.payload,
+        a2a_version=prepared.a2a_version,
+        host=prepared.host,
+    )
+
+
+def listener_url(host: str, port: int, *, path: str = "/", scheme: str = "http") -> str:
+    """Build one interface URL from an already listening endpoint."""
+    if not isinstance(host, str) or not host.strip():
+        raise ValueError("listener host is required")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("listener port must be an integer in 1..65535")
+    if scheme not in ("http", "https"):
+        raise ValueError("listener scheme must be http or https")
+    if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+        raise ValueError("listener path must be an absolute path")
+    if "?" in path or "#" in path:
+        raise ValueError("listener path must not contain a query or fragment")
+    return f"{scheme}://{host}:{port}{path}"
 
 
 @dataclass(frozen=True)
@@ -101,19 +175,64 @@ class PolarisAgentCardTemplate:
     input_modes: tuple[str, ...] = ("text/plain",)
     output_modes: tuple[str, ...] = ("text/plain",)
     streaming: bool = True
+    push_notifications: bool | None = None
+    extended_agent_card: bool | None = None
+    extensions: tuple = field(default_factory=tuple)
+    provider: object = None
+    documentation_url: str = ""
+    icon_url: str = ""
+    security_schemes: Mapping | None = None
+    security_requirements: tuple = field(default_factory=tuple)
+    signatures: tuple = field(default_factory=tuple)
     skills: tuple = field(default_factory=tuple)
 
-    def build(self, name: str, url: str, *, skills: Sequence = ()) -> AgentCard:
+    def _options(self, skills: Sequence) -> dict:
         selected = tuple(skills) if skills else self.skills
-        return build_agent_card(
-            name=name,
-            url=url,
-            description=self.description,
-            version=self.version,
-            protocol_binding=self.protocol_binding,
-            protocol_version=self.protocol_version,
-            skills=selected,
-            input_modes=self.input_modes,
-            output_modes=self.output_modes,
-            streaming=self.streaming,
+        return {
+            "description": self.description,
+            "version": self.version,
+            "protocol_binding": self.protocol_binding,
+            "protocol_version": self.protocol_version,
+            "skills": selected,
+            "input_modes": self.input_modes,
+            "output_modes": self.output_modes,
+            "streaming": self.streaming,
+            "push_notifications": self.push_notifications,
+            "extended_agent_card": self.extended_agent_card,
+            "extensions": self.extensions,
+            "provider": self.provider,
+            "documentation_url": self.documentation_url,
+            "icon_url": self.icon_url,
+            "security_schemes": self.security_schemes,
+            "security_requirements": self.security_requirements,
+            "signatures": self.signatures,
+        }
+
+    def build(self, name: str, url: str, *, skills: Sequence = ()) -> AgentCard:
+        return build_agent_card(name=name, url=url, **self._options(skills))
+
+    def build_document(
+        self,
+        name: str,
+        url: str,
+        *,
+        skills: Sequence = (),
+    ) -> PolarisAgentCardDocument:
+        return build_agent_card_document(name=name, url=url, **self._options(skills))
+
+    def build_from_listener(
+        self,
+        name: str,
+        host: str,
+        port: int,
+        *,
+        path: str = "/",
+        scheme: str = "http",
+        skills: Sequence = (),
+    ) -> PolarisAgentCardDocument:
+        """Build a registration document from a ready listener."""
+        return self.build_document(
+            name,
+            listener_url(host, port, path=path, scheme=scheme),
+            skills=skills,
         )

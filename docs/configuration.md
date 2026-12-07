@@ -201,6 +201,8 @@ true false 1 0 yes no on off
 | `list_limit` | `50` | `POLARIS_AI_SKILL_LIST_LIMIT` | 分页大小，必须大于 0 |
 | `max_skills` | `100` | `POLARIS_AI_SKILL_MAX_SKILLS` | 最大加载数量，必须大于 0 |
 | `refresh_interval` | `30.0` | `POLARIS_AI_SKILL_LIST_REFRESH_INTERVAL_SECONDS` | 列表缓存秒数，0 表示不缓存 |
+| `failure_threshold` | 空 | `POLARIS_AI_SKILL_FAILURE_THRESHOLD` | 一批加载可容忍的失败数；空表示跳过失败项，`0` 表示首个失败终止，`N` 表示最多容忍 `N` 个 |
+| `cache_max_age` | `0.0` | `POLARIS_AI_SKILL_CACHE_MAX_AGE_SECONDS` | 已安装目录的最大年龄秒数，0 表示不按年龄刷新 |
 | `mounted_enabled` | `False` | `POLARIS_AI_MOUNTED_SKILL_ENABLED` | 只读取服务挂载的 Skill |
 | `mounted_service_name` | 空 | `POLARIS_AI_MOUNTED_SKILL_SERVICE` | 挂载服务名 |
 | `attach_to_agent` | `True` | `POLARIS_AI_SKILL_ATTACH_TO_AGENT` | Runtime 创建 Agent 时挂载 Skill Toolkit 和刷新中间件 |
@@ -223,8 +225,12 @@ Skill 行为：
 - 挂载名按第一个冒号解析为 `namespace:skillName`。
 - 版本优先级：挂载版本、配置版本、服务端 active 版本。
 - 固定版本按 `(name, version)` 缓存。
+- 缓存命中时检查安装目录和 `SKILL.md`；目录缺失或内容损坏会重新下载并原子替换。
+- `cache_max_age > 0` 时，超过年龄的缓存会刷新；刷新失败保留最近一次可用安装。
+- `SkillDownloadResponse.loaded_from_file=True` 表示内容来自 SDK 本地备份，会记录为离线归档安装。
 - 空版本每次重新确认 active 版本，并按服务端返回实际版本物化缓存。
 - ZIP 支持平铺或单一顶层目录，限制 64MiB、2048 项，拒绝路径越界、链接和重复条目。
+- 一批加载默认跳过失败项并继续；配置 `failure_threshold` 后按阈值终止，全部失败时显式报错。
 - Skill 写、删除和上传不支持。
 
 ## 7. A2A 配置
@@ -240,6 +246,8 @@ Skill 行为：
 | `registry.ttl` | `5` | `POLARIS_AI_A2A_TTL` | 自动心跳 TTL，正整数秒 |
 | `registry.registration_port` | `1` | `POLARIS_AI_A2A_REGISTRATION_PORT` | 实例注册身份端口，范围 1..65535 |
 | `discovery.enabled` | `True` | `POLARIS_AI_A2A_DISCOVERY_ENABLED` | 创建 A2A resolver |
+| `discovery.fallback_ttl` | `30.0` | `POLARIS_AI_A2A_FALLBACK_TTL_SECONDS` | 发现失败时允许复用最近成功卡片的秒数 |
+| `discovery.max_callers` | `1024` | `POLARIS_AI_A2A_MAX_CALLERS` | caller 状态总量上限，超过后淘汰最久未使用项 |
 
 `service_token` 用于注册、心跳和反注册。它和 connector token 独立，可以为空；服务端是否允许
 空 token 由注册中心鉴权策略决定。
@@ -255,11 +263,16 @@ Skill 行为：
 - 同 IP 并行版本必须使用不同 `registration_port`。
 - 注册失败会回滚本次唯一实例。
 - 反注册失败保留在 `registered`，可以再次关闭重试。
-- Resolver 每次查询健康实例，按 `host:port` 保持粘性。
-- 实例移除、不健康、隔离或卡片失效时切换。
-- 查询失败时可复用最近一次成功卡片。
-- `PolarisA2AAgent` 在网络失败且尚未收到远端事件时重建客户端。
-- 官方 `A2AClientTimeoutError` 按 timeout 指标上报。
+- Resolver 按 `(protocol binding, agent)` 隔离状态，每个 `caller_key` 有独立粘性实例；未传时使用 `default`。
+- 支持的 binding 为 `JSONRPC`、`HTTP+JSON`；显式 binding 只选择匹配接口，未指定时按卡片顺序选择首个可调用接口。
+- 实例校验三键齐全、`ai-agent-name == AgentCard.name == service`、接口 host 与实例 host 一致、业务版本一致、schema 版本合法。
+- 首次选择按 instanceId 稳定排序，并用 caller key 的 FNV-1a 散列取模；同一 caller 优先沿用健康实例。
+- 成功空发现、坏卡片、实例隔离/离线或 binding 不再支持时清除受影响状态；只有超时、网络和服务端错误可复用最近成功卡片。
+- fallback 命中不续期，超过 `fallback_ttl` 后返回 `AgentCardNotFoundError`。
+- `PolarisA2AAgent` 每次调用前刷新发现结果，比较实例、接口和卡片内容；相同则复用客户端，变化则重建并保持业务错误不切换。
+- 网络失败且尚未收到远端事件时，跳过失败实例并优先使用兼容副本；单实例服务允许最后重试该实例。
+- 调用上报使用本次实际尝试的注册实例身份；官方 `A2AClientTimeoutError` 按 timeout 指标上报。
+- `PolarisA2AAgent` 支持 `caller_key`、`protocol_binding` 和 `refresh_interval`（0 表示每次调用都刷新）。
 
 ## 8. MCP 配置
 
@@ -271,6 +284,7 @@ Skill 行为：
 | `protocol_version` | 空 | `POLARIS_AI_MCP_PROTOCOL_VERSION` | 允许的协议版本，可逗号分隔 |
 | `scheme` | 空 | `POLARIS_AI_MCP_SCHEME` | `http/https`；空时使用实例 metadata |
 | `timeout` | `30.0` | `POLARIS_AI_MCP_TIMEOUT` | MCP HTTP 超时秒数 |
+| `idle_timeout` | `0.0` | `POLARIS_AI_MCP_IDLE_TIMEOUT_SECONDS` | Runtime 自动回收空闲连接的秒数，0 表示关闭 |
 | `filter_contract` | `True` | `POLARIS_AI_MCP_FILTER_CONTRACT` | 按服务契约禁用 Tool |
 | `headers` | 空 | `POLARIS_AI_MCP_HEADERS` | 逗号分隔的 `name=value` |
 | `caller_service` | 空 | `POLARIS_AI_MCP_CALLER_SERVICE` | 调用指标中的 caller service |
@@ -282,11 +296,20 @@ MCP 行为：
 - 支持 `mcp-streamable-http` 和 `mcp-sse`。
 - 从 metadata 读取协议版本、endpoint path 和 scheme。
 - SSE 使用有状态连接，streamable HTTP 使用无状态配置。
-- ClientPool 通过 watch 感知实例变化。
-- 池 key 包含 endpoint、transport、实例版本、MCP 协议版本和禁用 Tool 集合。
-- 契约或版本变化会原子重建客户端。
-- 关闭与手动 refresh 使用同一锁，关闭后不会重新装入客户端。
+- `async_create_toolkit_client()` 返回稳定的逻辑客户端，Toolkit 只绑定一次，底层连接可随副本切换。
+- 候选副本完成初始化和 `tools/list` 后，比较 Tool 名称、描述、input/output Schema；键序变化不算差异，重复名称或不兼容定义会被拒绝。
+- 切换后新调用走新副本，在途调用保留原连接直到结束；失败调用只上报本次结果，不自动重放有副作用的 Tool。
+- ClientPool 通过 watch 感知实例变化；池 key 包含 endpoint、transport、实例版本、MCP 协议版本和禁用 Tool 集合。
+- 契约或版本变化会原子重建客户端；关闭与手动 refresh 使用同一锁，关闭后不会重新装入客户端。
+- `idle_timeout > 0` 时 Runtime 回收空闲物理连接和发现订阅，保留逻辑客户端和已发布 Tool；下次调用重新发现并校验。
+- 多个 Toolkit 共享同一逻辑客户端时使用 `retain()`/`release()` 计数，最后一个引用释放后才关闭连接池。
+- 本地 stdio 使用 `PolarisStdioMCPClient` 或 `runtime.create_stdio_client()`，只管理子进程启动、超时和关闭，不构造 Polaris 网络实例。
 - MCP Tool 调用按原 Tool 名和 `instance_type="mcp"` 上报。
+
+### 8.1 完整 MCP 契约
+
+完整 Tools/Resources/Prompts 契约上报和查询依赖 Core SDK 的服务契约模型扩展。当前扩展继续使用最小契约和
+`filter_contract`；在目标部署验证完整字段前，不要假设契约响应一定包含禁用状态。
 
 ## 9. AI 日志配置
 
@@ -369,7 +392,25 @@ Warning 聚合期结束后的下一条日志会附带：
 AgentScope `"as"` logger 是进程级全局对象。同一进程同一时刻只允许一个活动 Runtime 启用
 `capture_agentscope`，且不会调用 `agentscope.setup_logger()`。
 
-## 10. 环境变量总表
+## 10. AI 指标
+
+`polaris_ai.metrics.get_ai_metrics()` 提供进程内计数器，Runtime、A2A、MCP 和 Skill 自动上报：
+
+| 计数器 | 标签 | 说明 |
+| --- | --- | --- |
+| `a2a_discovery_total` | `namespace`、`service`、`binding`、`reason` | A2A 发现成功或失败 |
+| `a2a_invalid_instance_total` | `namespace`、`service`、`reason` | 坏卡片、host/version 不符等被跳过的实例 |
+| `a2a_fallback_total` | `namespace`、`service`、`binding` | 使用最近成功卡片 |
+| `a2a_fallback_expired_total` | `namespace`、`service`、`binding` | fallback 超过 TTL |
+| `a2a_instance_switch_total` | `namespace`、`service`、`binding` | 粘性实例切换 |
+| `a2a_retry_total` | `service`、`binding` | 网络失败后的客户端重建 |
+| `mcp_replica_switch_total` | `service` | MCP 副本切换 |
+| `mcp_replica_rejected_total` | `service`、`reason` | 不兼容或初始化失败的副本 |
+| `skill_load_failure_total` | `namespace`、`skill`、`reason` | Skill 加载失败 |
+
+标签不包含 `caller_key`、完整 URL 或 AgentCard 内容。`PolarisAIMetrics.snapshot()` 返回当前计数副本。
+
+## 11. 环境变量总表
 
 ### 连接
 
@@ -395,6 +436,8 @@ AgentScope `"as"` logger 是进程级全局对象。同一进程同一时刻只�
 | `POLARIS_AI_SKILL_LIST_LIMIT` | 分页大小 |
 | `POLARIS_AI_SKILL_MAX_SKILLS` | 最大数量 |
 | `POLARIS_AI_SKILL_LIST_REFRESH_INTERVAL_SECONDS` | 列表刷新间隔 |
+| `POLARIS_AI_SKILL_FAILURE_THRESHOLD` | 一批加载的失败阈值 |
+| `POLARIS_AI_SKILL_CACHE_MAX_AGE_SECONDS` | 已安装目录刷新年龄 |
 | `POLARIS_AI_MOUNTED_SKILL_ENABLED` | 挂载模式 |
 | `POLARIS_AI_MOUNTED_SKILL_SERVICE` | 挂载服务名 |
 | `POLARIS_AI_SKILL_ATTACH_TO_AGENT` | 自动接入 Agent |
@@ -410,6 +453,9 @@ AgentScope `"as"` logger 是进程级全局对象。同一进程同一时刻只�
 | `POLARIS_AI_A2A_REGISTRY_ENABLED` | 注册开关 |
 | `POLARIS_AI_A2A_DISCOVERY_ENABLED` | 发现开关 |
 | `POLARIS_AI_A2A_TTL` | 心跳 TTL |
+| `POLARIS_AI_A2A_REGISTRATION_PORT` | 实例注册身份端口 |
+| `POLARIS_AI_A2A_FALLBACK_TTL_SECONDS` | fallback 有效秒数 |
+| `POLARIS_AI_A2A_MAX_CALLERS` | caller 状态总量上限 |
 
 ### MCP
 
@@ -419,6 +465,7 @@ AgentScope `"as"` logger 是进程级全局对象。同一进程同一时刻只�
 | `POLARIS_AI_MCP_PROTOCOL_VERSION` | 协议版本 |
 | `POLARIS_AI_MCP_SCHEME` | HTTP scheme |
 | `POLARIS_AI_MCP_TIMEOUT` | 请求超时 |
+| `POLARIS_AI_MCP_IDLE_TIMEOUT_SECONDS` | 空闲连接回收秒数 |
 | `POLARIS_AI_MCP_FILTER_CONTRACT` | 契约过滤 |
 | `POLARIS_AI_MCP_HEADERS` | headers |
 | `POLARIS_AI_MCP_CALLER_SERVICE` | caller service |
@@ -454,7 +501,7 @@ AgentScope `"as"` logger 是进程级全局对象。同一进程同一时刻只�
 | `POLARIS_LOG_LEVEL` | Core SDK 日志级别 |
 | `POLARIS_LOG_PATH` | Core SDK 日志路径 |
 
-## 11. 环境变量示例
+## 12. 环境变量示例
 
 ```bash
 export POLARIS_AI_ADDRESS=127.0.0.1:8091
@@ -486,7 +533,7 @@ runtime = PolarisAgentRuntime(
 )
 ```
 
-## 12. 直接使用适配器
+## 13. 直接使用适配器
 
 不使用 `PolarisAgentRuntime` 时，可以单独创建适配器。
 
@@ -612,7 +659,7 @@ LangGraph 适配位于单一 `polaris-python-ai` 包中，通过
 `graph_factory`、`reporter`、`caller_service`、`labels`；调用入口为
 `invoke`、`ainvoke`、`stream` 和 `astream`。
 
-## 13. 功能边界
+## 14. 功能边界
 
 当前支持：
 
@@ -633,7 +680,7 @@ LangGraph 适配位于单一 `polaris-python-ai` 包中，通过
 - 自定义日志 formatter 和按分类级别。
 - 多 Runtime 同时桥接 AgentScope `"as"` logger。
 
-## 14. 安全检查
+## 15. 安全检查
 
 不要写入日志或提交到仓库：
 

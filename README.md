@@ -250,18 +250,20 @@ Cancelled registration waits for in-flight SDK work and rolls back its instance.
 deregisters on normal or exceptional exit, replacing the Java Server / Spring
 lifecycle assembly.
 
-The resolver refreshes discovery on every lookup and stays on the selected
-healthy `host:port`. It sees card updates in place and switches when that instance
-is unhealthy, isolated, absent or has invalid metadata. Successful empty results
-raise `AgentCardNotFoundError`; SDK discovery errors reuse a previously decoded
-card. The card's advertised URLs are preserved. Configure each server's card
-with its externally reachable endpoints.
+The resolver refreshes discovery on every lookup. State is isolated per protocol
+binding and per `caller_key`, and each caller keeps its own sticky instance.
+Successful empty results, invalid cards and unsupported bindings clear the
+affected state and raise `AgentCardNotFoundError`; only timeout, network and
+server errors may reuse a card observed within the last 30 seconds, and a
+fallback hit does not renew that age. The card's advertised URLs are preserved.
+Configure each server's card with its externally reachable endpoints.
 
-`PolarisA2AAgent` wraps the native AgentScope `A2AAgent`. It resolves once,
-reuses the client for later turns, and rebuilds it after an explicit
-`invalidate()` or a network failure that occurs before any response event is
-delivered. Business errors are propagated without switching instances. Streaming
-does not retry after an event has already been emitted.
+`PolarisA2AAgent` wraps the native AgentScope `A2AAgent`. It refreshes discovery
+before each call per caller and protocol binding, compares the instance,
+interface and card content, and reuses the client only when they are unchanged.
+A network failure before any response event skips the failed instance and prefers
+a compatible replica. Business errors are propagated without switching instances.
+Streaming does not retry after an event has already been emitted.
 
 Long-lived Skill-backed Agents can add `PolarisDynamicSkillMiddleware(loader)`.
 It refreshes the loader before each reply, honors the loader's refresh interval,
@@ -270,25 +272,30 @@ and continues with the last successful state when Polaris is unavailable.
 ## MCP
 
 ```python
-from polaris_ai.agentscope import PolarisMCPClientPool, PolarisMCPResolver
+from agentscope.tool import Toolkit
+from polaris_ai.agentscope import PolarisMCPResolver
 
 resolver = PolarisMCPResolver(context, "default")
-client = await resolver.async_create_client("search-mcp")
+client = await resolver.async_create_toolkit_client("search-mcp")
 
-async with PolarisMCPClientPool(resolver, "search-mcp") as pool:
-    selected = pool.choose_client()
+toolkit = Toolkit(mcps=[client])
 ```
 
 The resolver reads standard MCP instance metadata, validates the protocol, builds
 an AgentScope `HttpMCPConfig`, and maps disabled contract Tools to
-`MCPClient.disable_tools`. Streamable HTTP is stateless; SSE is connected as a
-stateful client. The pool watches Polaris changes and reconciles clients.
+`MCPClient.disable_tools`. `async_create_toolkit_client()` returns one stable
+logical client, so a Toolkit binds it once. The watched pool compares Tool names,
+descriptions and input/output schemas before switching replicas, keeps the same
+Tool objects, and leaves in-flight calls on their original connection.
+`PolarisMCPClientPool` remains available for explicit multi-replica management.
 MCP Tool calls automatically report the original Tool name as method and
 `instance_type="mcp"`. A2A replies report `message/send` with
 `instance_type="a2a"`; native A2A timeout errors are reported as timeouts.
 
-`build_agent_card()` and `PolarisAgentCardTemplate` construct native A2A cards
-with protocol, Skills, streaming capability, and input/output modes.
+`build_agent_card()`, `build_agent_card_document()` and `PolarisAgentCardTemplate`
+construct native A2A cards and registration snapshots with protocol, Skills,
+provider, security declarations, signatures, streaming capability, and
+input/output modes.
 
 MCP-aware applications can enable the resolver with `POLARIS_AI_MCP_ENABLED=true`
 and use `POLARIS_AI_MCP_PROTOCOL_VERSION`, `POLARIS_AI_MCP_SCHEME`,

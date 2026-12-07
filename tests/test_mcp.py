@@ -14,6 +14,8 @@
 # specific language governing permissions and limitations under the License.
 
 import asyncio
+import sys
+import time
 import types
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
@@ -33,8 +35,13 @@ from polaris.pkg.model.contract import (
 from polaris.pkg.model.service import ServiceInstances
 from polarismesh_specification.api.v1.service_manage import response_pb2, service_pb2
 
-from polaris_ai.agentscope import PolarisMCPClientPool, PolarisMCPResolver
+from polaris_ai.agentscope import (
+    IncompatibleMCPToolsError,
+    PolarisMCPClientPool,
+    PolarisMCPResolver,
+)
 from polaris_ai.agentscope.mcp import PolarisMCPClient
+from polaris_ai.agentscope.mcp import PolarisStdioMCPClient
 from tests._support import FakeContext, FakeEngine
 
 
@@ -124,6 +131,71 @@ class FakeReporter:
 
     async def report(self, **kwargs):
         self.calls.append(kwargs)
+
+
+class FakeTool:
+    def __init__(self, name, description="echo", input_schema=None, output_schema=None):
+        self.name = name
+        self.description = description
+        self.input_schema = input_schema or {
+            "type": "object",
+            "properties": {},
+        }
+        self.output_schema = output_schema
+        self.annotations = None
+        self.calls = 0
+        self.started = None
+        self.release = None
+
+    async def call(self, **kwargs):
+        self.calls += 1
+        if self.started is not None:
+            self.started.set()
+        if self.release is not None:
+            await self.release.wait()
+        return "result"
+
+    async def check_permissions(self):
+        return "allow"
+
+
+class FakeReplica:
+    """One physical MCP replica with call reference counting."""
+
+    def __init__(self, instance_id, tools):
+        self._polaris_instance_id = instance_id
+        self._polaris_calls = 0
+        self._polaris_retired = False
+        self.tools = list(tools)
+        self.closed = False
+        self.is_stateful = False
+
+    async def list_all_raw_tools(self):
+        return list(self.tools)
+
+    async def list_raw_tools(self):
+        return list(self.tools)
+
+    async def get_tool(self, name):
+        tool = next((item for item in self.tools if item.name == name), None)
+        if tool is None:
+            raise ValueError(name)
+        original = tool.call
+
+        async def counted(**kwargs):
+            self._polaris_calls += 1
+            try:
+                return await original(**kwargs)
+            finally:
+                self._polaris_calls -= 1
+                if self._polaris_retired and self._polaris_calls == 0:
+                    await self.close()
+
+        tool.call = counted
+        return tool
+
+    async def close(self):
+        self.closed = True
 
 
 class MCPTests(IsolatedAsyncioTestCase):
@@ -548,3 +620,216 @@ class MCPTests(IsolatedAsyncioTestCase):
         self.assertTrue(underlying_closed.is_set())
         self.assertEqual(1, len(reporter.calls))
         self.assertFalse(reporter.calls[0]["success"])
+
+    async def test_toolkit_client_switches_compatible_replica_and_keeps_tools(self):
+        first = FakeReplica("i-1", [FakeTool("echo")])
+        second = FakeReplica("i-2", [FakeTool("echo")])
+        first_instance = instance()
+        second_instance = instance(port=8081)
+        replicas = {
+            first_instance.get_id(): first,
+            second_instance.get_id(): second,
+        }
+        consumer = FakeConsumer([first_instance])
+        with patch("polaris_ai.agentscope.mcp.ConsumerAPI", return_value=consumer):
+            resolver = PolarisMCPResolver(
+                FakeContext(FakeEngine()),
+                client_factory=lambda **kwargs: replicas[kwargs["instance_id"]],
+            )
+            pool = PolarisMCPClientPool(resolver, "search-mcp", filter_contract=False)
+            await pool.start()
+            client = pool.toolkit_client()
+            tools = await client.list_tools()
+            self.assertEqual(["mcp__search-mcp__echo"], [tool.name for tool in tools])
+            stable_tool = tools[0]
+
+            consumer.instances = [second_instance]
+            await pool.refresh()
+            switched = await client.list_tools()
+
+            self.assertIs(stable_tool, switched[0])
+            self.assertEqual("i-2", client.selected_instance_id)
+            await stable_tool.call(query="hello")
+            self.assertEqual(1, second.tools[0].calls)
+            await client.close()
+            await pool.close()
+
+    async def test_toolkit_client_rejects_incompatible_replica(self):
+        baseline = FakeReplica("i-1", [FakeTool("echo")])
+        changed = FakeReplica(
+            "i-2",
+            [FakeTool("echo", input_schema={
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+            })],
+        )
+        first_instance = instance()
+        second_instance = instance(port=8081)
+        replicas = {
+            first_instance.get_id(): baseline,
+            second_instance.get_id(): changed,
+        }
+        consumer = FakeConsumer([first_instance])
+        with patch("polaris_ai.agentscope.mcp.ConsumerAPI", return_value=consumer):
+            resolver = PolarisMCPResolver(
+                FakeContext(FakeEngine()),
+                client_factory=lambda **kwargs: replicas[kwargs["instance_id"]],
+            )
+            pool = PolarisMCPClientPool(resolver, "search-mcp", filter_contract=False)
+            await pool.start()
+            client = pool.toolkit_client()
+            original = (await client.list_tools())[0]
+
+            consumer.instances = [second_instance]
+            await pool.refresh()
+            with self.assertRaises(IncompatibleMCPToolsError):
+                await client.list_tools()
+
+            self.assertIs(original, client.tools[0])
+            self.assertFalse(changed.closed)
+            await client.close()
+            await pool.close()
+
+    async def test_toolkit_client_keeps_retired_connection_for_inflight_call(self):
+        blocking = FakeTool("echo")
+        blocking.started = asyncio.Event()
+        blocking.release = asyncio.Event()
+        first = FakeReplica("i-1", [blocking])
+        second = FakeReplica("i-2", [FakeTool("echo")])
+        first_instance = instance()
+        second_instance = instance(port=8081)
+        replicas = {
+            first_instance.get_id(): first,
+            second_instance.get_id(): second,
+        }
+        consumer = FakeConsumer([first_instance])
+        with patch("polaris_ai.agentscope.mcp.ConsumerAPI", return_value=consumer):
+            resolver = PolarisMCPResolver(
+                FakeContext(FakeEngine()),
+                client_factory=lambda **kwargs: replicas[kwargs["instance_id"]],
+            )
+            pool = PolarisMCPClientPool(resolver, "search-mcp", filter_contract=False)
+            await pool.start()
+            client = pool.toolkit_client()
+            tool = (await client.list_tools())[0]
+            call = asyncio.create_task(tool.call(query="hello"))
+            await asyncio.wait_for(blocking.started.wait(), 2)
+
+            consumer.instances = [second_instance]
+            await pool.refresh()
+            self.assertFalse(first.closed)
+            self.assertTrue(first._polaris_retired)
+
+            blocking.release.set()
+            self.assertEqual("result", await call)
+            self.assertTrue(first.closed)
+            self.assertEqual("i-2", client.selected_instance_id)
+            await client.close()
+            await pool.close()
+
+    async def test_tool_signature_ignores_object_key_order_and_rejects_duplicates(self):
+        from polaris_ai.agentscope.mcp import tool_signature
+
+        first = FakeTool("echo", input_schema={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+        })
+        reordered = FakeTool("echo", input_schema={
+            "properties": {"query": {"type": "string"}},
+            "type": "object",
+        })
+        self.assertEqual(
+            tool_signature([first]),
+            tool_signature([reordered]),
+        )
+        with self.assertRaisesRegex(IncompatibleMCPToolsError, "Duplicate"):
+            tool_signature([first, first])
+
+    async def test_toolkit_client_release_waits_for_last_reference(self):
+        first = FakeReplica("i-1", [FakeTool("echo")])
+        replicas = {instance().get_id(): first}
+        consumer = FakeConsumer([instance()])
+        with patch("polaris_ai.agentscope.mcp.ConsumerAPI", return_value=consumer):
+            resolver = PolarisMCPResolver(
+                FakeContext(FakeEngine()),
+                client_factory=lambda **kwargs: replicas[kwargs["instance_id"]],
+            )
+            pool = PolarisMCPClientPool(resolver, "search-mcp", filter_contract=False)
+            await pool.start()
+            client = pool.toolkit_client()
+            client.retain()
+
+            await client.close()
+            self.assertFalse(client._closed)
+            await client.release()
+            self.assertTrue(client._closed)
+            await pool.close()
+            self.assertTrue(pool._closed)
+
+    async def test_toolkit_client_recycles_idle_connections_and_rediscovers(self):
+        first = FakeReplica("i-1", [FakeTool("echo")])
+        replicas = {instance().get_id(): first}
+        consumer = FakeConsumer([instance()])
+        with patch("polaris_ai.agentscope.mcp.ConsumerAPI", return_value=consumer):
+            resolver = PolarisMCPResolver(
+                FakeContext(FakeEngine()),
+                client_factory=lambda **kwargs: replicas[kwargs["instance_id"]],
+            )
+            pool = PolarisMCPClientPool(resolver, "search-mcp", filter_contract=False)
+            await pool.start()
+            client = pool.toolkit_client()
+            tool = (await client.list_tools())[0]
+
+            self.assertFalse(await client.recycle_idle(60))
+            client._last_access = time.monotonic() - 60
+            self.assertTrue(await client.recycle_idle(30))
+            self.assertEqual((), pool.clients)
+            self.assertTrue(first.closed)
+
+            tools = await client.list_tools()
+            self.assertIs(tool, tools[0])
+            self.assertEqual(1, len(pool.clients))
+            await client.close()
+
+    async def test_stdio_client_startup_timeout_and_close_are_owned(self):
+        client = PolarisStdioMCPClient(
+            name="local",
+            command=sys.executable,
+            args=["-c", "import time; time.sleep(10)"],
+            startup_timeout=0.2,
+        )
+        with self.assertRaises(asyncio.TimeoutError):
+            await client.connect()
+        with self.assertRaises(RuntimeError):
+            await client.list_tools()
+        await client.close()
+
+    async def test_tool_call_failure_invalidates_replica_and_reconnects(self):
+        class FailingTool(FakeTool):
+            async def call(self, **kwargs):
+                raise OSError("connection reset")
+
+        first = FakeReplica("i-1", [FailingTool("echo")])
+        replicas = {instance().get_id(): first}
+        consumer = FakeConsumer([instance()])
+        with patch("polaris_ai.agentscope.mcp.ConsumerAPI", return_value=consumer):
+            resolver = PolarisMCPResolver(
+                FakeContext(FakeEngine()),
+                client_factory=lambda **kwargs: replicas[kwargs["instance_id"]],
+            )
+            pool = PolarisMCPClientPool(resolver, "search-mcp", filter_contract=False)
+            await pool.start()
+            client = pool.toolkit_client()
+            tool = (await client.list_tools())[0]
+
+            with self.assertRaises(OSError):
+                await tool.call(query="hello")
+            self.assertEqual((), pool.clients)
+            self.assertTrue(first.closed)
+
+            second = FakeReplica("i-1", [FakeTool("echo")])
+            replicas[instance().get_id()] = second
+            tools = await client.list_tools()
+            self.assertIs(tool, tools[0])
+            self.assertEqual("result", await tool.call(query="hello"))
+            await client.close()

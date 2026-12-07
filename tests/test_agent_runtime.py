@@ -113,6 +113,47 @@ def test_runtime_passes_a2a_registration_port_to_registrar():
     runtime.close()
 
 
+def test_runtime_owns_created_mcp_clients():
+    context = FakeContext(FakeEngine())
+    config = PolarisAgentConfig(
+        a2a=PolarisA2AConfig(enabled=False),
+        mcp=PolarisMCPConfig(enabled=True),
+    )
+    runtime = PolarisAgentRuntime(config, sdk_context=context)
+    client = SimpleNamespace(name="search-mcp", closed=False)
+
+    async def close():
+        client.closed = True
+
+    async def create(service, **options):
+        return client
+
+    client.close = close
+    with patch.object(
+        runtime.mcp_resolver,
+        "async_create_toolkit_client",
+        side_effect=create,
+    ):
+        created = asyncio.run(runtime.create_mcp_client("search-mcp"))
+    assert created is client
+    runtime.close()
+    assert client.closed
+
+
+def test_runtime_creates_and_closes_stdio_client():
+    context = FakeContext(FakeEngine())
+    config = PolarisAgentConfig(a2a=PolarisA2AConfig(enabled=False))
+    runtime = PolarisAgentRuntime(config, sdk_context=context)
+    client = runtime.create_stdio_client(
+        name="local",
+        command="python",
+        startup_timeout=0.1,
+    )
+    assert client in runtime._mcp_clients
+    runtime.close()
+    assert client._closed
+
+
 def test_attach_to_agent_builds_toolkit_and_dynamic_middleware():
     context = FakeContext(FakeEngine())
     config = PolarisAgentConfig(a2a=PolarisA2AConfig(enabled=False))

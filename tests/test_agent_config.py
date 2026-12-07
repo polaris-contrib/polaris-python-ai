@@ -31,16 +31,21 @@ def test_env_values_take_precedence_and_fall_back_to_sdk_variables():
             "POLARIS_AI_SKILL_LIST_LIMIT": "2",
             "POLARIS_AI_SKILL_MAX_SKILLS": "3",
             "POLARIS_AI_SKILL_LIST_REFRESH_INTERVAL_SECONDS": "12.5",
+            "POLARIS_AI_SKILL_FAILURE_THRESHOLD": "2",
+            "POLARIS_AI_SKILL_CACHE_MAX_AGE_SECONDS": "300",
             "POLARIS_AI_MOUNTED_SKILL_ENABLED": "true",
             "POLARIS_AI_A2A_ENABLED": "true",
             "POLARIS_AI_A2A_REGISTRY_ENABLED": "true",
             "POLARIS_AI_A2A_DISCOVERY_ENABLED": "false",
             "POLARIS_AI_A2A_TTL": "7",
             "POLARIS_AI_A2A_REGISTRATION_PORT": "18080",
+            "POLARIS_AI_A2A_FALLBACK_TTL_SECONDS": "45",
+            "POLARIS_AI_A2A_MAX_CALLERS": "64",
             "POLARIS_AI_MCP_ENABLED": "true",
             "POLARIS_AI_MCP_PROTOCOL_VERSION": "2025-06-18",
             "POLARIS_AI_MCP_SCHEME": "https",
             "POLARIS_AI_MCP_TIMEOUT": "12.5",
+            "POLARIS_AI_MCP_IDLE_TIMEOUT_SECONDS": "120",
             "POLARIS_AI_MCP_FILTER_CONTRACT": "false",
             "POLARIS_AI_MCP_HEADERS": "Authorization=Bearer token,X-Env=test",
             "POLARIS_AI_MCP_CALLER_SERVICE": "agent",
@@ -59,16 +64,21 @@ def test_env_values_take_precedence_and_fall_back_to_sdk_variables():
     assert config.skill.list_limit == 2
     assert config.skill.max_skills == 3
     assert config.skill.refresh_interval == 12.5
+    assert config.skill.failure_threshold == 2
+    assert config.skill.cache_max_age == 300
     assert config.skill.mounted_enabled
     assert config.a2a.enabled
     assert config.a2a.registry.enabled
     assert not config.a2a.discovery.enabled
     assert config.a2a.registry.ttl == 7
     assert config.a2a.registry.registration_port == 18080
+    assert config.a2a.discovery.fallback_ttl == 45
+    assert config.a2a.discovery.max_callers == 64
     assert config.mcp.enabled
     assert config.mcp.protocol_version == "2025-06-18"
     assert config.mcp.scheme == "https"
     assert config.mcp.timeout == 12.5
+    assert config.mcp.idle_timeout == 120
     assert not config.mcp.filter_contract
     assert config.mcp.headers == (
         ("Authorization", "Bearer token"),

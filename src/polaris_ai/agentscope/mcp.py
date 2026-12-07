@@ -21,12 +21,14 @@ import asyncio
 import re
 import time
 import types
+from collections.abc import Sequence
 
 from pydantic import PrivateAttr
 
 try:
     from agentscope.mcp import HttpMCPConfig, MCPClient
     from agentscope.message import ToolResultState
+    from agentscope.tool import ToolBase
 except ImportError as error:
     raise ImportError(
         "Polaris MCP support requires pip install 'polaris-python-ai[mcp]'."
@@ -42,7 +44,7 @@ from polaris.pkg.model.service import GetHealthyInstancesRequest, GetInstancesRe
 
 from polaris_ai._async import await_completion
 from polaris_ai.log import get_ai_logger
-from polaris_ai.metrics import PolarisCallReporter
+from polaris_ai.metrics import PolarisCallReporter, get_ai_metrics
 
 MCP_STREAMABLE_HTTP = "mcp-streamable-http"
 MCP_SSE = "mcp-sse"
@@ -89,13 +91,27 @@ class PolarisMCPClient(MCPClient):
     _polaris_service = PrivateAttr(default="")
     _polaris_host = PrivateAttr(default="")
     _polaris_port = PrivateAttr(default=0)
+    _polaris_instance_id = PrivateAttr(default="")
+    _polaris_calls = PrivateAttr(default=0)
+    _polaris_retired = PrivateAttr(default=False)
+    _polaris_config_lock = PrivateAttr(default=None)
 
-    def __init__(self, *, reporter=None, service: str, host: str, port: int, **data):
+    def __init__(
+        self,
+        *,
+        reporter=None,
+        service: str,
+        host: str,
+        port: int,
+        instance_id: str = "",
+        **data,
+    ):
         super().__init__(**data)
         self._polaris_reporter = reporter
         self._polaris_service = service
         self._polaris_host = host
         self._polaris_port = port
+        self._polaris_instance_id = instance_id
 
     async def get_tool(self, name: str):
         tool = await super().get_tool(name)
@@ -118,6 +134,7 @@ class PolarisMCPClient(MCPClient):
             )
 
         async def reported_call(_tool, **kwargs):
+            self._polaris_calls += 1
             started_at = time.monotonic()
             try:
                 result = await original(**kwargs)
@@ -127,6 +144,7 @@ class PolarisMCPClient(MCPClient):
                     success=False,
                     timeout=isinstance(error, (asyncio.TimeoutError, TimeoutError)),
                 )
+                await self._polaris_release()
                 raise
 
             if isinstance(result, types.AsyncGeneratorType):
@@ -159,6 +177,7 @@ class PolarisMCPClient(MCPClient):
                         )
                     finally:
                         await await_completion(result.aclose())
+                        await self._polaris_release()
 
                 return reported_stream()
 
@@ -172,10 +191,34 @@ class PolarisMCPClient(MCPClient):
                 success=success,
                 ret_code=None if success else -1,
             )
+            await self._polaris_release()
             return result
 
         tool.call = types.MethodType(reported_call, tool)
         return tool
+
+    async def _polaris_release(self):
+        """Release one call and close a retired client after its last call."""
+        self._polaris_calls -= 1
+        if self._polaris_retired and self._polaris_calls <= 0:
+            try:
+                await self.close()
+            except Exception:
+                pass
+
+    async def list_all_raw_tools(self):
+        """List the unfiltered Tool definitions without changing the client."""
+        lock = self._polaris_config_lock
+        if lock is None:
+            lock = asyncio.Lock()
+            self._polaris_config_lock = lock
+        async with lock:
+            filtered = self.disable_tools
+            try:
+                self.disable_tools = None
+                return await self.list_raw_tools()
+            finally:
+                self.disable_tools = filtered
 
 
 class PolarisMCPResolver:
@@ -356,6 +399,7 @@ class PolarisMCPResolver:
             service=service,
             host=instance.get_host(),
             port=port,
+            instance_id=instance.get_id(),
         )
         try:
             if client.is_stateful:
@@ -367,6 +411,327 @@ class PolarisMCPResolver:
                 pass
             raise
         return client
+
+    async def async_create_toolkit_client(
+        self,
+        service: str,
+        **client_options,
+    ) -> "PolarisMCPToolkitClient":
+        """Create a stable logical client that owns its own watched pool."""
+        pool = PolarisMCPClientPool(self, service, **client_options)
+        await pool.start()
+        return pool.toolkit_client(owned=True)
+
+
+class IncompatibleMCPToolsError(RuntimeError):
+    """A candidate replica does not match the Toolkit's published Tool contract."""
+
+
+def _freeze(value):
+    """Return a hashable canonical form where object key order does not matter."""
+    if isinstance(value, dict):
+        return ("dict", tuple(sorted(
+            (str(key), _freeze(item)) for key, item in value.items()
+        )))
+    if isinstance(value, (list, tuple)):
+        return ("list", tuple(_freeze(item) for item in value))
+    return (type(value).__name__, repr(value))
+
+
+def tool_signature(tools) -> dict[str, tuple]:
+    """Build the comparable contract of one MCP replica's Tool definitions."""
+    result = {}
+    for tool in tools:
+        if tool.name in result:
+            raise IncompatibleMCPToolsError(f"Duplicate MCP tool name {tool.name!r}")
+        result[tool.name] = (
+            tool.description or "",
+            _freeze(tool.input_schema),
+            _freeze(tool.output_schema),
+        )
+    return result
+
+
+class _StableMCPTool(ToolBase):
+    """Toolkit-visible Tool that keeps working across replica switches."""
+
+    is_mcp = True
+    is_state_injected = False
+
+    def __init__(self, client: "PolarisMCPToolkitClient", tool):
+        super().__init__()
+        self._client = client
+        self._tool_name = tool.name
+        self.mcp_name = client.name
+        sanitized = re.sub(r"[^a-zA-Z0-9_-]", "x", tool.name)
+        self.name = f"mcp__{client.name}__{sanitized}"
+        self.update(tool)
+
+    def update(self, tool):
+        self.description = tool.description or ""
+        schema = dict(tool.input_schema) if tool.input_schema else {}
+        schema.setdefault("type", "object")
+        schema.setdefault("properties", {})
+        schema.setdefault("required", [])
+        self.input_schema = schema
+        self.is_read_only = bool(
+            tool.annotations and tool.annotations.read_only_hint
+        )
+        self.is_concurrency_safe = False
+        self.is_external_tool = False
+
+    async def call(self, **kwargs):
+        return await self._client.call_tool(self._tool_name, kwargs)
+
+    async def check_permissions(self, *_args, **_kwargs):
+        return await self._client.check_tool_permissions(self._tool_name)
+
+
+class PolarisMCPToolkitClient:
+    """Stable logical MCP client retained by an AgentScope Toolkit.
+
+    The Toolkit binds this object once. It selects one initialized replica from
+    a :class:`PolarisMCPClientPool`, compares the replica's Tool definitions
+    with the contract published to the Toolkit, and keeps the same Tool
+    objects while the underlying connection is replaced. In-flight calls keep
+    their original connection through the pool's reference counting.
+    """
+
+    def __init__(self, pool: "PolarisMCPClientPool", *, owned: bool = False, logger=None):
+        self._pool = pool
+        self._owned = owned
+        self._service = pool.service
+        self._name = _client_name(pool.service)
+        self.logger = logger if logger is not None else pool.resolver.logger
+        self.metrics = get_ai_metrics()
+        self._current = None
+        self._contract: dict[str, tuple] | None = None
+        self._tools: dict[str, _StableMCPTool] = {}
+        self._lock = asyncio.Lock()
+        self._closed = False
+        self._references = 1
+        self._active_calls = 0
+        self._last_access = time.monotonic()
+        self._selecting = False
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def is_stateful(self) -> bool:
+        # The logical client does not own one physical connection.
+        return False
+
+    @property
+    def service(self) -> str:
+        return self._service
+
+    @property
+    def selected_instance_id(self) -> str:
+        client = self._current
+        return "" if client is None else client._polaris_instance_id
+
+    @property
+    def tools(self) -> tuple[_StableMCPTool, ...]:
+        return tuple(self._tools.values())
+
+    def _check_open(self):
+        if self._closed or self._pool._closed:
+            raise RuntimeError("MCP toolkit client is closed")
+
+    def retain(self) -> "PolarisMCPToolkitClient":
+        """Add one Toolkit reference; the pool closes after the last release."""
+        self._check_open()
+        self._references += 1
+        return self
+
+    async def _select(self):
+        candidates = list(self._pool.clients)
+        if not candidates and not self._selecting:
+            self._selecting = True
+            try:
+                await self._pool.refresh()
+            finally:
+                self._selecting = False
+            candidates = list(self._pool.clients)
+        if self._current is not None and self._current in candidates:
+            return self._current
+        errors = []
+        for client in candidates:
+            try:
+                tools = await client.list_all_raw_tools()
+                contract = tool_signature(tools)
+                if self._contract is not None and contract != self._contract:
+                    raise IncompatibleMCPToolsError(
+                        f"MCP replica {client._polaris_instance_id!r} tool "
+                        "definitions changed"
+                    )
+                previous = self._current
+                self._current = client
+                if self._contract is None:
+                    self._contract = contract
+                self._rebuild_tools(tools)
+                if previous is not None and previous is not client:
+                    await self._pool.retire(previous)
+                if previous is None:
+                    self.logger.debug(
+                        "Selected MCP replica: service=%s instance=%s tools=%d",
+                        self._service, client._polaris_instance_id, len(tools),
+                    )
+                else:
+                    self.metrics.inc(
+                        "mcp_replica_switch_total",
+                        service=self._service,
+                    )
+                    self.logger.info(
+                        "Switched MCP replica: service=%s from=%s to=%s tools=%d",
+                        self._service, previous._polaris_instance_id,
+                        client._polaris_instance_id, len(tools),
+                    )
+                return client
+            except Exception as error:
+                errors.append(error)
+                # The pool owns this connection and may share it with other
+                # Toolkit clients, so an incompatible replica is skipped rather
+                # than closed here. The current connection stays untouched.
+                self.metrics.inc(
+                    "mcp_replica_rejected_total",
+                    service=self._service,
+                    reason=type(error).__name__,
+                )
+                self.logger.warning_throttled(
+                    ("replica", self._service, client._polaris_instance_id),
+                    "Skipping MCP replica %s for %s: %s",
+                    client._polaris_instance_id, self._service, error,
+                )
+        if errors:
+            raise errors[-1]
+        raise LookupError(f"No MCP client is available for {self._service}")
+
+    def _rebuild_tools(self, tools):
+        by_name = {tool.name: tool for tool in tools}
+        for name, tool in by_name.items():
+            stable = self._tools.get(name)
+            if stable is None:
+                self._tools[name] = _StableMCPTool(self, tool)
+            else:
+                stable.update(tool)
+
+    async def _ensure(self):
+        async with self._lock:
+            self._check_open()
+            if self._current is None or self._current not in self._pool.clients:
+                return await self._select()
+            return self._current
+
+    async def list_tools(self) -> list[_StableMCPTool]:
+        client = await self._ensure()
+        self._last_access = time.monotonic()
+        self.logger.debug(
+            "Listing MCP tools: service=%s instance=%s tools=%d",
+            self._service, client._polaris_instance_id, len(self._tools),
+        )
+        return list(self._tools.values())
+
+    async def list_raw_tools(self):
+        client = await self._ensure()
+        return await client.list_raw_tools()
+
+    async def get_tool(self, name: str) -> _StableMCPTool:
+        await self._ensure()
+        self._last_access = time.monotonic()
+        tool = self._tools.get(name)
+        if tool is None:
+            raise ValueError(f"Tool {name!r} not found in MCP server {self._name!r}")
+        return tool
+
+    async def call_tool(self, name: str, kwargs: dict):
+        self._active_calls += 1
+        self._last_access = time.monotonic()
+        client = None
+        try:
+            client = await self._ensure()
+            tool = await client.get_tool(name)
+            return await tool.call(**kwargs)
+        except (OSError, TimeoutError, RuntimeError):
+            # A transport or session failure invalidates this replica; the next
+            # call re-discovers and validates a replacement. The failed Tool
+            # call is reported by the underlying client and never replayed.
+            if client is not None:
+                await self._pool.invalidate_client(client)
+                if self._current is client:
+                    self._current = None
+            raise
+        finally:
+            self._active_calls -= 1
+
+    async def check_tool_permissions(self, name: str):
+        client = await self._ensure()
+        tool = await client.get_tool(name)
+        return await tool.check_permissions()
+
+    async def refresh(self):
+        """Revalidate the selected replica after a pool reconcile."""
+        if self._closed or self._selecting:
+            return
+        async with self._lock:
+            if self._closed:
+                return
+            if self._current is not None and self._current not in self._pool.clients:
+                self._current = None
+            try:
+                await self._select()
+            except Exception as error:
+                self.logger.warning_throttled(
+                    ("refresh", self._service),
+                    "No compatible MCP replica after refresh for %s: %s",
+                    self._service, error,
+                )
+
+    async def recycle_idle(self, timeout: float) -> bool:
+        """Release idle physical connections while keeping the logical client."""
+        if timeout <= 0 or self._closed or self._selecting:
+            return False
+        if self._active_calls > 0:
+            return False
+        if time.monotonic() - self._last_access < timeout:
+            return False
+        if any(
+            getattr(client, "_polaris_calls", 0) > 0
+            for client in self._pool.clients
+        ):
+            return False
+        async with self._lock:
+            if self._active_calls > 0 or self._selecting:
+                return False
+            self._current = None
+        return await self._pool.release_all_for_idle(self)
+
+    async def close(self):
+        """Release one reference; close the pool after the last reference."""
+        if self._closed:
+            return
+        self._references -= 1
+        if self._references > 0:
+            return
+        self._closed = True
+        self._pool._unregister_toolkit_client(self)
+        self._current = None
+        self._tools.clear()
+        if self._owned:
+            await self._pool.close()
+
+    async def release(self):
+        await self.close()
+
+    async def __aenter__(self):
+        self._check_open()
+        await self._ensure()
+        return self
+
+    async def __aexit__(self, *_):
+        await self.close()
 
 
 class PolarisMCPClientPool:
@@ -394,10 +759,63 @@ class PolarisMCPClientPool:
         self._lock = asyncio.Lock()
         self._closed = False
         self._cursor = 0
+        self._toolkit_clients: list[PolarisMCPToolkitClient] = []
 
     @property
     def clients(self):
         return tuple(self._clients.values())
+
+    def toolkit_client(self, *, owned: bool = False, logger=None) -> PolarisMCPToolkitClient:
+        """Return a stable logical client that follows this pool's replicas."""
+        if self._closed:
+            raise RuntimeError("MCP client pool is closed")
+        client = PolarisMCPToolkitClient(self, owned=owned, logger=logger)
+        self._toolkit_clients.append(client)
+        return client
+
+    def _unregister_toolkit_client(self, client: PolarisMCPToolkitClient):
+        if client in self._toolkit_clients:
+            self._toolkit_clients.remove(client)
+
+    async def _notify_toolkit_clients(self):
+        for client in tuple(self._toolkit_clients):
+            try:
+                await client.refresh()
+            except Exception as error:
+                self.resolver.logger.warning_throttled(
+                    ("toolkit-refresh", self.service),
+                    "Failed to refresh MCP toolkit client for %s: %s",
+                    self.service, error,
+                )
+
+    async def retire(self, client):
+        """Retire a client that is no longer selected, waiting for in-flight calls."""
+        client._polaris_retired = True
+        if getattr(client, "_polaris_calls", 0) <= 0:
+            await self._close_clients((client,))
+
+    async def release_all_for_idle(self, client: PolarisMCPToolkitClient) -> bool:
+        """Drop every physical connection for a sole idle toolkit client."""
+        if self._closed or len(self._toolkit_clients) != 1:
+            return False
+        async with self._lock:
+            clients = tuple(self._clients.values())
+            self._clients.clear()
+        for item in clients:
+            await self.retire(item)
+        self.resolver.logger.debug(
+            "Recycled idle MCP connections: service=%s clients=%d",
+            self.service, len(clients),
+        )
+        return True
+
+    async def invalidate_client(self, client):
+        """Remove one failed replica and retire it after in-flight calls."""
+        async with self._lock:
+            for key, value in list(self._clients.items()):
+                if value is client:
+                    del self._clients[key]
+        await self.retire(client)
 
     async def start(self):
         """Load clients once and subscribe to service cache lifecycle events."""
@@ -543,10 +961,14 @@ class PolarisMCPClientPool:
                     self.service, len(previous_keys), len(next_keys),
                     len(next_keys - previous_keys), len(previous_keys - next_keys),
                 )
+            await self._notify_toolkit_clients()
 
     async def _close_clients(self, clients):
         async def close_all():
             for client in clients:
+                if getattr(client, "_polaris_calls", 0) > 0:
+                    client._polaris_retired = True
+                    continue
                 try:
                     await client.close()
                 except Exception as error:
@@ -584,6 +1006,11 @@ class PolarisMCPClientPool:
         self._closed = True
         self._refresh_event.set()
         task, self._task = self._task, None
+        for client in tuple(self._toolkit_clients):
+            client._closed = True
+            client._current = None
+            client._tools.clear()
+        self._toolkit_clients.clear()
         self.resolver.logger.debug(
             "Closing MCP client pool: service=%s clients=%d",
             self.service, len(self._clients),
@@ -593,6 +1020,107 @@ class PolarisMCPClientPool:
 
     async def __aenter__(self):
         return await self.start()
+
+    async def __aexit__(self, *_):
+        await self.close()
+
+
+class PolarisStdioMCPClient:
+    """Owns one local stdio MCP subprocess and its startup timeout.
+
+    A local stdio server is not a Polaris network instance: no service
+    registration, discovery or call reporting is created for it. The caller
+    owns the process through ``connect``/``close`` and may cancel either.
+    """
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        command: str,
+        args: Sequence[str] = (),
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        startup_timeout: float = 30.0,
+        execution_timeout: float | None = None,
+        logger=None,
+    ):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("stdio MCP name is required")
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError("stdio MCP command is required")
+        if not isinstance(startup_timeout, (int, float)) or startup_timeout <= 0:
+            raise ValueError("startup_timeout must be a positive number")
+        from agentscope.mcp import MCPClient, StdioMCPConfig
+
+        self.name = name
+        self.is_stateful = True
+        self.startup_timeout = float(startup_timeout)
+        self.logger = logger if logger is not None else get_ai_logger("mcp")
+        self._client = MCPClient(
+            name=name,
+            is_stateful=True,
+            mcp_config=StdioMCPConfig(
+                command=command,
+                args=list(args),
+                env=dict(env or {}),
+                cwd=cwd,
+            ),
+            execution_timeout=execution_timeout,
+        )
+        self._closed = False
+
+    @property
+    def client(self) -> MCPClient:
+        return self._client
+
+    def _check_open(self):
+        if self._closed:
+            raise RuntimeError("stdio MCP client is closed")
+
+    async def connect(self):
+        """Start the subprocess and fail fast when startup exceeds the timeout."""
+        self._check_open()
+        self.logger.debug("Starting stdio MCP: name=%s command=%s", self.name, self._client.name)
+        try:
+            await asyncio.wait_for(self._client.connect(), timeout=self.startup_timeout)
+        except BaseException:
+            if self._client.is_connected:
+                try:
+                    await await_completion(self._client.close())
+                except Exception:
+                    pass
+            raise
+
+    def _ensure_connected(self):
+        self._check_open()
+        if not self._client.is_connected:
+            raise RuntimeError("stdio MCP client is not connected; call connect() first")
+
+    async def list_tools(self):
+        self._ensure_connected()
+        return await self._client.list_tools()
+
+    async def list_raw_tools(self):
+        self._ensure_connected()
+        return await self._client.list_raw_tools()
+
+    async def get_tool(self, name: str):
+        self._ensure_connected()
+        return await self._client.get_tool(name)
+
+    async def close(self):
+        """Terminate the subprocess; safe to call more than once."""
+        if self._closed:
+            return
+        self._closed = True
+        self.logger.debug("Closing stdio MCP: name=%s", self.name)
+        if self._client.is_connected:
+            await await_completion(self._client.close())
+
+    async def __aenter__(self):
+        await self.connect()
+        return self
 
     async def __aexit__(self, *_):
         await self.close()

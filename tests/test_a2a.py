@@ -35,6 +35,7 @@ from polaris_ai.a2a import (
     PolarisA2ARegistrar,
     PolarisA2AResolver,
     PolarisA2AServerRegistration,
+    UnsupportedProtocolBindingError,
 )
 from polaris_ai.a2a._card import (
     META_A2A_VERSION,
@@ -42,6 +43,7 @@ from polaris_ai.a2a._card import (
     META_AGENT_NAME,
     encode_card,
 )
+from polaris_ai.a2a.resolver import select_interface
 from polaris_ai.log import PolarisAILogOptions, configure_ai_logging
 from tests._support import FakeContext, FakeEngine, instance, snapshot
 
@@ -620,15 +622,179 @@ class ResolverTests(TestCase):
     def test_sdk_failure_reuses_cache_and_cold_failure_propagates(self):
         cached = self.resolver.resolve("weather-agent")
         self.engine.discovery_error = SDKError(
-            ErrorCode.ErrCodeAPIInstanceNotFound,
-            "offline",
+            ErrorCode.ErrCodeNetworkError,
+            "network unreachable",
         )
-        self.assertIs(cached, self.resolver.resolve("weather-agent"))
+        self.assertEqual(cached, self.resolver.resolve("weather-agent"))
+        self.assertIsNot(cached, self.resolver.resolve("weather-agent"))
         with self.assertRaises(SDKError):
             self.resolver.resolve("other-agent")
         self.resolver.invalidate("weather-agent")
         with self.assertRaises(SDKError):
             self.resolver.resolve("weather-agent")
+
+    def test_non_fallback_sdk_error_clears_cached_state(self):
+        self.resolver.resolve("weather-agent")
+        self.engine.discovery_error = SDKError(
+            ErrorCode.ErrCodeAPIInstanceNotFound,
+            "service removed",
+        )
+        with self.assertRaises(SDKError):
+            self.resolver.resolve("weather-agent")
+        self.engine.discovery_error = None
+        self.assertEqual("1.0", self.resolver.resolve("weather-agent").version)
+
+    def test_fallback_expires_and_does_not_renew_observation_age(self):
+        self.resolver = PolarisA2AResolver(self.context, fallback_ttl=10)
+        clock = [100.0]
+        with patch(
+            "polaris_ai.a2a.resolver.time.monotonic",
+            side_effect=lambda: clock[0],
+        ):
+            self.resolver.resolve("weather-agent")
+            self.engine.discovery_error = SDKError(
+                ErrorCode.ErrCodeAPITimeoutError, "timeout",
+            )
+            self.resolver.resolve("weather-agent")
+            clock[0] = 109.0
+            self.resolver.resolve("weather-agent")
+            clock[0] = 111.0
+            with self.assertRaisesRegex(AgentCardNotFoundError, "expired"):
+                self.resolver.resolve("weather-agent")
+
+    def test_empty_discovery_clears_state_and_network_error_cannot_resurrect(self):
+        self.resolver.resolve("weather-agent")
+        self.engine.snapshot = snapshot([])
+        with self.assertRaises(AgentCardNotFoundError):
+            self.resolver.resolve("weather-agent")
+        self.engine.discovery_error = SDKError(
+            ErrorCode.ErrCodeNetworkError, "network unreachable",
+        )
+        with self.assertRaises(SDKError):
+            self.resolver.resolve("weather-agent")
+
+    def test_callers_and_bindings_have_isolated_sticky_state(self):
+        self.assertEqual("1.0", self.resolver.resolve("weather-agent").version)
+        self.assertEqual("1.0", self.resolver.resolve("weather-agent").version)
+        second = self.resolver.resolve("weather-agent", caller_key="caller-b")
+        self.assertIn(second.version, {"1.0", "2.0"})
+        first = self.resolver.resolve("weather-agent", caller_key="caller-a")
+        self.assertEqual(
+            first.version,
+            self.resolver.resolve("weather-agent", caller_key="caller-a").version,
+        )
+        # The same caller with an explicit binding keeps a separate selection.
+        self.resolver.resolve(
+            "weather-agent", caller_key="caller-a", protocol_binding="JSONRPC",
+        )
+        self.assertIsNotNone(
+            self.resolver.selected_endpoint(
+                "weather-agent", caller_key="caller-a", protocol_binding="JSONRPC",
+            )
+        )
+        self.resolver.invalidate("weather-agent", caller_key="caller-a")
+        self.assertIsNone(self.resolver.selected_endpoint("weather-agent", caller_key="caller-a"))
+        self.assertIsNotNone(
+            self.resolver.selected_endpoint("weather-agent", caller_key="caller-b")
+        )
+
+    def test_binding_selects_matching_interface_and_rejects_unsupported(self):
+        interfaces = [
+            AgentInterface(
+                url="http://10.0.0.1:8080/jsonrpc",
+                protocol_binding="JSONRPC",
+                protocol_version="1.0",
+            ),
+            AgentInterface(
+                url="http://10.0.0.1:9090/rest",
+                protocol_binding="HTTP+JSON",
+                protocol_version="1.0",
+            ),
+        ]
+        self.engine.snapshot = snapshot([
+            instance("10.0.0.1", encode_card(card(interfaces=interfaces))),
+        ])
+        resolved = self.resolver.resolve_card(
+            "weather-agent", protocol_binding="http+json",
+        )
+        self.assertEqual("http://10.0.0.1:9090/rest", resolved.endpoint)
+        self.assertEqual("HTTP+JSON", resolved.protocol_binding)
+        with self.assertRaises(UnsupportedProtocolBindingError):
+            self.resolver.resolve("weather-agent", protocol_binding="GRPC")
+
+    def test_metadata_name_mismatch_is_rejected(self):
+        mismatch = instance("10.0.0.1", encode_card(card()))
+        mismatch.instance.metadata[META_AGENT_NAME] = "other-agent"
+        self.engine.snapshot = snapshot([mismatch])
+        with self.assertRaises(AgentCardNotFoundError):
+            self.resolver.resolve("weather-agent")
+
+    def test_exclude_skips_failed_instance_but_single_instance_is_retried(self):
+        self.engine.snapshot = snapshot([self.first])
+        with self.assertRaises(AgentCardNotFoundError):
+            self.resolver.resolve("weather-agent", exclude={self.first.get_id()})
+
+    def test_select_interface_requires_a_consumable_version(self):
+        invalid = card(interfaces=[
+            AgentInterface(
+                url="http://10.0.0.1:8080/",
+                protocol_binding="JSONRPC",
+                protocol_version="2.0",
+            ),
+        ])
+        with self.assertRaises(AgentCardNotFoundError):
+            select_interface(invalid, "1.0")
+        legacy = card(interfaces=[
+            AgentInterface(
+                url="http://10.0.0.1:8080/",
+                protocol_binding="JSONRPC",
+                protocol_version="0.3",
+            ),
+        ])
+        self.assertEqual(
+            "0.3",
+            select_interface(legacy, "0.3").protocol_version,
+        )
+
+    def test_forget_caller_clears_only_that_caller(self):
+        self.resolver.resolve("weather-agent", caller_key="caller-a")
+        self.resolver.resolve("weather-agent", caller_key="caller-b")
+        self.resolver.forget_caller("caller-a")
+        self.assertIsNone(
+            self.resolver.selected_endpoint("weather-agent", caller_key="caller-a")
+        )
+        self.assertIsNotNone(
+            self.resolver.selected_endpoint("weather-agent", caller_key="caller-b")
+        )
+
+    def test_max_callers_evicts_the_least_recently_used_entry(self):
+        self.resolver = PolarisA2AResolver(self.context, max_callers=2)
+        self.resolver.resolve("weather-agent", caller_key="caller-a")
+        self.resolver.resolve("weather-agent", caller_key="caller-b")
+        self.resolver.resolve("weather-agent", caller_key="caller-c")
+        self.assertIsNotNone(
+            self.resolver.selected_endpoint("weather-agent", caller_key="caller-c")
+        )
+        self.assertEqual(
+            2,
+            sum(
+                self.resolver.selected_endpoint("weather-agent", caller_key=caller)
+                is not None
+                for caller in ("caller-a", "caller-b", "caller-c")
+            ),
+        )
+
+    def test_resolver_reports_discovery_metrics(self):
+        from polaris_ai.metrics import PolarisAIMetrics
+
+        metrics = PolarisAIMetrics()
+        resolver = PolarisA2AResolver(self.context, metrics=metrics)
+        resolver.resolve("weather-agent")
+        snapshot = metrics.snapshot()
+        self.assertTrue(any(
+            key[0] == "a2a_discovery_total" and dict(key[1])["reason"] == "ok"
+            for key in snapshot
+        ))
 
     def test_selected_endpoint_uses_registration_identity(self):
         self.resolver.resolve("weather-agent")

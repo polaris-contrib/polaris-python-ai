@@ -17,10 +17,21 @@ import pytest
 
 pytest.importorskip("a2a.types")
 
-from a2a.types import AgentCard, AgentInterface, AgentSkill
+from a2a.types import (
+    AgentCard,
+    AgentCardSignature,
+    AgentInterface,
+    AgentProvider,
+    AgentSkill,
+)
 from agentscope.skill import Skill
 
-from polaris_ai.agentscope import PolarisAgentCardTemplate, build_agent_card
+from polaris_ai.agentscope import (
+    PolarisAgentCardTemplate,
+    build_agent_card,
+    build_agent_card_document,
+)
+from polaris_ai.agentscope.cards import listener_url
 
 
 def skill(name="weather"):
@@ -106,3 +117,79 @@ def test_build_agent_card_rejects_url_and_interfaces_together():
                 )
             ],
         )
+
+
+def test_build_agent_card_maps_extended_metadata_and_signatures():
+    signature = AgentCardSignature(
+        protected="protected",
+        signature="signature",
+        header={"alg": "Ed25519"},
+    )
+    document = build_agent_card_document(
+        name="order-agent",
+        url="http://10.0.0.1:8080/a2a",
+        version="2.1.0",
+        provider=AgentProvider(organization="example", url="https://example.com"),
+        documentation_url="https://example.com/docs",
+        icon_url="https://example.com/icon.png",
+        push_notifications=True,
+        extended_agent_card=True,
+        signatures=[signature],
+    )
+    assert document.host == "10.0.0.1"
+    assert document.a2a_version == "1.0"
+    assert document.card.provider.organization == "example"
+    assert document.card.capabilities.push_notifications
+    assert document.card.capabilities.extended_agent_card
+    assert document.card.signatures[0].protected == "protected"
+    assert '"signatures"' in document.payload
+
+
+def test_client_card_view_does_not_rewrite_registered_payload():
+    document = build_agent_card_document(
+        name="signed-agent",
+        url="http://10.0.0.1:8080/a2a",
+        signatures=[AgentCardSignature(protected="p", signature="s", header={"alg": "Ed25519"})],
+    )
+    from polaris_ai.a2a.resolver import ResolvedAgentCard
+
+    resolved = ResolvedAgentCard(
+        instance_id="i-1",
+        host="10.0.0.1",
+        port=1,
+        version="1.0.0",
+        card=document.card,
+        card_json=document.payload,
+        a2a_version="1.0",
+        interface=document.card.supported_interfaces[0],
+    )
+    view = resolved.client_card()
+    assert len(view.supported_interfaces) == 1
+    assert resolved.card_json == document.payload
+    assert resolved.card.signatures[0].protected == "p"
+
+
+def test_listener_document_builds_from_ready_endpoint():
+    template = PolarisAgentCardTemplate(version="3.0")
+    document = template.build_from_listener(
+        "agent",
+        "10.0.0.1",
+        8080,
+        path="/a2a",
+        skills=[skill("runtime")],
+    )
+    assert document.card.supported_interfaces[0].url == "http://10.0.0.1:8080/a2a"
+    assert document.card.version == "3.0"
+    assert document.host == "10.0.0.1"
+
+
+def test_listener_url_rejects_invalid_endpoint_values():
+    for kwargs in (
+        {"host": "", "port": 8080},
+        {"host": "10.0.0.1", "port": 0},
+        {"host": "10.0.0.1", "port": 8080, "scheme": "ftp"},
+        {"host": "10.0.0.1", "port": 8080, "path": "a2a"},
+        {"host": "10.0.0.1", "port": 8080, "path": "/a2a?x=1"},
+    ):
+        with pytest.raises(ValueError):
+            listener_url(**kwargs)

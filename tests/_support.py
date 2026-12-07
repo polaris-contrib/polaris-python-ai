@@ -114,6 +114,7 @@ def instance(
     raw.version.value = version
     raw.healthy.value = healthy
     raw.isolate.value = isolated
+    raw.metadata["ai-agent-name"] = "weather-agent"
     raw.metadata["ai-agent-card"] = payload
     raw.metadata["ai-a2a-version"] = a2a_version
     return Instance(raw, ServiceKey("default", "weather-agent"))

@@ -128,7 +128,7 @@ async def main(argv=None):
                 args.service,
                 args.protocol_version,
             )
-            client = await resolver.async_create_client(args.service)
+            client = await resolver.async_create_toolkit_client(args.service)
             tools = [tool.name for tool in await client.list_raw_tools()]
             result = {
                 "service": args.service,

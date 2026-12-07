@@ -15,6 +15,8 @@
 
 """Compose the Polaris AgentScope adapters from application options."""
 
+import asyncio
+
 from polaris.api.log import LogOptions
 
 from polaris_ai._async import await_completion
@@ -52,6 +54,8 @@ class PolarisAgentRuntime:
         self.registrar: PolarisA2ARegistrar | None = None
         self.mcp_resolver = None
         self._skill_toolkit = None
+        self._mcp_clients = []
+        self._mcp_idle_task = None
         self._closed = False
         try:
             self.context = PolarisAgentContext(
@@ -81,11 +85,15 @@ class PolarisAgentRuntime:
                     list_limit=config.skill.list_limit,
                     max_skills=config.skill.max_skills,
                     refresh_interval=config.skill.refresh_interval,
+                    failure_threshold=config.skill.failure_threshold,
+                    cache_max_age=config.skill.cache_max_age,
                     logger=self._category_logger("skill"),
                 )
             if config.a2a.enabled and config.a2a.discovery.enabled:
                 self.resolver = PolarisA2AResolver(
                     self.context.context, config.namespace,
+                    fallback_ttl=config.a2a.discovery.fallback_ttl,
+                    max_callers=config.a2a.discovery.max_callers,
                     logger=self._category_logger("a2a"),
                 )
             if config.a2a.enabled and config.a2a.registry.enabled:
@@ -219,6 +227,67 @@ class PolarisAgentRuntime:
             **kwargs,
         )
 
+    async def create_mcp_client(self, service: str, **client_options):
+        """Create a stable MCP client owned and closed by this runtime."""
+        self._check_open()
+        if self.mcp_resolver is None:
+            raise RuntimeError("MCP is disabled for this PolarisAgentRuntime")
+        client = await self.mcp_resolver.async_create_toolkit_client(
+            service, **client_options,
+        )
+        self._mcp_clients.append(client)
+        self._ensure_mcp_idle_task()
+        return client
+
+    def create_stdio_client(self, **options):
+        """Create a local stdio MCP client owned and closed by this runtime."""
+        self._check_open()
+        from polaris_ai.agentscope.mcp import PolarisStdioMCPClient
+
+        client = PolarisStdioMCPClient(
+            logger=self._category_logger("mcp"), **options,
+        )
+        self._mcp_clients.append(client)
+        return client
+
+    async def recycle_idle_mcp(self, timeout: float):
+        """Release idle physical MCP connections created by this runtime."""
+        recycled = 0
+        for client in tuple(self._mcp_clients):
+            recycle = getattr(client, "recycle_idle", None)
+            if callable(recycle) and await recycle(timeout):
+                recycled += 1
+        return recycled
+
+    def _ensure_mcp_idle_task(self):
+        timeout = self.config.mcp.idle_timeout
+        if timeout <= 0 or self._mcp_idle_task is not None or self._closed:
+            return
+        self._mcp_idle_task = asyncio.create_task(
+            self._run_mcp_idle_recycler(timeout),
+            name="polaris-mcp-idle-recycler",
+        )
+
+    async def _run_mcp_idle_recycler(self, timeout: float):
+        while not self._closed:
+            await asyncio.sleep(timeout)
+            if self._closed:
+                return
+            try:
+                recycled = await self.recycle_idle_mcp(timeout)
+            except Exception as error:
+                logger = self._category_logger("mcp")
+                if logger is not None:
+                    logger.warning_throttled(
+                        ("mcp-idle-recycle",),
+                        "Failed to recycle idle MCP clients: %s", error,
+                    )
+            else:
+                if recycled:
+                    logger = self._category_logger("mcp")
+                    if logger is not None:
+                        logger.debug("Recycled %d idle MCP client(s)", recycled)
+
     def _check_open(self):
         if getattr(self, "_closed", True):
             raise RuntimeError("PolarisAgentRuntime is closed")
@@ -230,6 +299,28 @@ class PolarisAgentRuntime:
             await self.resolver.async_close()
         if self.skill_loader is not None:
             await self.skill_loader.async_close()
+        await self._close_mcp_clients()
+
+    async def _close_mcp_clients(self):
+        task, self._mcp_idle_task = self._mcp_idle_task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        clients, self._mcp_clients = tuple(self._mcp_clients), []
+        for client in clients:
+            try:
+                await client.close()
+            except Exception as error:
+                logger = self._category_logger("mcp")
+                if logger is not None:
+                    logger.warning_throttled(
+                        ("close-mcp", getattr(client, "name", "")),
+                        "Failed to close MCP client %s: %s",
+                        getattr(client, "name", ""), error,
+                    )
 
     def _close_adapters_sync(self):
         if self.registrar is not None:
@@ -238,6 +329,13 @@ class PolarisAgentRuntime:
             self.resolver.close()
         if self.skill_loader is not None:
             self.skill_loader.close()
+        if self._mcp_clients:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                asyncio.run(self._close_mcp_clients())
+            else:
+                asyncio.create_task(self._close_mcp_clients())
 
     async def _close_all_async(self):
         try:

@@ -27,13 +27,24 @@ async def main(argv=None):
     arguments = parser("Discover and call an A2A Agent")
     arguments.add_argument("--service", default="echo-agent")
     arguments.add_argument("--message", action="append", default=None)
+    arguments.add_argument(
+        "--protocol-binding",
+        default="",
+        help="Pin JSONRPC or HTTP+JSON; empty selects the first consumable interface",
+    )
+    arguments.add_argument("--caller-key", default="default")
     args = arguments.parse_args(argv)
     sdk = context(args, entry=__file__)
     messages = args.message or ["Hello Polaris"]
     try:
         async with ai_logging(sdk, entry=__file__):
             resolver = PolarisA2AResolver(sdk, args.namespace)
-            async with PolarisA2AAgent(resolver, args.service) as agent:
+            async with PolarisA2AAgent(
+                resolver,
+                args.service,
+                caller_key=args.caller_key,
+                protocol_binding=args.protocol_binding,
+            ) as agent:
                 replies = []
                 for message in messages:
                     reply = await agent.reply(UserMsg(name="user", content=message))

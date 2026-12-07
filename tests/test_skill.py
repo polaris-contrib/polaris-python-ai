@@ -15,7 +15,9 @@
 
 import asyncio
 import io
+import shutil
 import stat
+import time
 import zipfile
 from pathlib import Path
 from threading import Event
@@ -37,6 +39,7 @@ from polaris.pkg.model.skill import (
 
 from polaris_ai.agentscope import (
     PolarisSkillLoader,
+    PolarisSkillLoadError,
     PolarisSkillNotFoundError,
     PolarisSkillRepositoryInfo,
 )
@@ -208,6 +211,78 @@ class SkillTests(IsolatedAsyncioTestCase):
         self.download()
         self.assertEqual("weather", (await loader.list_skills())[0].name)
         self.assertEqual(2, len(self.engine.skill_calls))
+
+    async def test_cached_skill_directory_missing_is_reinstalled(self):
+        self.download()
+        loader = self.loader(names=["weather"], version="v1")
+        first = (await loader.list_skills())[0]
+        shutil.rmtree(first.dir)
+        second = (await loader.list_skills())[0]
+        self.assertIsNot(first, second)
+        self.assertTrue((Path(second.dir) / "SKILL.md").is_file())
+        self.assertEqual(2, len([
+            request for method, request in self.engine.skill_calls
+            if method == "download_skill"
+        ]))
+
+    async def test_cached_skill_corrupt_markdown_is_reinstalled(self):
+        self.download()
+        loader = self.loader(names=["weather"], version="v1")
+        first = (await loader.list_skills())[0]
+        (Path(first.dir) / "SKILL.md").write_text("not front matter", encoding="utf-8")
+        second = (await loader.list_skills())[0]
+        self.assertIsNot(first, second)
+        self.assertEqual("Weather lookup", second.description)
+
+    async def test_cache_max_age_refreshes_and_keeps_stale_skill_on_failure(self):
+        self.download()
+        loader = self.loader(names=["weather"], version="v1", cache_max_age=10)
+        first = (await loader.list_skills())[0]
+        self.engine.downloads[("weather", "v1")] = RuntimeError("offline")
+        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 11):
+            self.assertIs(first, (await loader.list_skills())[0])
+        self.download(version="v1", data=skill_zip(markdown=(
+            "---\nname: weather\ndescription: refreshed\n---\nUse weather.txt.\n"
+        )))
+        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 12):
+            second = (await loader.list_skills())[0]
+        self.assertIsNot(first, second)
+        self.assertEqual("refreshed", second.description)
+
+    async def test_failure_threshold_zero_aborts_on_first_failure(self):
+        self.download("a")
+        self.engine.downloads[("b", "v1")] = RuntimeError("offline")
+        self.download("c")
+        loader = self.loader(names=["a", "b", "c"], version="v1", failure_threshold=0)
+        with self.assertRaisesRegex(PolarisSkillLoadError, "threshold"):
+            await loader.list_skills()
+
+    async def test_failure_threshold_tolerates_configured_failures(self):
+        self.download("a")
+        self.engine.downloads[("b", "v1")] = RuntimeError("offline")
+        self.download("c")
+        tolerant = self.loader(names=["a", "b", "c"], version="v1", failure_threshold=1)
+        self.assertEqual(["a", "c"], [skill.name for skill in await tolerant.list_skills()])
+        skipping = self.loader(names=["a", "b", "c"], version="v1")
+        self.assertEqual(["a", "c"], [skill.name for skill in await skipping.list_skills()])
+
+    async def test_failure_threshold_reports_when_every_skill_fails(self):
+        self.engine.downloads[("a", "v1")] = RuntimeError("offline")
+        self.engine.downloads[("b", "v1")] = RuntimeError("offline")
+        loader = self.loader(names=["a", "b"], version="v1", failure_threshold=5)
+        with self.assertRaisesRegex(PolarisSkillLoadError, "every Skill"):
+            await loader.list_skills()
+
+    async def test_offline_archive_is_recorded_in_install_metadata(self):
+        self.engine.downloads[("weather", "v1")] = SkillDownloadResponse(
+            version="v1",
+            content_type="application/zip",
+            data=skill_zip(),
+            loaded_from_file=True,
+        )
+        loader = self.loader(names=["weather"], version="v1")
+        await loader.list_skills()
+        self.assertTrue(loader._install_meta[("weather", "v1")].loaded_from_file)
 
     async def test_not_found_download_uses_dedicated_exception(self):
         self.engine.downloads[("weather", "v1")] = SkillDownloadResponse(
