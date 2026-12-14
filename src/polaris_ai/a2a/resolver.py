@@ -346,10 +346,29 @@ class PolarisA2AResolver:
                 self._commit_snapshot(state, sequence, available, confirmed_at)
             # Even when this caller excluded every instance, the shared
             # snapshot must reflect the current discovery result.
-            candidates = [
-                item for item in state.agents.values()
-                if item.instance_id not in excluded
-            ]
+            candidates = []
+            expired = []
+            for item in state.agents.values():
+                if item.instance_id in excluded:
+                    continue
+                observed = state.observed_at.get(item.instance_id)
+                if observed is not None and now - observed > self.fallback_ttl:
+                    expired.append((item, now - observed))
+                    continue
+                candidates.append(item)
+            if expired:
+                self.metrics.inc(
+                    "a2a_fallback_expired_total",
+                    namespace=self.namespace, service=agent_name,
+                    binding=binding or "<any>",
+                )
+            if not candidates and expired:
+                oldest = max(age for _, age in expired)
+                self._remove_caller(key, state, caller)
+                raise AgentCardNotFoundError(
+                    f"Cached AgentCard for {self.namespace}/{agent_name} expired "
+                    f"after {oldest:.1f}s"
+                )
             if not candidates:
                 raise AgentCardNotFoundError(
                     f"Every AgentCard for {self.namespace}/{agent_name} was excluded"

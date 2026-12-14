@@ -235,33 +235,40 @@ class PolarisAgentRuntime:
         self._check_open()
         if self.mcp_resolver is None:
             raise RuntimeError("MCP is disabled for this PolarisAgentRuntime")
-        creating = asyncio.current_task()
-        if creating is not None:
-            self._mcp_creating.add(creating)
+        operation = asyncio.create_task(
+            self._create_mcp_client(service, client_options),
+            name=f"polaris-mcp-create-{service}",
+        )
+        self._mcp_creating.add(operation)
         try:
-            client = await self.mcp_resolver.async_create_toolkit_client(
-                service, **client_options,
-            )
-            if self._closed:
-                # close() ran while the pool was starting and cannot see this
-                # client, so release the pool and its watch here.
-                try:
-                    await await_completion(self._close_mcp_client(client))
-                except Exception as error:
-                    logger = self._category_logger("mcp")
-                    if logger is not None:
-                        logger.warning_throttled(
-                            ("close-mcp", getattr(client, "name", "")),
-                            "Failed to close MCP client %s: %s",
-                            getattr(client, "name", ""), error,
-                        )
-                raise RuntimeError("PolarisAgentRuntime is closed")
-            self._mcp_clients.append(client)
-            self._ensure_mcp_idle_task()
-            return client
+            return await asyncio.shield(operation)
+        except asyncio.CancelledError:
+            await drain_task(operation)
+            raise
         finally:
-            if creating is not None:
-                self._mcp_creating.discard(creating)
+            self._mcp_creating.discard(operation)
+
+    async def _create_mcp_client(self, service, client_options):
+        client = await self.mcp_resolver.async_create_toolkit_client(
+            service, **client_options,
+        )
+        if self._closed:
+            # close() ran while the pool was starting and cannot see this
+            # client, so release the pool and its watch here.
+            try:
+                await await_completion(self._close_mcp_client(client))
+            except Exception as error:
+                logger = self._category_logger("mcp")
+                if logger is not None:
+                    logger.warning_throttled(
+                        ("close-mcp", getattr(client, "name", "")),
+                        "Failed to close MCP client %s: %s",
+                        getattr(client, "name", ""), error,
+                    )
+            raise RuntimeError("PolarisAgentRuntime is closed")
+        self._mcp_clients.append(client)
+        self._ensure_mcp_idle_task()
+        return client
 
     def create_stdio_client(self, **options):
         """Create a local stdio MCP client owned and closed by this runtime."""

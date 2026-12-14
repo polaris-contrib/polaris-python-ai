@@ -35,7 +35,12 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parents[1] / "src"),
     str(Path(__file__).resolve().parents[1]),
 ]
-from integration.support import e2e_namespace, new_run_directory, track_process  # noqa: E402,F401
+from integration.support import (  # noqa: E402,F401
+    e2e_namespace,
+    new_run_directory,
+    registry_identity,
+    track_process,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 INTEGRATION = Path(__file__).resolve().parent
@@ -117,8 +122,11 @@ REAL_GROUPS = GROUPS
 class OwnedService:
     """One exact remote service recorded by a verification run."""
 
+    registry: str
+    console: str
     namespace: str
     name: str
+    service_id: str
     instance_ids: frozenset[str]
     records: tuple[Path, ...]
 
@@ -180,12 +188,18 @@ def owned_service_records(scope):
         for record in records.glob("*.json"):
             try:
                 data = json.loads(record.read_text(encoding="utf-8"))
+                registry = data.get("registry", "")
+                console = data.get("console", "")
                 namespace = data["namespace"]
                 service = data["service"]
+                service_id = data.get("service_id", "")
                 instance_ids = data.get("instance_ids", [])
                 if (
-                    not isinstance(namespace, str) or not namespace
+                    not isinstance(registry, str)
+                    or not isinstance(console, str)
+                    or not isinstance(namespace, str) or not namespace
                     or not isinstance(service, str) or not service
+                    or not isinstance(service_id, str)
                     or not isinstance(instance_ids, list)
                 ):
                     continue
@@ -195,18 +209,21 @@ def owned_service_records(scope):
                 }
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            key = (namespace, service)
+            key = (registry, console, namespace, service, service_id)
             current = found.setdefault(key, {"instance_ids": set(), "records": []})
             current["instance_ids"].update(owned_ids)
             current["records"].append(record)
     return [
         OwnedService(
+            registry=registry,
+            console=console,
             namespace=namespace,
             name=service,
+            service_id=service_id,
             instance_ids=frozenset(value["instance_ids"]),
             records=tuple(sorted(set(value["records"]))),
         )
-        for (namespace, service), value in sorted(found.items())
+        for (registry, console, namespace, service, service_id), value in sorted(found.items())
     ]
 
 
@@ -405,8 +422,17 @@ def service_token():
     return os.getenv("POLARIS_E2E_SERVICE_TOKEN") or os.getenv("POLARIS_SERVICE_TOKEN", "")
 
 
+def current_registry_address(address):
+    configured = registry_identity()
+    if configured:
+        return configured
+    parsed = urllib.parse.urlparse(address)
+    host = f"[{parsed.hostname}]" if ":" in (parsed.hostname or "") else parsed.hostname
+    return f"{host}:8091"
+
+
 def remote_service_names(address, namespace, token=""):
-    """Return the exact service names currently visible in one namespace."""
+    """Return visible service names and their stable creation identities."""
     url = f"{address}/naming/v1/services?namespace={urllib.parse.quote(namespace)}"
     request = urllib.request.Request(url, headers={"X-Polaris-Token": token} if token else {})
     with urllib.request.urlopen(request, timeout=10) as response:
@@ -414,7 +440,11 @@ def remote_service_names(address, namespace, token=""):
     if body.get("code") != 200000:
         raise RuntimeError(f"Polaris service query failed: {body}")
     return {
-        item["name"]
+        item["name"]: {
+            "id": str(item.get("id", "") or ""),
+            "revision": str(item.get("revision", "") or ""),
+            "ctime": str(item.get("ctime", "") or ""),
+        }
         for item in body.get("services", [])
         if item.get("namespace") == namespace and isinstance(item.get("name"), str)
     }
@@ -441,29 +471,46 @@ def _unowned_instances(service, instances):
     })
 
 
+def _ownership_error(service, address, registry):
+    if not service.registry or not service.console or not service.service_id:
+        return "ownership record is missing registry or service creation identity"
+    if service.registry != registry:
+        return f"registry mismatch: recorded {service.registry}, current {registry}"
+    if service.console != address:
+        return f"management endpoint mismatch: recorded {service.console}, current {address}"
+    return None
+
+
+def _verified_service(service, address, registry, token):
+    error = _ownership_error(service, address, registry)
+    if error is not None:
+        return None, error
+    identity = remote_service_names(address, service.namespace, token).get(service.name)
+    if identity is None:
+        return None, "service no longer exists"
+    if identity["id"] != service.service_id:
+        return None, "service creation id changed"
+    instances = query_service_instances(address, service.namespace, service.name, token)
+    unknown = _unowned_instances(service, instances)
+    if unknown:
+        return None, f"unrecorded instances: {', '.join(unknown)}"
+    return instances, None
+
+
 def test_services(scope=CASES_ROOT):
     """Return only remotely existing services proven to belong to this checkout."""
     owned = owned_service_records(scope)
     if not owned:
         return None, (), ()
     address = console_address()
+    registry = current_registry_address(address)
     token = service_token()
-    visible = {
-        namespace: remote_service_names(address, namespace, token)
-        for namespace in sorted({service.namespace for service in owned})
-    }
     safe = []
     skipped = []
     for service in owned:
-        if service.name not in visible[service.namespace]:
-            skipped.append((service, "service no longer exists"))
-            continue
-        instances = query_service_instances(
-            address, service.namespace, service.name, token,
-        )
-        unknown = _unowned_instances(service, instances)
-        if unknown:
-            skipped.append((service, f"unrecorded instances: {', '.join(unknown)}"))
+        _, error = _verified_service(service, address, registry, token)
+        if error is not None:
+            skipped.append((service, error))
             continue
         safe.append(service)
     return address, tuple(safe), tuple(skipped)
@@ -471,19 +518,14 @@ def test_services(scope=CASES_ROOT):
 
 def delete_test_services(address, services):
     """Delete recorded services after rechecking their current instance ownership."""
+    registry = current_registry_address(address)
     token = service_token()
     deleted = []
     skipped = []
     for service in services:
-        if service.name not in remote_service_names(address, service.namespace, token):
-            skipped.append((service, "service no longer exists"))
-            continue
-        instances = query_service_instances(
-            address, service.namespace, service.name, token,
-        )
-        unknown = _unowned_instances(service, instances)
-        if unknown:
-            skipped.append((service, f"unrecorded instances: {', '.join(unknown)}"))
+        instances, error = _verified_service(service, address, registry, token)
+        if error is not None:
+            skipped.append((service, error))
             continue
         deregister_test_instances(address, instances, token)
         request = urllib.request.Request(
@@ -632,10 +674,10 @@ def cleanup(scope, args):
     if include_legacy_examples():
         directories_to_clean += legacy_example_directories(scope)
     targets = [
-        directory / name
+        directory / relative
         for directory in directories_to_clean
-        for name in (".logs", ".runtime")
-        if (directory / name).exists() or (directory / name).is_symlink()
+        for relative in (".logs", ".runtime/processes")
+        if (directory / relative).exists() or (directory / relative).is_symlink()
     ]
     if keep_logs:
         targets = []
@@ -668,7 +710,7 @@ def cleanup(scope, args):
                 if delete_services
                 else "Stop these demo processes and keep logs?"
                 if keep_logs
-                else "Stop these demo processes and remove these logs/runtime files?"
+                else "Stop these demo processes and remove logs and process records?"
             )
             response = input(prompt + " [y/N] ")
         except EOFError:
@@ -716,6 +758,13 @@ def cleanup(scope, args):
         elif path.exists():
             shutil.rmtree(path)
         print(f"Removed: {path}")
+    for directory in directories_to_clean:
+        for relative in (".runtime/resources", ".runtime"):
+            path = directory / relative
+            try:
+                path.rmdir()
+            except OSError:
+                continue
     return 0
 
 
@@ -762,7 +811,7 @@ def main():
         "--remote",
         dest="delete_services",
         action="store_true",
-        help="delete only services recorded as owned by real verification runs",
+        help="delete only services with verified registry and creation identity",
     )
     args = parser.parse_args()
     directory = args.directory.resolve()

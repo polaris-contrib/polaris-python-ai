@@ -401,6 +401,10 @@ class PolarisSkillLoader(SkillLoaderBase):
             raise
         except Exception:
             self._check_open()
+            if fixed_key is not None:
+                # An explicit version must never resolve to a different active
+                # version. Same-version stale installs are handled above.
+                raise
             fallback_key = self._active_versions.get(name)
             if fallback_key is None or fallback_key not in self._cache:
                 raise

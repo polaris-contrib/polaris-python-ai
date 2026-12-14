@@ -16,11 +16,12 @@
 """Shared state and artifact helpers for integration verification."""
 
 import atexit
-import hashlib
 import json
 import os
 import sys
 import traceback
+import urllib.parse
+import urllib.request
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
@@ -85,36 +86,106 @@ def record_external_process(directory, process, entry):
     return record
 
 
-def record_owned_service(directory, namespace, service):
-    """Persist exact remote ownership without treating a name prefix as proof."""
+def registry_identity(address=None):
+    """Return the first normalized Polaris registration address."""
+    configured = address
+    if configured is None:
+        configured = (
+            os.getenv("POLARIS_SERVER_ADDRESS")
+            or os.getenv("POLARIS_SERVER_ADDRESSES", "")
+        )
+    if not isinstance(configured, str):
+        return ""
+    return configured.split(",", 1)[0].strip()
+
+
+def management_address(registry):
+    """Return the management endpoint paired with one registration address."""
+    configured = os.getenv("POLARIS_CONSOLE_ADDRESS", "").strip()
+    if configured:
+        return configured.rstrip("/")
+    registry = registry_identity(registry)
+    if not registry:
+        raise ValueError("Polaris registration address is required")
+    host = registry.rsplit(":", 1)[0] if ":" in registry else registry
+    return f"http://{host}:8090"
+
+
+def _write_record(record, data):
+    temporary = record.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(data), encoding="utf-8")
+    temporary.replace(record)
+
+
+def record_owned_service(directory, registry, namespace, service):
+    """Persist one run's exact registry, management endpoint and service identity."""
+    registry = registry_identity(registry)
     if not isinstance(namespace, str) or not namespace.strip():
         raise ValueError("namespace is required")
     if not isinstance(service, str) or not service.strip():
         raise ValueError("service is required")
+    if not registry:
+        raise ValueError("Polaris registration address is required")
     directory = Path(directory).resolve()
     records = directory / ".runtime" / "resources"
     records.mkdir(parents=True, exist_ok=True)
-    identity = f"{namespace.strip()}\0{service.strip()}".encode("utf-8")
-    record = records / f"{hashlib.sha256(identity).hexdigest()[:32]}.json"
-    instance_ids = set()
-    if record.is_file():
-        try:
-            existing = json.loads(record.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            existing = {}
-        instance_ids.update(
-            item for item in existing.get("instance_ids", ())
-            if isinstance(item, str) and item
-        )
+    ownership_id = uuid.uuid4().hex
+    record = records / f"{ownership_id}.json"
     data = {
+        "ownership_id": ownership_id,
+        "registry": registry,
+        "console": management_address(registry),
         "namespace": namespace.strip(),
         "service": service.strip(),
-        "instance_ids": sorted(instance_ids),
+        "service_id": "",
+        "service_revision": "",
+        "service_created_at": "",
+        "instance_ids": [],
     }
-    temporary = record.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(data), encoding="utf-8")
-    temporary.replace(record)
+    _write_record(record, data)
     return record
+
+
+def record_owned_service_identity(record, identity):
+    """Bind one ownership record to the service creation ID observed remotely."""
+    record = Path(record)
+    data = json.loads(record.read_text(encoding="utf-8"))
+    service_id = identity.get("id") if isinstance(identity, dict) else None
+    if not isinstance(service_id, str) or not service_id:
+        raise ValueError("Polaris service creation id is required")
+    data["service_id"] = service_id
+    data["service_revision"] = str(identity.get("revision", "") or "")
+    data["service_created_at"] = str(identity.get("ctime", "") or "")
+    _write_record(record, data)
+    return record
+
+
+def capture_owned_service_identity(record, token=""):
+    """Read and persist the stable service creation ID from the paired console."""
+    record = Path(record)
+    data = json.loads(record.read_text(encoding="utf-8"))
+    token = token or os.getenv("POLARIS_E2E_SERVICE_TOKEN") or os.getenv(
+        "POLARIS_SERVICE_TOKEN", ""
+    )
+    url = (
+        f"{data['console']}/naming/v1/services?"
+        f"namespace={urllib.parse.quote(data['namespace'])}"
+    )
+    request = urllib.request.Request(url, headers={"X-Polaris-Token": token} if token else {})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    if body.get("code") != 200000:
+        raise RuntimeError(f"Polaris service query failed: {body}")
+    matches = [
+        item for item in body.get("services", [])
+        if item.get("namespace") == data["namespace"] and item.get("name") == data["service"]
+    ]
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"Expected one Polaris service for {data['namespace']}/{data['service']}, "
+            f"found {len(matches)}"
+        )
+    return record_owned_service_identity(record, matches[0])
 
 
 def record_owned_instance(record, instance_id):
@@ -129,9 +200,7 @@ def record_owned_instance(record, instance_id):
     }
     instance_ids.add(instance_id)
     data["instance_ids"] = sorted(instance_ids)
-    temporary = record.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(data), encoding="utf-8")
-    temporary.replace(record)
+    _write_record(record, data)
     return record
 
 

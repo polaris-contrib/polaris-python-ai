@@ -64,6 +64,7 @@ from examples.agentscope.skill.mounted import main as mounted_demo
 from examples.agentscope.skill.published import main as published_demo
 from integration.stub import RegistryStub, offline_registry
 from integration.support import (
+    capture_owned_service_identity,
     e2e_namespace,
     record_external_process,
     record_owned_instance,
@@ -115,11 +116,17 @@ def service_name(kind="a2a"):
     return f"agentscope-{kind}-{timestamp}"
 
 
-def own_service(namespace, service):
+def own_service(address, namespace, service):
     """Persist the exact remote service created by this verification run."""
     return record_owned_service(
-        os.environ["POLARIS_DEMO_DIRECTORY"], namespace, service,
+        os.environ["POLARIS_DEMO_DIRECTORY"], address, namespace, service,
     )
+
+
+def record_ownership(ownership, instance_id, token=""):
+    """Bind one observed instance and the remote service creation identity."""
+    record_owned_instance(ownership, instance_id)
+    capture_owned_service_identity(ownership, token)
 
 
 def sdk_arguments(address, namespace):
@@ -301,7 +308,7 @@ async def verify_retained_a2a(address, namespace, token):
     name = service_name("a2a-multi-protocol")
     host = get_local_host(address)
     args = sdk_arguments(address, namespace)
-    ownership = own_service(namespace, name)
+    ownership = own_service(address, namespace, name)
     provider, record, log_path = start_retained_provider(
         [
             *args,
@@ -344,7 +351,7 @@ async def verify_retained_a2a(address, namespace, token):
             )
 
         instance = await eventually(registered, timeout=30)
-        record_owned_instance(ownership, instance.get_id())
+        record_ownership(ownership, instance.get_id(), token)
         card_payload, interfaces = assert_instance_agent_card(instance, name, host)
         assert instance.get_version() == "2.1.0"
         assert len(interfaces) == 3
@@ -401,7 +408,7 @@ async def verify_a2a(
     name = service_name(service_kind) if stub is None else "offline-echo-agent"
     host = get_local_host(address) if stub is None else "127.0.0.1"
     args = sdk_arguments(address, namespace)
-    ownership = own_service(namespace, name) if stub is None else None
+    ownership = own_service(address, namespace, name) if stub is None else None
     initial_counts = (
         (stub.count("register"), stub.count("deregister")) if stub is not None else (0, 0)
     )
@@ -448,7 +455,7 @@ async def verify_a2a(
         instance_id = instance.get_id()
         assert instance_id
         if ownership is not None:
-            record_owned_instance(ownership, instance_id)
+            record_ownership(ownership, instance_id, token)
         _, interfaces = assert_instance_agent_card(instance, name, host)
         assert len(interfaces) >= 2
         assert {"JSONRPC", "HTTP+JSON"} <= {item["protocolBinding"] for item in interfaces}
@@ -524,7 +531,7 @@ async def verify_streaming_provider(address, namespace, token, stub):
     name = service_name("a2a-streaming")
     host = get_local_host(address) if stub is None else "127.0.0.1"
     args = sdk_arguments(address, namespace)
-    ownership = own_service(namespace, name) if stub is None else None
+    ownership = own_service(address, namespace, name) if stub is None else None
     provider = asyncio.create_task(
         streaming_provider_demo.main(
             [
@@ -572,7 +579,7 @@ async def verify_streaming_provider(address, namespace, token, stub):
         instance_id = instance.get_id()
         assert instance_id
         if ownership is not None:
-            record_owned_instance(ownership, instance_id)
+            record_ownership(ownership, instance_id, token)
         assert_instance_agent_card(instance, name, host)
         replies = await console_consumer_demo.main(
             [
@@ -625,7 +632,7 @@ async def verify_state_resume(address, namespace, token, stub):
     name = service_name("a2a-state-resume")
     host = get_local_host(address) if stub is None else "127.0.0.1"
     args = sdk_arguments(address, namespace)
-    ownership = own_service(namespace, name) if stub is None else None
+    ownership = own_service(address, namespace, name) if stub is None else None
     provider = asyncio.create_task(
         streaming_provider_demo.main(
             [
@@ -673,7 +680,7 @@ async def verify_state_resume(address, namespace, token, stub):
         instance = await eventually(registered, task=provider)
         instance_id = instance.get_id()
         if ownership is not None:
-            record_owned_instance(ownership, instance_id)
+            record_ownership(ownership, instance_id, token)
         common = [
             *args,
             "--service",
@@ -908,7 +915,7 @@ async def verify_mcp(address, namespace, stub):
 async def verify_mcp_agent(address, namespace, stub):
     host = get_local_host(address) if stub is None else "127.0.0.1"
     service = service_name("mcp-agent")
-    ownership = own_service(namespace, service) if stub is None else None
+    ownership = own_service(address, namespace, service) if stub is None else None
     result = await mcp_agent_demo.main(
         [
             *sdk_arguments(address, namespace),
@@ -928,7 +935,7 @@ async def verify_mcp_agent(address, namespace, stub):
     assert "echo_text" in result["tools"]
     assert "MCP echo: hello over MCP" in result["reply"]
     if ownership is not None:
-        record_owned_instance(ownership, result["instance_id"])
+        record_ownership(ownership, result["instance_id"])
     if stub is not None:
         assert stub.count("register") == 1
         assert stub.count("deregister") == 1
@@ -1028,7 +1035,7 @@ def _json_request(url, *, method="GET", body=None, timeout=10):
 
 async def verify_agent_service(address, namespace, stub):
     service = service_name("agent-service")
-    ownership = own_service(namespace, service) if stub is None else None
+    ownership = own_service(address, namespace, service) if stub is None else None
     if stub is None:
         skill_name, skill_version = await real_skill_reference(
             address,
@@ -1072,7 +1079,7 @@ async def verify_agent_service(address, namespace, stub):
         descriptor = await eventually(ready, timeout=20, task=task)
         instance_id = descriptor["instance_id"]
         if ownership is not None:
-            record_owned_instance(ownership, instance_id)
+            record_ownership(ownership, instance_id)
         endpoint = descriptor["endpoint"]
         health = await asyncio.to_thread(_json_request, f"{endpoint}/health")
         assert health["status"] == "ok"

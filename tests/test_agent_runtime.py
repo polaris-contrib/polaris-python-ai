@@ -194,6 +194,56 @@ def test_runtime_close_during_mcp_creation_releases_the_client():
     asyncio.run(scenario())
 
 
+def test_runtime_close_does_not_wait_for_the_mcp_caller_task():
+    context = FakeContext(FakeEngine())
+    config = PolarisAgentConfig(
+        a2a=PolarisA2AConfig(enabled=False),
+        mcp=PolarisMCPConfig(enabled=True),
+    )
+    runtime = PolarisAgentRuntime(config, sdk_context=context)
+    client = SimpleNamespace(name="search-mcp", closed=False)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    caught = asyncio.Event()
+    caller_release = asyncio.Event()
+
+    async def close():
+        client.closed = True
+
+    async def create(service, **options):
+        started.set()
+        await release.wait()
+        return client
+
+    client.close = close
+
+    async def caller():
+        try:
+            await runtime.create_mcp_client("search-mcp")
+        except RuntimeError as error:
+            assert "closed" in str(error)
+            caught.set()
+        await caller_release.wait()
+
+    async def scenario():
+        with patch.object(
+            runtime.mcp_resolver,
+            "async_create_toolkit_client",
+            side_effect=create,
+        ):
+            creating = asyncio.create_task(caller())
+            await started.wait()
+            runtime.close()
+            release.set()
+            await asyncio.wait_for(caught.wait(), 2)
+            await asyncio.wait_for(runtime.async_close(), 2)
+            assert client.closed
+            caller_release.set()
+            await creating
+
+    asyncio.run(scenario())
+
+
 def test_attach_to_agent_builds_toolkit_and_dynamic_middleware():
     context = FakeContext(FakeEngine())
     config = PolarisAgentConfig(a2a=PolarisA2AConfig(enabled=False))

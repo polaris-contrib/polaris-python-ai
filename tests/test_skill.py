@@ -306,6 +306,19 @@ class SkillTests(IsolatedAsyncioTestCase):
         with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 7):
             self.assertIs(first, (await loader.list_skills())[0])
 
+    async def test_fixed_version_failure_does_not_fallback_to_active(self):
+        self.engine.downloads[("weather", "")] = SkillDownloadResponse(
+            version="v1", content_type="application/zip", data=skill_zip(),
+        )
+        loader = self.loader(names=["weather"])
+        active = (await loader.list_skills())[0]
+        self.engine.downloads[("weather", "v2")] = RuntimeError("download offline")
+
+        with self.assertRaisesRegex(RuntimeError, "download offline"):
+            await loader.async_get_skill("weather", version="v2")
+
+        self.assertIs(active, loader._cache[("weather", "v1")])
+
     async def test_online_archive_replaces_recent_offline_active_and_fixed_installations(self):
         for version in ("", "v1"):
             with self.subTest(version=version):

@@ -729,10 +729,7 @@ class ResolverTests(TestCase):
             self.engine.confirm_remote = False
             clock[0] = 105.0
             self.assertEqual(online, self.resolver.resolve("weather-agent"))
-            self.engine.discovery_error = SDKError(
-                ErrorCode.ErrCodeAPITimeoutError, "timeout",
-            )
-            clock[0] = 111.0
+            clock[0] = 150.0
             with self.assertRaisesRegex(AgentCardNotFoundError, "expired"):
                 self.resolver.resolve("weather-agent")
 

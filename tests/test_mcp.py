@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 import types
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
@@ -32,8 +33,9 @@ pytest.importorskip("agentscope.mcp")
 import httpx2
 import psutil
 from agentscope.mcp import HttpMCPConfig, MCPClient
-from agentscope.message import ToolResultState
-from agentscope.tool import Toolkit
+from agentscope.message import TextBlock, ToolCallBlock, ToolResultState
+from agentscope.state import AgentState
+from agentscope.tool import ToolChunk, Toolkit
 from mcp.server import MCPServer
 from polaris.pkg.model.contract import (
     ServiceContract,
@@ -695,12 +697,118 @@ class MCPTests(IsolatedAsyncioTestCase):
         with patch.object(MCPClient, "get_tool", get_tool):
             wrapped = await client.get_tool("search")
             stream = await wrapped.call(query="hello")
+            self.assertIsInstance(stream, AsyncGenerator)
             self.assertEqual(1, client._polaris_calls)
             await stream.aclose()
 
         self.assertEqual(0, client._polaris_calls)
         self.assertEqual(1, len(reporter.calls))
         self.assertFalse(reporter.calls[0]["success"])
+
+    async def _streaming_pool(self, tool):
+        physical = PolarisMCPClient(
+            name="search_mcp",
+            is_stateful=False,
+            mcp_config=HttpMCPConfig(url="http://127.0.0.1:8080/mcp"),
+            reporter=FakeReporter(),
+            service="search-mcp",
+            host="127.0.0.1",
+            port=8080,
+            stream_progress=True,
+        )
+        resolver = PolarisMCPResolver(
+            FakeContext(FakeEngine()), filter_contract=False,
+        )
+        resolver.consumer = FakeConsumer([instance()])
+
+        async def client_for_instance(*args, **kwargs):
+            return physical
+
+        resolver.async_client_for_instance = client_for_instance
+        pool = PolarisMCPClientPool(resolver, "search-mcp", filter_contract=False)
+
+        async def get_tool(_self, name):
+            return tool
+
+        async def list_all_raw_tools(_self):
+            return [tool]
+
+        get_tool_patch = patch.object(MCPClient, "get_tool", get_tool)
+        list_tools_patch = patch.object(
+            PolarisMCPClient, "list_all_raw_tools", list_all_raw_tools,
+        )
+        get_tool_patch.start()
+        list_tools_patch.start()
+        self.addCleanup(get_tool_patch.stop)
+        self.addCleanup(list_tools_patch.stop)
+        await pool.start()
+        client = pool.toolkit_client()
+        tools = await client.list_tools()
+        return physical, pool, client, tools[0]
+
+    async def test_toolkit_stream_is_a_native_async_generator(self):
+        class Tool:
+            name = "echo"
+            description = "echo"
+            input_schema = {"type": "object", "properties": {"query": {"type": "string"}}}
+            output_schema = None
+            annotations = None
+
+            async def call(self, **kwargs):
+                async def stream():
+                    yield ToolChunk(
+                        content=[TextBlock(text=kwargs["query"])],
+                        state=ToolResultState.SUCCESS,
+                        is_last=True,
+                    )
+
+                return stream()
+
+        physical, pool, client, _ = await self._streaming_pool(Tool())
+        self.addAsyncCleanup(pool.close)
+        toolkit = Toolkit(mcps=[client])
+        call = ToolCallBlock(
+            id="call-1",
+            name="mcp__search-mcp__echo",
+            input=json.dumps({"query": "hello"}),
+        )
+
+        chunks = [chunk async for chunk in toolkit.call_tool(call, AgentState())]
+
+        self.assertEqual("hello", chunks[0].content[0].text)
+        self.assertEqual(ToolResultState.SUCCESS, chunks[-1].state)
+        self.assertEqual(0, physical._polaris_calls)
+        self.assertEqual(0, client._active_calls)
+
+    async def test_toolkit_stream_releases_before_the_first_chunk(self):
+        class Tool:
+            name = "echo"
+            description = "echo"
+            input_schema = {"type": "object", "properties": {}}
+            output_schema = None
+            annotations = None
+
+            async def call(self, **kwargs):
+                async def stream():
+                    yield ToolChunk(
+                        content=[TextBlock(text="unused")],
+                        state=ToolResultState.SUCCESS,
+                        is_last=True,
+                    )
+
+                return stream()
+
+        physical, pool, client, tool = await self._streaming_pool(Tool())
+        self.addAsyncCleanup(pool.close)
+
+        stream = await tool.call(query="hello")
+
+        self.assertIsInstance(stream, AsyncGenerator)
+        self.assertEqual(1, physical._polaris_calls)
+        self.assertEqual(0, client._active_calls)
+        await stream.aclose()
+        self.assertEqual(0, physical._polaris_calls)
+        self.assertEqual(0, client._active_calls)
 
     async def test_toolkit_client_switches_compatible_replica_and_keeps_tools(self):
         first = FakeReplica("i-1", [FakeTool("echo")])

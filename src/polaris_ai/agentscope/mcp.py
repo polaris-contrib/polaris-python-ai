@@ -21,7 +21,7 @@ import asyncio
 import re
 import time
 import types
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
 
 from pydantic import PrivateAttr
 
@@ -125,23 +125,35 @@ class _ReportedStream:
     def __aiter__(self):
         return self
 
-    async def __anext__(self):
+    def _track(self, chunk):
+        if getattr(chunk, "is_last", False):
+            self._completed = True
+            self._final_state = getattr(chunk, "state", None)
+        return chunk
+
+    async def _run(self, method, *args):
         if self._closed:
             raise StopAsyncIteration
         if self._iterator is None:
             self._iterator = self._source.__aiter__()
         try:
-            chunk = await self._iterator.__anext__()
+            chunk = await getattr(self._iterator, method)(*args)
         except StopAsyncIteration:
             await self._finish(exhausted=True)
             raise
         except BaseException as error:
             await self._finish(error=error)
             raise
-        if getattr(chunk, "is_last", False):
-            self._completed = True
-            self._final_state = getattr(chunk, "state", None)
-        return chunk
+        return self._track(chunk)
+
+    async def __anext__(self):
+        return await self._run("__anext__")
+
+    async def asend(self, value):
+        return await self._run("asend", value)
+
+    async def athrow(self, *args):
+        return await self._run("athrow", *args)
 
     async def aclose(self):
         await self._finish()
@@ -237,7 +249,7 @@ class PolarisMCPClient(MCPClient):
                 await self._polaris_release()
                 raise
 
-            if isinstance(result, types.AsyncGeneratorType):
+            if isinstance(result, AsyncGenerator):
                 async def report_stream(*, success, timeout=False, ret_code=None):
                     await report(
                         started_at=started_at,
@@ -575,15 +587,19 @@ class _ToolkitStream:
     def __aiter__(self):
         return self
 
-    async def __anext__(self):
-        if self._closed:
-            raise StopAsyncIteration
+    def _start(self):
         if self._iterator is None:
             self._iterator = self._source.__aiter__()
             self._client._active_calls += 1
             self._active = True
+        return self._iterator
+
+    async def _run(self, method, *args):
+        if self._closed:
+            raise StopAsyncIteration
+        iterator = self._start()
         try:
-            return await self._iterator.__anext__()
+            return await getattr(iterator, method)(*args)
         except StopAsyncIteration:
             await self._finish()
             raise
@@ -596,6 +612,15 @@ class _ToolkitStream:
         except BaseException:
             await self._finish()
             raise
+
+    async def __anext__(self):
+        return await self._run("__anext__")
+
+    async def asend(self, value):
+        return await self._run("asend", value)
+
+    async def athrow(self, *args):
+        return await self._run("athrow", *args)
 
     async def aclose(self):
         await self._finish()
@@ -809,7 +834,7 @@ class PolarisMCPToolkitClient:
             raise
         finally:
             self._active_calls -= 1
-        if not isinstance(result, (types.AsyncGeneratorType, _ReportedStream)):
+        if not isinstance(result, AsyncGenerator):
             return result
         return _ToolkitStream(self, result, client)
 

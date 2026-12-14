@@ -110,8 +110,10 @@ Probe 用代码版本 `code-v1`；这些是 Skill 资源，不是服务实例。
 
 清理仅操作 integration/cases 下有 PID、进程创建时间和命令身份记录的进程以及 .logs/.runtime，
 防止 PID 重用误杀。--keep-logs 只停止进程并保留产物；--dry-run 只预览。
-只有显式 --delete-services 才请求 Polaris 删除本次真实验证持久化记录的
-namespace/service/instance；删除前会重新核对实例归属，发现未记录实例即跳过。
-管理端点可用 POLARIS_CONSOLE_ADDRESS 覆盖，默认同主机 8090。不会按名称前缀
-删除服务，也不会删除 polaris-python 的 E2E 服务、预先挂载的服务、发布的 Skill、
-源码、YAML 或外部缓存目录。
+只有显式 --delete-services 才请求 Polaris 删除本次真实验证持久化记录的注册中心、
+管理端点、namespace/service、服务创建 ID 和实例；删除前会重新核对全部身份，
+任一不匹配或发现未记录实例即跳过。普通本地 cleanup 只删除 `.logs` 和
+`.runtime/processes`，保留 `.runtime/resources` 供后续远端清理。管理端点可用
+POLARIS_CONSOLE_ADDRESS 覆盖，默认同主机 8090。不会按名称前缀删除服务，也不会
+删除 polaris-python 的 E2E 服务、预先挂载的服务、发布的 Skill、源码、YAML
+或外部缓存目录。
