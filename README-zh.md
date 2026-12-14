@@ -190,30 +190,40 @@ asyncio.run(main())
 
 ```python
 from agentscope.agent import A2AAgent
-from polaris_ai.agentscope import A2ATransport, PolarisA2ARegistrar, PolarisA2AResolver
+from polaris_ai.agentscope import PolarisA2ARegistrar, PolarisA2AResolver
 
-# card 为已启动服务的 a2a.types.AgentCard；message 为 AgentScope 消息。
-async with PolarisA2ARegistrar(context, service_token="service-token") as registrar:
-    await registrar.async_register(card, [A2ATransport("10.0.0.1", 8080)])
+# card 为已启动服务的实例级 AgentCard；所有 interface 必须使用同一 IP。
+async with PolarisA2ARegistrar(
+    context,
+    service_token="service-token",
+    registration_port=1,
+) as registrar:
+    await registrar.async_register(card)
     async with PolarisA2AResolver(context) as resolver:
         remote_card = await resolver.async_resolve(card.name)
         async with A2AAgent(remote_card) as agent:
             reply = await agent.reply(message)
 ```
 
-每个 transport 注册一个普通实例，写入 `ai-agent-name`、`a2a.agent.card`、
-`a2a.transport` 和 `a2a.path`。自动心跳和实例不存在重注册复用 SDK，TTL 默认 5 秒。
+一张实例级 AgentCard 注册一个普通实例。实例 metadata 写入 `ai-agent-name`、
+`ai-agent-card` 和 `ai-a2a-version`；实例 `protocol` 为空，transport、path 和真实
+端口全部从 AgentCard 读取。`ai-a2a-version` 表示 AgentCard schema 版本，支持
+`0.3` 和 `1.0`。自动心跳和实例不存在重注册复用 SDK，TTL 默认 5 秒。
 `service_token` 用于注册、心跳和反注册，它与 connector token 是两个配置；可为空，
 由服务端决定是否接受无鉴权注册。
-业务实例地址由 `A2ATransport.host` 指定，SDK `bindIP` 不作为业务实例 host。
+实例 host 从 AgentCard interface URL 提取，注册端口由 `registration_port` 指定，
+默认 `1`；它不是 Agent 实际调用端口，SDK `bindIP` 也不作为业务实例 host。
 
-部分注册失败回滚本次成功实例；反注册失败记录保留在 `registered`，可再次 `close()` 重试。
+同 service、同 IP、同 `registration_port` 的重复注册覆盖最新 AgentCard；同 IP
+并行版本必须使用不同注册端口。注册失败只回滚本次唯一实例；反注册失败记录保留在
+`registered`，可再次 `close()` 重试。
 取消注册会等待在途请求完成并回滚，关闭后禁止新注册。
 `PolarisA2AServerRegistration` 可等待 `server_ready` 事件后再注册，退出或异常时
 统一反注册，用于替代 Java Server / Spring 的生命周期装配。
 
-每次解析重新发现，按健康 `host:port` 保持粘性并读取最新卡片；实例移除、不健康、隔离或
-卡片失效后切换。SDK 查询异常时复用此前成功卡片；成功空结果抛 `AgentCardNotFoundError`。
+每次解析重新发现，状态按协议 binding 和 `caller_key` 隔离，每个 caller 有独立粘性实例。
+成功空结果、坏卡片或 binding 不再支持时清除受影响状态并抛 `AgentCardNotFoundError`；
+只有超时、网络和服务端错误可复用 30 秒内观察到的卡片，且 fallback 命中不续期。
 保留卡片声明的 URL，服务端需提供真实可访问的地址。
 
 A2A 普通名称为同步接口，`async_` 前缀为异步接口；通用 A2A 入口也可从 `polaris_ai.a2a`
@@ -221,9 +231,10 @@ A2A 普通名称为同步接口，`async_` 前缀为异步接口；通用 A2A �
 context。关闭时只释放自身资源，应用统一销毁共享 context。
 SDK 配置继续使用 `polaris.yaml` 或 `Configuration`，框架参数通过代码指定。
 
-`PolarisA2AAgent` 包装原生 AgentScope `A2AAgent`：首次调用解析卡片，后续轮次复用
-客户端；显式 `invalidate()` 或尚未输出任何事件的网络错误会重新解析并重建客户端。
-业务错误直接抛出，不切换实例；流式调用已经输出事件后不会重试。
+`PolarisA2AAgent` 包装原生 AgentScope `A2AAgent`：每次调用前按 caller 和协议 binding
+刷新发现结果，比较实例、接口和卡片内容，相同则复用客户端，变化则重建。网络错误且尚未
+输出任何事件时会跳过失败实例并优先使用兼容副本。业务错误直接抛出，不切换实例；流式调用
+已经输出事件后不会重试。
 
 长生命周期 Skill Agent 可加入 `PolarisDynamicSkillMiddleware(loader)`。它会在每轮
 回复前刷新 loader，遵循刷新间隔；Polaris 不可用时记录警告并继续使用最近一次成功状态。
@@ -231,23 +242,25 @@ SDK 配置继续使用 `polaris.yaml` 或 `Configuration`，框架参数通过�
 ## MCP
 
 ```python
-from polaris_ai.agentscope import PolarisMCPClientPool, PolarisMCPResolver
+from agentscope.tool import Toolkit
+from polaris_ai.agentscope import PolarisMCPResolver
 
 resolver = PolarisMCPResolver(context, "default")
-client = await resolver.async_create_client("search-mcp")
+client = await resolver.async_create_toolkit_client("search-mcp")
 
-async with PolarisMCPClientPool(resolver, "search-mcp") as pool:
-    selected = pool.choose_client()
+toolkit = Toolkit(mcps=[client])
 ```
 
 Resolver 读取标准 MCP 实例 metadata、校验协议、构造 AgentScope `HttpMCPConfig`，
-并把契约中禁用的 Tool 写入 `MCPClient.disable_tools`。Streamable HTTP 使用无状态
-客户端，SSE 使用有状态连接。连接池通过 watch 感知实例增删并同步重建客户端。
+并把契约中禁用的 Tool 写入 `MCPClient.disable_tools`。`async_create_toolkit_client()`
+返回稳定的逻辑客户端，Toolkit 只绑定一次；连接池通过 watch 感知副本变化，切换前比较
+Tool 名称、描述和 input/output Schema，保持同一组 Tool 并让在途调用继续使用原连接。
+`PolarisMCPClientPool` 仍可用于显式管理多个副本。
 MCP Tool 调用自动以原 Tool 名作为 method、`instance_type="mcp"` 上报；A2A 回复自动以
 `message/send` 和 `instance_type="a2a"` 上报，官方 A2A 超时异常会按 timeout 上报。
 
-`build_agent_card()` 与 `PolarisAgentCardTemplate` 可构造原生 A2A 卡片，支持协议、
-Skill、流式能力和输入输出模式。
+`build_agent_card()`、`build_agent_card_document()` 与 `PolarisAgentCardTemplate` 可构造
+原生 A2A 卡片和注册快照，支持协议、Skill、provider、安全声明、签名、流式能力和输入输出模式。
 
 MCP 应用可通过 `POLARIS_AI_MCP_ENABLED=true` 启用 resolver，并配置
 `POLARIS_AI_MCP_PROTOCOL_VERSION`、`POLARIS_AI_MCP_SCHEME`、
@@ -308,16 +321,16 @@ Polaris 实例。Resolver 只选择对应 graph 的健康、未隔离实例，�
 ```bash
 uv run python -m pytest
 uv build
-./examples/verify.sh
-./examples/verify.sh --only agentscope/a2a/skill
-./examples/verify.sh --only agentscope/mcp
-./examples/verify_e2e.sh --only agentscope/a2a
+./integration/verify.sh
+./integration/verify.sh --only agentscope/a2a/skill
+./integration/verify.sh --only agentscope/mcp
+./integration/verify_e2e.sh --only agentscope/a2a
 ```
 
 已验证原生 Toolkit、官方 A2A 类型、公开 SDK 包装器，以及本地 JSON-RPC/SSE 调用。
-单元测试使用确定性 SDK 替身。examples 离线集成测试使用真实 SDK 和 AgentScope，
+单元测试使用确定性 SDK 替身。integration 离线验证使用真实 SDK 和 AgentScope，
 仅替换 Polaris gRPC 边界；真实注册中心验证由 verify_e2e.sh 显式运行。
-运行参数、前置资源、日志和清理见 [examples/test.md](examples/test.md)。
+运行参数、前置资源、日志和清理见 [integration/README.md](integration/README.md)。
 可运行的已发布 Skill、挂载 Skill、A2A provider / consumer 和 Skill 驱动 A2A 示例见
 [examples/agentscope](examples/agentscope/README.md)，A2A Echo 示例无需模型密钥。
 真实 MCP Server E2E、远端 Controller 治理和 Skill 写操作暂不在当前范围。

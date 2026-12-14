@@ -1,0 +1,18 @@
+{
+  "name": "legacy-weather-agent",
+  "description": "Legacy 0.3 weather agent",
+  "version": "0.9.0",
+  "url": "http://10.0.0.1:8080/a2a",
+  "preferredTransport": "JSONRPC",
+  "protocolVersion": "0.3.0",
+  "capabilities": {
+    "streaming": true
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "text/plain"
+  ],
+  "skills": []
+}

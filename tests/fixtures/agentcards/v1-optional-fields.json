@@ -1,0 +1,48 @@
+{
+  "name": "order-agent",
+  "description": "处理订单查询与退款",
+  "version": "2.1.0",
+  "provider": {
+    "organization": "example",
+    "url": "https://example.com"
+  },
+  "documentationUrl": "https://example.com/docs",
+  "iconUrl": "https://example.com/icon.png",
+  "supportedInterfaces": [
+    {
+      "url": "https://10.0.0.1/a2a",
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "1.0",
+      "tenant": "order-agent"
+    },
+    {
+      "url": "https://10.0.0.1/a2a/legacy",
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "0.3"
+    }
+  ],
+  "capabilities": {
+    "streaming": true,
+    "pushNotifications": true,
+    "extendedAgentCard": true
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "application/json"
+  ],
+  "skills": [
+    {
+      "id": "order-query",
+      "name": "order-query",
+      "description": "查询订单",
+      "tags": [
+        "order"
+      ],
+      "examples": [
+        "查订单"
+      ]
+    }
+  ]
+}

@@ -28,7 +28,7 @@ from polaris.api.provider import ProviderAPI
 from polaris.pkg.model.error import SDKError
 from polaris.pkg.model.server import InstanceDeRegisterRequest, InstanceRegisterRequest
 
-from examples._internal._runtime import get_local_host
+from examples._support import get_local_host
 from examples.agentscope._common import ai_logging, context, parser
 from examples.agentscope._mock import DemoChatModel
 from examples.agentscope.mcp.agent.server import create_mcp_app
@@ -128,7 +128,7 @@ async def main(argv=None):
                 args.service,
                 args.protocol_version,
             )
-            client = await resolver.async_create_client(args.service)
+            client = await resolver.async_create_toolkit_client(args.service)
             tools = [tool.name for tool in await client.list_raw_tools()]
             result = {
                 "service": args.service,

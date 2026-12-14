@@ -28,15 +28,25 @@ __all__ = [
     "PolarisDynamicSkillMiddleware",
     "PolarisMCPResolver",
     "PolarisMCPClientPool",
+    "PolarisMCPToolkitClient",
+    "PolarisStdioMCPClient",
+    "IncompatibleMCPToolsError",
     "PolarisAgentCardTemplate",
     "build_agent_card",
+    "PolarisAgentCardDocument",
+    "build_agent_card_document",
+    "listener_url",
     "PolarisA2ARegistrar",
     "PolarisA2AResolver",
     "PolarisA2AServerRegistration",
     "A2ATransport",
+    "A2A_VERSION_03",
+    "A2A_VERSION_10",
+    "SUPPORTED_A2A_VERSIONS",
     "AgentCardNotFoundError",
     "RegisteredInstance",
     "PolarisSkillNotFoundError",
+    "PolarisSkillLoadError",
     "PolarisSkillRepositoryInfo",
     "PolarisAILogOptions",
     "PolarisAILogger",
@@ -59,13 +69,29 @@ def __getattr__(name: str):
         module = ".runtime"
     elif name in ("PolarisDynamicSkillMiddleware",):
         module = ".middleware"
-    elif name in ("PolarisMCPResolver", "PolarisMCPClientPool"):
+    elif name in (
+        "PolarisMCPResolver",
+        "PolarisMCPClientPool",
+        "PolarisMCPToolkitClient",
+        "PolarisStdioMCPClient",
+        "IncompatibleMCPToolsError",
+    ):
         module = ".mcp"
-    elif name in ("PolarisAgentCardTemplate", "build_agent_card"):
+    elif name in (
+        "PolarisAgentCardTemplate",
+        "build_agent_card",
+        "PolarisAgentCardDocument",
+        "build_agent_card_document",
+        "listener_url",
+    ):
         module = ".cards"
     elif name == "PolarisA2AServerRegistration":
         module = "polaris_ai.a2a.server"
-    elif name in ("PolarisSkillNotFoundError", "PolarisSkillRepositoryInfo"):
+    elif name in (
+        "PolarisSkillNotFoundError",
+        "PolarisSkillLoadError",
+        "PolarisSkillRepositoryInfo",
+    ):
         module = ".skill"
     elif name in ("PolarisAILogOptions", "PolarisAILogger"):
         module = "polaris_ai.log"

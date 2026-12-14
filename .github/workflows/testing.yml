@@ -37,11 +37,23 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: polaris-python-ai
+      - name: Resolve polaris-python ref
+        id: polaris-python-ref
+        env:
+          CORE_REPOSITORY: https://github.com/polaris-contrib/polaris-python.git
+          CORE_REF: ${{ github.head_ref || github.ref_name }}
+        shell: bash
+        run: |
+          if git ls-remote --exit-code --heads "$CORE_REPOSITORY" "$CORE_REF" >/dev/null 2>&1; then
+            echo "ref=$CORE_REF" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+          fi
       - name: Checkout polaris-python
         uses: actions/checkout@v4
         with:
           repository: polaris-contrib/polaris-python
-          ref: ${{ github.head_ref || github.ref_name }}
+          ref: ${{ steps.polaris-python-ref.outputs.ref }}
           path: polaris-python
       - name: Set up uv and Python ${{ matrix.python }}
         uses: astral-sh/setup-uv@v6
@@ -55,6 +67,11 @@ jobs:
         env:
           GRPC_VERBOSITY: ERROR
         run: uv run python -m pytest --cov=polaris_ai --cov-report=xml
+      - name: Run offline integration verification
+        working-directory: polaris-python-ai
+        env:
+          GRPC_VERBOSITY: ERROR
+        run: uv run python integration/runner.py --directory integration/cases verify --timeout 180
       - name: Upload coverage reports to Codecov
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         uses: codecov/codecov-action@v4
@@ -74,11 +91,23 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: polaris-python-ai
+      - name: Resolve polaris-python ref
+        id: polaris-python-ref
+        env:
+          CORE_REPOSITORY: https://github.com/polaris-contrib/polaris-python.git
+          CORE_REF: ${{ github.head_ref || github.ref_name }}
+        shell: bash
+        run: |
+          if git ls-remote --exit-code --heads "$CORE_REPOSITORY" "$CORE_REF" >/dev/null 2>&1; then
+            echo "ref=$CORE_REF" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+          fi
       - name: Checkout polaris-python
         uses: actions/checkout@v4
         with:
           repository: polaris-contrib/polaris-python
-          ref: ${{ github.head_ref || github.ref_name }}
+          ref: ${{ steps.polaris-python-ref.outputs.ref }}
           path: polaris-python
       - name: Set up uv and Python
         uses: astral-sh/setup-uv@v6

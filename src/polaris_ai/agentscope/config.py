@@ -82,17 +82,40 @@ class PolarisSkillConfig:
     mounted_enabled: bool = False
     mounted_service_name: str = ""
     attach_to_agent: bool = True
+    failure_threshold: int | None = None
+    cache_max_age: float = 0.0
+
+    def __post_init__(self):
+        if self.failure_threshold is not None and (
+            type(self.failure_threshold) is not int or self.failure_threshold < 0
+        ):
+            raise ValueError("failure_threshold must be None or a nonnegative integer")
+        if not isinstance(self.cache_max_age, (int, float)) or self.cache_max_age < 0:
+            raise ValueError("cache_max_age must be nonnegative")
 
 
 @dataclass(frozen=True)
 class PolarisA2ARegistryConfig:
     enabled: bool = True
     ttl: int = 5
+    registration_port: int = 1
+
+    def __post_init__(self):
+        if type(self.registration_port) is not int or not 1 <= self.registration_port <= 65535:
+            raise ValueError("registration_port must be an integer in 1..65535")
 
 
 @dataclass(frozen=True)
 class PolarisA2ADiscoveryConfig:
     enabled: bool = True
+    fallback_ttl: float = 30.0
+    max_callers: int = 1024
+
+    def __post_init__(self):
+        if not isinstance(self.fallback_ttl, (int, float)) or self.fallback_ttl < 0:
+            raise ValueError("fallback_ttl must be nonnegative")
+        if type(self.max_callers) is not int or self.max_callers <= 0:
+            raise ValueError("max_callers must be a positive integer")
 
 
 @dataclass(frozen=True)
@@ -112,6 +135,11 @@ class PolarisMCPConfig:
     headers: tuple[tuple[str, str], ...] = ()
     caller_service: str = ""
     labels: str = ""
+    idle_timeout: float = 0.0
+
+    def __post_init__(self):
+        if not isinstance(self.idle_timeout, (int, float)) or self.idle_timeout < 0:
+            raise ValueError("idle_timeout must be nonnegative")
 
 
 @dataclass(frozen=True)
@@ -174,6 +202,20 @@ class PolarisAgentConfig:
                 "POLARIS_AI_SKILL_LIST_REFRESH_INTERVAL_SECONDS",
                 30.0,
             ),
+            failure_threshold=(
+                _int_env(
+                    value("POLARIS_AI_SKILL_FAILURE_THRESHOLD"),
+                    "POLARIS_AI_SKILL_FAILURE_THRESHOLD",
+                    0,
+                )
+                if value("POLARIS_AI_SKILL_FAILURE_THRESHOLD")
+                else None
+            ),
+            cache_max_age=_float_env(
+                value("POLARIS_AI_SKILL_CACHE_MAX_AGE_SECONDS"),
+                "POLARIS_AI_SKILL_CACHE_MAX_AGE_SECONDS",
+                0.0,
+            ),
             mounted_enabled=_bool_env(
                 env.get("POLARIS_AI_MOUNTED_SKILL_ENABLED", ""), default=False
             ),
@@ -189,10 +231,25 @@ class PolarisAgentConfig:
                     env.get("POLARIS_AI_A2A_REGISTRY_ENABLED", ""), default=True
                 ),
                 ttl=_int_env(value("POLARIS_AI_A2A_TTL"), "POLARIS_AI_A2A_TTL", 5),
+                registration_port=_int_env(
+                    value("POLARIS_AI_A2A_REGISTRATION_PORT"),
+                    "POLARIS_AI_A2A_REGISTRATION_PORT",
+                    1,
+                ),
             ),
             discovery=PolarisA2ADiscoveryConfig(
                 enabled=_bool_env(
                     env.get("POLARIS_AI_A2A_DISCOVERY_ENABLED", ""), default=True
+                ),
+                fallback_ttl=_float_env(
+                    value("POLARIS_AI_A2A_FALLBACK_TTL_SECONDS"),
+                    "POLARIS_AI_A2A_FALLBACK_TTL_SECONDS",
+                    30.0,
+                ),
+                max_callers=_int_env(
+                    value("POLARIS_AI_A2A_MAX_CALLERS"),
+                    "POLARIS_AI_A2A_MAX_CALLERS",
+                    1024,
                 ),
             ),
         )
@@ -202,6 +259,11 @@ class PolarisAgentConfig:
             protocol_version=value("POLARIS_AI_MCP_PROTOCOL_VERSION"),
             scheme=value("POLARIS_AI_MCP_SCHEME"),
             timeout=_float_env(value("POLARIS_AI_MCP_TIMEOUT"), "POLARIS_AI_MCP_TIMEOUT", 30.0),
+            idle_timeout=_float_env(
+                value("POLARIS_AI_MCP_IDLE_TIMEOUT_SECONDS"),
+                "POLARIS_AI_MCP_IDLE_TIMEOUT_SECONDS",
+                0.0,
+            ),
             filter_contract=_bool_env(
                 env.get("POLARIS_AI_MCP_FILTER_CONTRACT", ""), default=True
             ),

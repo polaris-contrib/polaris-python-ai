@@ -1,0 +1,32 @@
+{
+  "name": "signed-weather-agent",
+  "description": "Signed weather agent",
+  "version": "1.0.0",
+  "supportedInterfaces": [
+    {
+      "url": "http://10.0.0.1:8080/a2a",
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "1.0"
+    }
+  ],
+  "capabilities": {
+    "streaming": true
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "text/plain"
+  ],
+  "skills": [],
+  "signatures": [
+    {
+      "protected": "eyJhbGciOiJFZERTUyJ9",
+      "signature": "signed-signature",
+      "header": {
+        "alg": "Ed25519",
+        "kid": "key-1"
+      }
+    }
+  ]
+}

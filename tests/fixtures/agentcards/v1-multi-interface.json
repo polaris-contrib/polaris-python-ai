@@ -1,0 +1,33 @@
+{
+  "name": "multi-weather-agent",
+  "description": "Multi-protocol weather agent",
+  "version": "2.1.0",
+  "supportedInterfaces": [
+    {
+      "url": "http://10.0.0.1:8080/a2a",
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "1.0"
+    },
+    {
+      "url": "http://10.0.0.1:9090/a2a/rest",
+      "protocolBinding": "HTTP+JSON",
+      "protocolVersion": "0.3"
+    },
+    {
+      "url": "http://10.0.0.1:7070/a2a/legacy",
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "0.3"
+    }
+  ],
+  "capabilities": {
+    "streaming": true,
+    "pushNotifications": true
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "application/json"
+  ],
+  "skills": []
+}
