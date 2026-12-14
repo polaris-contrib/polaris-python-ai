@@ -30,6 +30,7 @@ import pytest
 pytest.importorskip("agentscope.mcp")
 
 import httpx2
+import psutil
 from agentscope.mcp import HttpMCPConfig, MCPClient
 from agentscope.message import ToolResultState
 from agentscope.tool import Toolkit
@@ -1232,9 +1233,7 @@ class MCPTests(IsolatedAsyncioTestCase):
     @staticmethod
     async def _wait_for_exit(pid):
         for _ in range(200):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
+            if not psutil.pid_exists(pid):
                 return
             await asyncio.sleep(0.05)
         raise AssertionError(f"stdio server {pid} is still running")
