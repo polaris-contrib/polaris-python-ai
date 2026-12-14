@@ -262,6 +262,21 @@ def _validate_schema_shape(
             raise ValueError("AgentCard 1.0 supportedInterfaces entries are invalid")
 
 
+def _parser_payload(payload: dict[str, Any], a2a_version: str) -> dict[str, Any]:
+    """Return the spelling accepted by the official legacy 0.3 parser."""
+    if a2a_version != A2A_VERSION_03:
+        return copy.deepcopy(payload)
+    normalized = copy.deepcopy(payload)
+    for name, alias in (
+        ("protocolVersion", "protocol_version"),
+        ("preferredTransport", "preferred_transport"),
+        ("additionalInterfaces", "additional_interfaces"),
+    ):
+        if alias in normalized:
+            normalized[name] = normalized.pop(alias)
+    return normalized
+
+
 def prepare_agent_card(
     agent_card: AgentCard | Mapping[str, Any] | str,
     *,
@@ -274,7 +289,7 @@ def prepare_agent_card(
     _reject_duplicate_legacy_aliases(payload_mapping)
     _validate_schema_shape(payload_mapping, version, is_native=is_native)
     try:
-        card = parse_agent_card(copy.deepcopy(payload_mapping))
+        card = parse_agent_card(_parser_payload(payload_mapping, version))
     except (ParseError, TypeError, ValueError) as error:
         raise ValueError(f"Invalid AgentCard payload: {error}") from error
 

@@ -52,8 +52,7 @@ from polaris_ai.agentscope import (
     PolarisMCPResolver,
 )
 from polaris_ai.agentscope.config import PolarisA2AConfig, PolarisMCPConfig, PolarisSkillConfig
-from polaris_ai.agentscope.mcp import PolarisMCPClient
-from polaris_ai.agentscope.mcp import PolarisStdioMCPClient
+from polaris_ai.agentscope.mcp import PolarisMCPClient, PolarisStdioMCPClient
 from polaris_ai.metrics import PolarisAIMetrics
 from tests._support import FakeContext, FakeEngine
 
@@ -666,6 +665,43 @@ class MCPTests(IsolatedAsyncioTestCase):
         self.assertEqual(1, len(reporter.calls))
         self.assertFalse(reporter.calls[0]["success"])
 
+    async def test_native_client_releases_an_unstarted_stream_reference(self):
+        reporter = FakeReporter()
+        client = PolarisMCPClient(
+            name="search_mcp",
+            is_stateful=False,
+            mcp_config=HttpMCPConfig(url="http://127.0.0.1:8080/mcp"),
+            reporter=reporter,
+            service="search-mcp",
+            host="127.0.0.1",
+            port=8080,
+        )
+
+        class Tool:
+            async def call(self, **kwargs):
+                async def stream():
+                    yield types.SimpleNamespace(
+                        state=ToolResultState.SUCCESS,
+                        is_last=True,
+                    )
+
+                return stream()
+
+        tool = Tool()
+
+        async def get_tool(_self, name):
+            return tool
+
+        with patch.object(MCPClient, "get_tool", get_tool):
+            wrapped = await client.get_tool("search")
+            stream = await wrapped.call(query="hello")
+            self.assertEqual(1, client._polaris_calls)
+            await stream.aclose()
+
+        self.assertEqual(0, client._polaris_calls)
+        self.assertEqual(1, len(reporter.calls))
+        self.assertFalse(reporter.calls[0]["success"])
+
     async def test_toolkit_client_switches_compatible_replica_and_keeps_tools(self):
         first = FakeReplica("i-1", [FakeTool("echo")])
         second = FakeReplica("i-2", [FakeTool("echo")])
@@ -853,6 +889,30 @@ class MCPTests(IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await client.list_tools()
         await client.close()
+
+    async def test_stdio_wrapper_exposes_connection_state_to_toolkit(self):
+        server = (
+            "from mcp.server import MCPServer\n"
+            "server = MCPServer('stdio')\n"
+            "@server.tool()\n"
+            "async def echo(text: str) -> str:\n"
+            "    return text\n"
+            "server.run('stdio')\n"
+        )
+        client = PolarisStdioMCPClient(
+            name="local",
+            command=sys.executable,
+            args=["-c", server],
+            startup_timeout=10,
+        )
+        await client.connect()
+        try:
+            self.assertTrue(client.is_connected)
+            toolkit = Toolkit(mcps=[client])
+            self.assertEqual([client], toolkit.tool_groups[0].mcps)
+        finally:
+            await client.close()
+        self.assertFalse(client.is_connected)
 
     async def test_tool_call_failure_invalidates_replica_and_reconnects(self):
         class FailingTool(FakeTool):

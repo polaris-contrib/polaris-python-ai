@@ -52,9 +52,10 @@ class PolarisA2AAgent:
     The wrapper keeps one caller's sticky instance. Every call refreshes the
     selected card through the resolver; when the instance, endpoint or card
     content changes, the native client is replaced. A network failure before
-    any protocol response marks that instance as excluded for this wrapper
-    and rebuilds on a compatible replica. Business errors and calls already
-    acknowledged by the server are propagated without replay.
+    any protocol response excludes that instance from the replacement attempt
+    and rebuilds on a compatible replica. A later call may select it again.
+    Business errors and calls already acknowledged by the server are
+    propagated without replay.
     """
 
     def __init__(
@@ -101,7 +102,6 @@ class PolarisA2AAgent:
         self._response = _ReplyResponse()
         self._resolved: ResolvedAgentCard | None = None
         self._resolved_at = 0.0
-        self._excluded: set[str] = set()
         self._lock = asyncio.Lock()
         self._closed = False
 
@@ -151,16 +151,16 @@ class PolarisA2AAgent:
             return False
         return isinstance(error, A2AClientError) and str(error).startswith("Network communication error")
 
-    async def _resolve(self):
+    async def _resolve(self, exclude=frozenset()):
         """Return the resolver's current selection for this wrapper."""
         return await self._resolver.async_resolve_card(
             self._agent_name,
             caller_key=self._caller_key,
             protocol_binding=self._protocol_binding,
-            exclude=frozenset(self._excluded),
+            exclude=exclude,
         )
 
-    async def _ensure_agent(self):
+    async def _ensure_agent(self, exclude=frozenset()):
         self._check_open()
         if self._agent is not None:
             now = time.monotonic()
@@ -168,7 +168,7 @@ class PolarisA2AAgent:
                     and now - self._resolved_at < self._refresh_interval):
                 return self._agent
             try:
-                resolved = await self._resolve()
+                resolved = await self._resolve(exclude)
             except AgentCardNotFoundError:
                 # Discovery no longer knows a usable instance: an empty or
                 # invalid result, every candidate excluded, or an expired
@@ -194,7 +194,7 @@ class PolarisA2AAgent:
             )
             await self._switch(resolved)
             return self._agent
-        resolved = await self._resolve()
+        resolved = await self._resolve(exclude)
         await self._switch(resolved)
         return self._agent
 
@@ -259,8 +259,6 @@ class PolarisA2AAgent:
             )
 
     async def _invalidate_attempt(self, attempt: ResolvedAgentCard | None):
-        if attempt is not None:
-            self._excluded.add(attempt.instance_id)
         self._resolver.invalidate(
             self._agent_name,
             caller_key=self._caller_key,
@@ -282,14 +280,17 @@ class PolarisA2AAgent:
         await self._invalidate_attempt(attempt)
         await self._close_agent()
         self._resolved = None
+        excluded = (
+            frozenset({attempt.instance_id})
+            if attempt is not None else frozenset()
+        )
         try:
-            await self._ensure_agent()
+            await self._ensure_agent(excluded)
         except AgentCardNotFoundError:
-            if not self._excluded:
+            if not excluded:
                 raise
             # Every candidate was excluded; allow the failed instance as a
             # last resort instead of failing a single-instance service.
-            self._excluded.clear()
             await self._ensure_agent()
         if observed:
             # The first send consumes these messages. Replay the input, not
@@ -443,7 +444,6 @@ class PolarisA2AAgent:
             self.logger.debug("Invalidating A2A agent client: name=%s", self._agent_name)
             await self._close_agent()
             self._resolved = None
-            self._excluded.clear()
             self._resolver.invalidate(
                 self._agent_name,
                 caller_key=self._caller_key,

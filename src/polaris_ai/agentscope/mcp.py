@@ -110,6 +110,71 @@ def mcp_endpoint(instance, scheme: str = "") -> tuple[str, int, str]:
     return f"{selected_scheme}://{host}:{instance.get_port()}{path}", instance.get_port(), protocol
 
 
+class _ReportedStream:
+    """Own one Tool stream reference from call return through explicit close."""
+
+    def __init__(self, source, report, release):
+        self._source = source
+        self._report = report
+        self._release = release
+        self._iterator = None
+        self._closed = False
+        self._completed = False
+        self._final_state = None
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._closed:
+            raise StopAsyncIteration
+        if self._iterator is None:
+            self._iterator = self._source.__aiter__()
+        try:
+            chunk = await self._iterator.__anext__()
+        except StopAsyncIteration:
+            await self._finish(exhausted=True)
+            raise
+        except BaseException as error:
+            await self._finish(error=error)
+            raise
+        if getattr(chunk, "is_last", False):
+            self._completed = True
+            self._final_state = getattr(chunk, "state", None)
+        return chunk
+
+    async def aclose(self):
+        await self._finish()
+
+    async def _finish(self, *, error=None, exhausted=False):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if error is not None:
+                await self._report(
+                    success=False,
+                    timeout=_is_timeout(error),
+                )
+            elif exhausted:
+                success = self._completed and self._final_state not in (
+                    ToolResultState.ERROR,
+                    ToolResultState.INTERRUPTED,
+                    ToolResultState.DENIED,
+                )
+                await self._report(
+                    success=success,
+                    ret_code=None if success else -1,
+                )
+            else:
+                await self._report(success=False, ret_code=-1)
+        finally:
+            try:
+                await await_completion(self._source.aclose())
+            finally:
+                await self._release()
+
+
 class PolarisMCPClient(MCPClient):
     """AgentScope MCP client that reports successful and failed Tool calls."""
 
@@ -173,38 +238,19 @@ class PolarisMCPClient(MCPClient):
                 raise
 
             if isinstance(result, types.AsyncGeneratorType):
-                async def reported_stream():
-                    final_state = None
-                    completed = False
-                    try:
-                        async for chunk in result:
-                            if getattr(chunk, "is_last", False):
-                                final_state = getattr(chunk, "state", None)
-                                completed = True
-                            yield chunk
-                    except BaseException as error:
-                        await report(
-                            started_at=started_at,
-                            success=False,
-                            timeout=_is_timeout(error),
-                        )
-                        raise
-                    else:
-                        success = completed and final_state not in (
-                            ToolResultState.ERROR,
-                            ToolResultState.INTERRUPTED,
-                            ToolResultState.DENIED,
-                        )
-                        await report(
-                            started_at=started_at,
-                            success=success,
-                            ret_code=None if success else -1,
-                        )
-                    finally:
-                        await await_completion(result.aclose())
-                        await self._polaris_release()
+                async def report_stream(*, success, timeout=False, ret_code=None):
+                    await report(
+                        started_at=started_at,
+                        success=success,
+                        timeout=timeout,
+                        ret_code=ret_code,
+                    )
 
-                return reported_stream()
+                return _ReportedStream(
+                    result,
+                    report_stream,
+                    self._polaris_release,
+                )
 
             success = getattr(result, "state", None) not in (
                 ToolResultState.ERROR,
@@ -515,6 +561,59 @@ class _StableMCPTool(ToolBase):
         return await self._client.check_tool_permissions(self._tool_name)
 
 
+class _ToolkitStream:
+    """Own one logical Tool stream and retire its replica on transport errors."""
+
+    def __init__(self, client, source, physical):
+        self._client = client
+        self._source = source
+        self._physical = physical
+        self._iterator = None
+        self._active = False
+        self._closed = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._closed:
+            raise StopAsyncIteration
+        if self._iterator is None:
+            self._iterator = self._source.__aiter__()
+            self._client._active_calls += 1
+            self._active = True
+        try:
+            return await self._iterator.__anext__()
+        except StopAsyncIteration:
+            await self._finish()
+            raise
+        except Exception as error:
+            try:
+                await self._client._handle_tool_failure(self._physical, error)
+            finally:
+                await self._finish()
+            raise
+        except BaseException:
+            await self._finish()
+            raise
+
+    async def aclose(self):
+        await self._finish()
+
+    async def _finish(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            close = getattr(self._source, "aclose", None)
+            if close is not None:
+                await await_completion(close())
+        finally:
+            if self._active:
+                self._client._active_calls -= 1
+                self._active = False
+
+
 class PolarisMCPToolkitClient:
     """Stable logical MCP client retained by an AgentScope Toolkit.
 
@@ -710,22 +809,9 @@ class PolarisMCPToolkitClient:
             raise
         finally:
             self._active_calls -= 1
-        if not isinstance(result, types.AsyncGeneratorType):
+        if not isinstance(result, (types.AsyncGeneratorType, _ReportedStream)):
             return result
-
-        async def stream():
-            self._active_calls += 1
-            try:
-                async for chunk in result:
-                    yield chunk
-            except Exception as error:
-                await self._handle_tool_failure(client, error)
-                raise
-            finally:
-                self._active_calls -= 1
-                await await_completion(result.aclose())
-
-        return stream()
+        return _ToolkitStream(self, result, client)
 
     async def _handle_tool_failure(self, client, error):
         if is_connection_error(error):
@@ -1228,6 +1314,10 @@ class PolarisStdioMCPClient:
     @property
     def client(self) -> MCPClient:
         return self._client
+
+    @property
+    def is_connected(self) -> bool:
+        return bool(self._client.is_connected)
 
     def _check_open(self):
         if self._closed:

@@ -19,7 +19,7 @@ import asyncio
 
 from polaris.api.log import LogOptions
 
-from polaris_ai._async import await_completion
+from polaris_ai._async import await_completion, drain_task
 from polaris_ai.a2a import PolarisA2ARegistrar, PolarisA2AResolver
 from polaris_ai.agentscope.config import PolarisAgentConfig
 from polaris_ai.agentscope.context import PolarisAgentContext
@@ -55,7 +55,9 @@ class PolarisAgentRuntime:
         self.mcp_resolver = None
         self._skill_toolkit = None
         self._mcp_clients = []
+        self._mcp_creating: set[asyncio.Task] = set()
         self._mcp_idle_task = None
+        self._close_task = None
         self._closed = False
         try:
             self.context = PolarisAgentContext(
@@ -141,7 +143,8 @@ class PolarisAgentRuntime:
             raise
 
     def _category_logger(self, category):
-        return self.ai_logger.get_logger(category) if self.ai_logger is not None else None
+        ai_logger = getattr(self, "ai_logger", None)
+        return ai_logger.get_logger(category) if ai_logger is not None else None
 
     def _log_close_start(self):
         ai_logger = getattr(self, "ai_logger", None)
@@ -232,26 +235,33 @@ class PolarisAgentRuntime:
         self._check_open()
         if self.mcp_resolver is None:
             raise RuntimeError("MCP is disabled for this PolarisAgentRuntime")
-        client = await self.mcp_resolver.async_create_toolkit_client(
-            service, **client_options,
-        )
-        if self._closed:
-            # close() ran while the pool was starting and cannot see this
-            # client, so release the pool and its watch here.
-            try:
-                await await_completion(self._close_mcp_client(client))
-            except Exception as error:
-                logger = self._category_logger("mcp")
-                if logger is not None:
-                    logger.warning_throttled(
-                        ("close-mcp", getattr(client, "name", "")),
-                        "Failed to close MCP client %s: %s",
-                        getattr(client, "name", ""), error,
-                    )
-            raise RuntimeError("PolarisAgentRuntime is closed")
-        self._mcp_clients.append(client)
-        self._ensure_mcp_idle_task()
-        return client
+        creating = asyncio.current_task()
+        if creating is not None:
+            self._mcp_creating.add(creating)
+        try:
+            client = await self.mcp_resolver.async_create_toolkit_client(
+                service, **client_options,
+            )
+            if self._closed:
+                # close() ran while the pool was starting and cannot see this
+                # client, so release the pool and its watch here.
+                try:
+                    await await_completion(self._close_mcp_client(client))
+                except Exception as error:
+                    logger = self._category_logger("mcp")
+                    if logger is not None:
+                        logger.warning_throttled(
+                            ("close-mcp", getattr(client, "name", "")),
+                            "Failed to close MCP client %s: %s",
+                            getattr(client, "name", ""), error,
+                        )
+                raise RuntimeError("PolarisAgentRuntime is closed")
+            self._mcp_clients.append(client)
+            self._ensure_mcp_idle_task()
+            return client
+        finally:
+            if creating is not None:
+                self._mcp_creating.discard(creating)
 
     def create_stdio_client(self, **options):
         """Create a local stdio MCP client owned and closed by this runtime."""
@@ -321,14 +331,16 @@ class PolarisAgentRuntime:
         await close()
 
     async def _close_mcp_clients(self):
-        task, self._mcp_idle_task = self._mcp_idle_task, None
+        task = getattr(self, "_mcp_idle_task", None)
+        self._mcp_idle_task = None
         if task is not None:
             task.cancel()
             try:
                 await task
             except asyncio.CancelledError:
                 pass
-        clients, self._mcp_clients = tuple(self._mcp_clients), []
+        clients = tuple(getattr(self, "_mcp_clients", ()))
+        self._mcp_clients = []
         for client in clients:
             try:
                 await self._close_mcp_client(client)
@@ -341,22 +353,15 @@ class PolarisAgentRuntime:
                         getattr(client, "name", ""), error,
                     )
 
-    def _close_adapters_sync(self):
-        if self.registrar is not None:
-            self.registrar.close()
-        if self.resolver is not None:
-            self.resolver.close()
-        if self.skill_loader is not None:
-            self.skill_loader.close()
-        if self._mcp_clients:
-            try:
-                asyncio.get_running_loop()
-            except RuntimeError:
-                asyncio.run(self._close_mcp_clients())
-            else:
-                asyncio.create_task(self._close_mcp_clients())
-
     async def _close_all_async(self):
+        while True:
+            creating = tuple(
+                task for task in getattr(self, "_mcp_creating", ())
+                if task is not asyncio.current_task()
+            )
+            if not creating:
+                break
+            await asyncio.gather(*creating, return_exceptions=True)
         try:
             await self._close_adapters()
         finally:
@@ -369,30 +374,38 @@ class PolarisAgentRuntime:
                 if ai_logger is not None:
                     await ai_logger.async_close()
 
-    def close(self):
-        """Close adapters, then the shared context only if this runtime owns it."""
+    def _start_close(self):
         if getattr(self, "_closed", True):
-            return
+            return getattr(self, "_close_task", None)
         self._log_close_start()
         self._closed = True
         try:
-            self._close_adapters_sync()
-        finally:
-            try:
-                context = getattr(self, "context", None)
-                if context is not None:
-                    context.close()
-            finally:
-                ai_logger = getattr(self, "ai_logger", None)
-                if ai_logger is not None:
-                    ai_logger.close()
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(self._close_all_async())
+            return None
+        self._close_task = loop.create_task(
+            self._close_all_async(), name="polaris-agent-runtime-close",
+        )
+        return self._close_task
+
+    def close(self):
+        """Start one ordered close; await ``async_close`` from a running loop."""
+        self._start_close()
 
     async def async_close(self):
-        if getattr(self, "_closed", True):
+        task = getattr(self, "_close_task", None)
+        if task is None:
+            if getattr(self, "_closed", True):
+                return
+            task = self._start_close()
+        if task is None:
             return
-        self._log_close_start()
-        self._closed = True
-        await await_completion(self._close_all_async())
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await drain_task(task)
+            raise
 
     def __enter__(self):
         self._check_open()

@@ -14,12 +14,34 @@
 # specific language governing permissions and limitations under the License.
 
 import io
+import time
 import zipfile
+from types import SimpleNamespace
 
 from polaris.pkg.model.core import ServiceKey
 from polaris.pkg.model.server import InstanceRegisterResponse
 from polaris.pkg.model.service import Instance, ServiceInstances
 from polarismesh_specification.api.v1.service_manage import service_pb2
+
+
+class _FakeUpdateTask:
+    def __init__(self, engine):
+        self.engine = engine
+        self.cache_obj = SimpleNamespace()
+
+    @property
+    def last_update_time(self):
+        return self.engine.remote_updated_at
+
+
+class _FakeUpdateTasks:
+    def __init__(self, engine):
+        self.engine = engine
+
+    def get(self, key, default=None):
+        task = _FakeUpdateTask(self.engine)
+        task.cache_obj.remote_updated = self.engine.remote_updated
+        return task
 
 
 class FakeContext:
@@ -53,6 +75,10 @@ class FakeEngine:
         self.register_failure_at = None
         self.deregister_failures = set()
         self.discovery_error = None
+        self.remote_updated = True
+        self.remote_updated_at = int(time.time() * 1000)
+        self.confirm_remote = True
+        self.update_task_set = _FakeUpdateTasks(self)
 
     async def async_skill_call(self, method, request):
         self.skill_calls.append((method, request))
@@ -72,6 +98,11 @@ class FakeEngine:
         self.discovery_calls.append(request)
         if self.discovery_error:
             raise self.discovery_error
+        if self.snapshot.is_loaded_from_file():
+            self.remote_updated = False
+        elif self.confirm_remote:
+            self.remote_updated = True
+            self.remote_updated_at = int(time.time() * 1000)
         return self.snapshot
 
     def sync_register(self, request):

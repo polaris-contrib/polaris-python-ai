@@ -26,8 +26,8 @@ from agentscope.agent import A2AAgent
 from agentscope.event import ReplyStartEvent
 from agentscope.message import Msg, TextBlock, UserMsg
 
-from polaris_ai.agentscope import PolarisA2AAgent
 from polaris_ai.a2a.resolver import ResolvedAgentCard
+from polaris_ai.agentscope import PolarisA2AAgent
 
 
 def resolved(card, *, instance_id="i-1", host="10.0.0.1", port=1, card_json=None):
@@ -498,6 +498,32 @@ class PolarisA2AAgentTests(IsolatedAsyncioTestCase):
         self.assertEqual(frozenset({"i-1"}), resolver.exclude_calls[1])
         self.assertEqual(("10.0.0.1", 1), (reporter.calls[0]["host"], reporter.calls[0]["port"]))
         self.assertEqual(("10.0.0.2", 2), (reporter.calls[1]["host"], reporter.calls[1]["port"]))
+
+    async def test_recovered_instance_is_reconsidered_on_a_later_call(self):
+        first = FakeAgent("first", error=OSError("connection reset"))
+        second = FakeAgent("second")
+        recovered = FakeAgent("recovered")
+        agents = [first, second, recovered]
+        resolver = FakeResolver([
+            resolved(native_card(), instance_id="i-1", host="10.0.0.1", port=1),
+            resolved(native_card(), instance_id="i-2", host="10.0.0.2", port=2),
+            resolved(native_card(), instance_id="i-1", host="10.0.0.1", port=1),
+        ])
+        async with PolarisA2AAgent(
+            resolver,
+            "weather-agent",
+            agent_factory=lambda card: agents.pop(0),
+        ) as agent:
+            await agent.reply("first")
+            await agent.reply("second")
+
+        self.assertEqual(
+            [frozenset(), frozenset({"i-1"}), frozenset()],
+            resolver.exclude_calls,
+        )
+        self.assertTrue(first.closed)
+        self.assertTrue(second.closed)
+        self.assertTrue(recovered.closed)
 
     async def test_refresh_interval_reuses_client_without_discovery(self):
         resolver = FakeResolver([resolved(native_card())])

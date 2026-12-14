@@ -60,6 +60,15 @@ class RegisteredInstance:
     instance_id: str
 
 
+@dataclass(frozen=True)
+class _TrackedRegistration:
+    instance: RegisteredInstance
+    request: InstanceRegisterRequest
+
+
+_MISSING = object()
+
+
 def validate_registration_port(port: int) -> int:
     """Validate the registration identity port accepted by the Core SDK."""
     if type(port) is not int or not 1 <= port <= 65535:
@@ -94,6 +103,8 @@ class PolarisA2ARegistrar:
         self._context = sdk_context
         self._provider = ProviderAPI(sdk_context)
         self._registered: list[RegisteredInstance] = []
+        self._requests: dict[tuple[str, str, int], InstanceRegisterRequest] = {}
+        self._replaced: dict[int, _TrackedRegistration | None] = {}
         self._lock = RLock()
         self._closed = False
 
@@ -139,6 +150,8 @@ class PolarisA2ARegistrar:
                 self.registration_port,
                 prepared.a2a_version,
             )
+            identity = (request.service, request.host, request.port)
+            previous = self._tracked(identity)
             created = []
             try:
                 if cancelled is not None and cancelled.is_set():
@@ -150,13 +163,16 @@ class PolarisA2ARegistrar:
                     request.port,
                     response.instance_id,
                 )
-                identity = (instance.service, instance.host, instance.port)
                 self._registered = [
                     item
                     for item in self._registered
                     if (item.service, item.host, item.port) != identity
                 ]
                 self._registered.append(instance)
+                self._requests[identity] = request
+                self._replaced[id(instance)] = previous
+                if previous is not None:
+                    self._replaced.pop(id(previous.instance), None)
                 created.append(instance)
                 if cancelled is not None and cancelled.is_set():
                     raise concurrent.futures.CancelledError()
@@ -176,8 +192,21 @@ class PolarisA2ARegistrar:
                         self.namespace,
                         prepared.card.name,
                     )
-                    self._deregister(created)
+                    self._rollback(created)
                 raise
+
+    def _tracked(self, identity) -> _TrackedRegistration | None:
+        instance = next(
+            (
+                item
+                for item in self._registered
+                if (item.service, item.host, item.port) == identity
+            ),
+            None,
+        )
+        if instance is None:
+            return None
+        return _TrackedRegistration(instance, self._requests[identity])
 
     def _request(
         self,
@@ -262,6 +291,13 @@ class PolarisA2ARegistrar:
                     instance.instance_id,
                 )
                 self._registered = [item for item in self._registered if item is not instance]
+                identity = (instance.service, instance.host, instance.port)
+                if not any(
+                    (item.service, item.host, item.port) == identity
+                    for item in self._registered
+                ):
+                    self._requests.pop(identity, None)
+                self._replaced.pop(id(instance), None)
 
     async def async_register(
         self,
@@ -293,12 +329,48 @@ class PolarisA2ARegistrar:
 
     def _rollback(self, instances):
         with self._lock:
-            owned = [
-                instance
-                for instance in instances
-                if any(item is instance for item in self._registered)
-            ]
-            self._deregister(owned)
+            for instance in instances:
+                if not any(item is instance for item in self._registered):
+                    continue
+                previous = self._replaced.pop(id(instance), _MISSING)
+                if previous is _MISSING or previous is None:
+                    self._deregister([instance])
+                    continue
+                self._restore(instance, previous)
+
+    def _restore(self, current: RegisteredInstance, previous: _TrackedRegistration):
+        identity = (current.service, current.host, current.port)
+        try:
+            response = self._provider.register_instance(previous.request)
+        except Exception as error:
+            self.logger.warning_throttled(
+                ("register-restore", current.service, current.host, current.port),
+                "Failed to restore the previous A2A registration for %s at %s:%s: %s",
+                current.service,
+                current.host,
+                current.port,
+                error,
+            )
+            return
+        restored = RegisteredInstance(
+            previous.request.service,
+            previous.request.host,
+            previous.request.port,
+            response.instance_id,
+        )
+        self._registered = [
+            restored if item is current else item
+            for item in self._registered
+        ]
+        self._requests[identity] = previous.request
+        self.logger.info(
+            "Restored the previous A2A registration: namespace=%s service=%s "
+            "host=%s registrationPort=%d",
+            self.namespace,
+            restored.service,
+            restored.host,
+            restored.port,
+        )
 
     def close(self):
         """Retry every tracked deregistration while leaving the context open."""

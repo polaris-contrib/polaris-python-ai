@@ -16,6 +16,7 @@
 """Shared state and artifact helpers for integration verification."""
 
 import atexit
+import hashlib
 import json
 import os
 import sys
@@ -81,6 +82,56 @@ def record_external_process(directory, process, entry):
         "entry": str(Path(entry).resolve()),
     }
     record.write_text(json.dumps(data), encoding="utf-8")
+    return record
+
+
+def record_owned_service(directory, namespace, service):
+    """Persist exact remote ownership without treating a name prefix as proof."""
+    if not isinstance(namespace, str) or not namespace.strip():
+        raise ValueError("namespace is required")
+    if not isinstance(service, str) or not service.strip():
+        raise ValueError("service is required")
+    directory = Path(directory).resolve()
+    records = directory / ".runtime" / "resources"
+    records.mkdir(parents=True, exist_ok=True)
+    identity = f"{namespace.strip()}\0{service.strip()}".encode("utf-8")
+    record = records / f"{hashlib.sha256(identity).hexdigest()[:32]}.json"
+    instance_ids = set()
+    if record.is_file():
+        try:
+            existing = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            existing = {}
+        instance_ids.update(
+            item for item in existing.get("instance_ids", ())
+            if isinstance(item, str) and item
+        )
+    data = {
+        "namespace": namespace.strip(),
+        "service": service.strip(),
+        "instance_ids": sorted(instance_ids),
+    }
+    temporary = record.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(data), encoding="utf-8")
+    temporary.replace(record)
+    return record
+
+
+def record_owned_instance(record, instance_id):
+    """Add one observed instance ID to an existing service ownership record."""
+    if not isinstance(instance_id, str) or not instance_id:
+        raise ValueError("instance_id is required")
+    record = Path(record)
+    data = json.loads(record.read_text(encoding="utf-8"))
+    instance_ids = {
+        item for item in data.get("instance_ids", ())
+        if isinstance(item, str) and item
+    }
+    instance_ids.add(instance_id)
+    data["instance_ids"] = sorted(instance_ids)
+    temporary = record.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(data), encoding="utf-8")
+    temporary.replace(record)
     return record
 
 

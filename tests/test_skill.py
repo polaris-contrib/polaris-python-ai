@@ -289,6 +289,23 @@ class SkillTests(IsolatedAsyncioTestCase):
                 self.assertIs(first, (await loader.list_skills())[0])
                 self.assertTrue((Path(first.dir) / "SKILL.md").is_file())
 
+    async def test_active_refresh_failure_keeps_the_last_successful_version(self):
+        self.engine.downloads[("weather", "")] = SkillDownloadResponse(
+            version="v1", content_type="application/zip", data=skill_zip(),
+        )
+        loader = self.loader(names=["weather"], cache_max_age=5)
+        first = (await loader.list_skills())[0]
+
+        self.engine.downloads[("weather", "")] = RuntimeError("download offline")
+        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 6):
+            self.assertIs(first, (await loader.list_skills())[0])
+
+        self.engine.downloads[("weather", "")] = SkillDownloadResponse(
+            version="v2", content_type="application/zip", data=b"not a ZIP file",
+        )
+        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 7):
+            self.assertIs(first, (await loader.list_skills())[0])
+
     async def test_online_archive_replaces_recent_offline_active_and_fixed_installations(self):
         for version in ("", "v1"):
             with self.subTest(version=version):

@@ -141,6 +141,7 @@ class PolarisSkillLoader(SkillLoaderBase):
         self._refreshed_at: float | None = None
         self._cache: dict[tuple[str, str], Skill] = {}
         self._install_meta: dict[tuple[str, str], _InstallMeta] = {}
+        self._active_versions: dict[str, tuple[str, str]] = {}
         self._lock = asyncio.Lock()
         self._files_lock = RLock()
         self._directory: tempfile.TemporaryDirectory | None = None
@@ -394,7 +395,26 @@ class PolarisSkillLoader(SkillLoaderBase):
                     )
                     return self._cache[fixed_key]
                 raise
-        return await self._download(name, version, fixed_key)
+        try:
+            return await self._download(name, version, fixed_key)
+        except PolarisSkillNotFoundError:
+            raise
+        except Exception:
+            self._check_open()
+            fallback_key = self._active_versions.get(name)
+            if fallback_key is None or fallback_key not in self._cache:
+                raise
+            usable = await await_completion(
+                asyncio.to_thread(self._installed_valid, fallback_key),
+            )
+            if not usable:
+                raise
+            self.logger.warning_throttled(
+                ("keep-active", name, fallback_key[1]),
+                "Keeping the last installed active Skill %s/%s after refresh failure",
+                name, fallback_key[1],
+            )
+            return self._cache[fallback_key]
 
     def _installed_valid(self, key):
         meta = self._install_meta.get(key)
@@ -408,6 +428,10 @@ class PolarisSkillLoader(SkillLoaderBase):
             return bool(content.get("name") and content.get("description"))
         except (OSError, ValueError, TypeError, yaml.YAMLError):
             return False
+
+    def _remember_active(self, name, fixed_key, cache_key):
+        if fixed_key is None and cache_key is not None:
+            self._active_versions[name] = cache_key
 
     def _installation_expired(self, meta: _InstallMeta) -> bool:
         return self.cache_max_age > 0 and time.time() - meta.installed_at > self.cache_max_age
@@ -463,16 +487,19 @@ class PolarisSkillLoader(SkillLoaderBase):
                     "Reusing materialized Polaris Skill: name=%s version=%s",
                     name, actual_version or version,
                 )
+                self._remember_active(name, fixed_key, cache_key)
                 return self._cache[cache_key]
             force = True
         try:
             if not data:
                 raise RuntimeError(f"Failed to download skill {name!r} (empty ZIP)")
             # Publish only a fully extracted and validated replacement.
-            return await await_completion(asyncio.to_thread(
+            skill = await await_completion(asyncio.to_thread(
                 self._materialize, cache_key, data, actual_version,
                 loaded_from_file, force,
             ))
+            self._remember_active(name, fixed_key, cache_key)
+            return skill
         except Exception:
             self._check_open()
             if not valid_installation:
@@ -482,6 +509,7 @@ class PolarisSkillLoader(SkillLoaderBase):
                 "Keeping the last installed Skill %s/%s after an invalid replacement",
                 name, actual_version or version,
             )
+            self._remember_active(name, fixed_key, cache_key)
             return self._cache[cache_key]
 
     def _materialize(self, key, data, version="", loaded_from_file=False, replace=False):

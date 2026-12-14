@@ -122,6 +122,8 @@ PolarisAgentRuntime(
 - Runtime 拥有自己创建的 Context，并负责关闭。
 - Runtime 借用 `sdk_context` 时只关闭 Skill、A2A、MCP 和日志资源，不销毁 Context。
 - Runtime 关闭后不能再创建 Agent 或使用已关闭适配器。
+- 在运行中的事件循环里调用 `close()` 会启动一个统一关闭任务；随后 `await async_close()` 会等待
+  MCP 连接池和 watch 清理完成，再销毁 Runtime 自有的 Context。
 
 ## 5. 应用总配置
 

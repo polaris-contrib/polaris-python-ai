@@ -25,6 +25,7 @@ from threading import RLock
 
 from a2a.types import AgentCard, AgentInterface
 from polaris.api.consumer import ConsumerAPI
+from polaris.pkg.model.core import EventType, ServiceEventKey
 from polaris.pkg.model.error import ErrorCode, SDKError
 from polaris.pkg.model.service import GetHealthyInstancesRequest
 
@@ -252,12 +253,15 @@ class PolarisA2AResolver:
         exclude: frozenset[str] | set[str] = frozenset(),
     ) -> AgentCard:
         """Return a copy of the selected card for ``agent_name``."""
-        return self.resolve_card(
+        resolved = self.resolve_card(
             agent_name,
             caller_key=caller_key,
             protocol_binding=protocol_binding,
             exclude=exclude,
-        ).card
+        )
+        if normalize_protocol_binding(protocol_binding):
+            return resolved.client_card()
+        return resolved.card
 
     def resolve_card(
         self,
@@ -325,6 +329,7 @@ class PolarisA2AResolver:
                 "A2A discovery served from the local cache: namespace=%s service=%s binding=%s",
                 self.namespace, agent_name, binding or "<any>",
             )
+        confirmed_at = self._remote_observed_at(agent_name, now)
         with self._lock:
             self._check_open()
             if not self._is_pending(key, state, caller, sequence):
@@ -338,7 +343,7 @@ class PolarisA2AResolver:
                     raise AgentCardNotFoundError(
                         f"No usable AgentCard for {self.namespace}/{agent_name}"
                     )
-                self._commit_snapshot(state, sequence, available, now, loaded_from_file)
+                self._commit_snapshot(state, sequence, available, confirmed_at)
             # Even when this caller excluded every instance, the shared
             # snapshot must reflect the current discovery result.
             candidates = [
@@ -373,24 +378,43 @@ class PolarisA2AResolver:
             return selected.copy()
 
     @staticmethod
-    def _commit_snapshot(state, sequence, available, now, loaded_from_file):
+    def _commit_snapshot(state, sequence, available, confirmed_at):
         agents = {item.instance_id: item for item in available}
-        if loaded_from_file:
-            # Only the exact instance/card previously seen online retains its
-            # age. A new card from disk has no online fallback eligibility.
+        if confirmed_at is None:
+            # A readable Core memory snapshot is not a new remote observation.
+            # Only the exact instance/card previously confirmed online keeps
+            # its age; disk and stale snapshots cannot renew fallback TTL.
             state.observed_at = {
                 instance_id: observed
                 for instance_id, observed in state.observed_at.items()
                 if instance_id in agents and state.agents[instance_id] == agents[instance_id]
             }
         else:
-            state.observed_at = dict.fromkeys(agents, now)
+            state.observed_at = dict.fromkeys(agents, confirmed_at)
         state.agents = agents
         state.callers = {
             caller: selection for caller, selection in state.callers.items()
             if selection.instance_id in agents
         }
         state.committed = sequence
+
+    def _remote_observed_at(self, agent_name: str, now: float) -> float | None:
+        """Map Core's last successful remote confirmation to this resolver's clock."""
+        try:
+            task = self._context.get_engine().update_task_set.get(
+                ServiceEventKey(self.namespace, agent_name, EventType.Instance)
+            )
+        except (AttributeError, TypeError):
+            return None
+        if task is None or not getattr(getattr(task, "cache_obj", None), "remote_updated", False):
+            return None
+        updated_at = getattr(task, "last_update_time", 0)
+        if isinstance(updated_at, bool) or not isinstance(updated_at, (int, float)):
+            return None
+        if updated_at <= 0:
+            return None
+        age = max(0.0, time.time() - updated_at / 1000)
+        return now - age
 
     def _candidates(self, agent_name, binding, response):
         instances = [] if response is None else response.get_instances()
@@ -604,6 +628,8 @@ class PolarisA2AResolver:
             protocol_binding=protocol_binding,
             exclude=exclude,
         )
+        if normalize_protocol_binding(protocol_binding):
+            return resolved.client_card()
         return resolved.card
 
     async def async_resolve_card(self, agent_name: str, **kwargs) -> ResolvedAgentCard:

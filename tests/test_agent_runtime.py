@@ -187,6 +187,7 @@ def test_runtime_close_during_mcp_creation_releases_the_client():
             release.set()
             with pytest.raises(RuntimeError, match="closed"):
                 await creating
+            await runtime.async_close()
         assert client.closed
         assert runtime._mcp_clients == []
 
@@ -318,6 +319,7 @@ def test_reusing_custom_toolkit_after_snapshot_does_not_readd_original_loader():
         assert runtime.skill_loader not in basic.skills_or_loaders
         assert len(basic.skills_or_loaders) == 1
         runtime.close()
+        await runtime.async_close()
 
     asyncio.run(scenario())
 
@@ -338,6 +340,43 @@ def test_runtime_builds_mcp_resolver_only_when_enabled():
 
 def test_cancelled_async_close_still_closes_owned_context():
     asyncio.run(_cancelled_async_close_still_closes_owned_context())
+
+
+def test_close_inside_a_loop_keeps_one_awaitable_ordered_shutdown():
+    asyncio.run(_close_inside_a_loop_keeps_one_awaitable_ordered_shutdown())
+
+
+async def _close_inside_a_loop_keeps_one_awaitable_ordered_shutdown():
+    events = []
+
+    class Client:
+        name = "search-mcp"
+
+        async def close(self):
+            events.append("mcp")
+
+    class OwnedContext:
+        async def async_close(self):
+            events.append("context")
+
+    runtime = object.__new__(PolarisAgentRuntime)
+    runtime.registrar = None
+    runtime.resolver = None
+    runtime.skill_loader = None
+    runtime.context = OwnedContext()
+    runtime._mcp_clients = [Client()]
+    runtime._mcp_idle_task = None
+    runtime._mcp_creating = set()
+    runtime._close_task = None
+    runtime._closed = False
+
+    runtime.close()
+    assert events == []
+
+    await runtime.async_close()
+    assert events == ["mcp", "context"]
+    await runtime.async_close()
+    assert events == ["mcp", "context"]
 
 
 async def _cancelled_async_close_still_closes_owned_context():

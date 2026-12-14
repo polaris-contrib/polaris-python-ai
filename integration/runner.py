@@ -26,6 +26,7 @@ import tempfile
 import threading
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 import psutil
@@ -34,7 +35,7 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parents[1] / "src"),
     str(Path(__file__).resolve().parents[1]),
 ]
-from integration.support import e2e_namespace, new_run_directory, track_process  # noqa: E402
+from integration.support import e2e_namespace, new_run_directory, track_process  # noqa: E402,F401
 
 REPO = Path(__file__).resolve().parents[1]
 INTEGRATION = Path(__file__).resolve().parent
@@ -42,7 +43,6 @@ EXAMPLES = REPO / "examples"
 CASES_ROOT = INTEGRATION / "cases"
 CASES_SCRIPT = INTEGRATION / "scenarios.py"
 TERMINATE_GRACE_SECONDS = 10
-E2E_SERVICE_PREFIX = "agentscope-"
 LEGACY_EXAMPLES_ENV = "POLARIS_INTEGRATION_LEGACY_EXAMPLES"
 VERIFIERS = {
     "agentscope/a2a": ["--demo", "a2a"],
@@ -113,6 +113,16 @@ REAL_VERIFIERS = {name: [*arguments, "--real"] for name, arguments in VERIFIERS.
 REAL_GROUPS = GROUPS
 
 
+@dataclass(frozen=True)
+class OwnedService:
+    """One exact remote service recorded by a verification run."""
+
+    namespace: str
+    name: str
+    instance_ids: frozenset[str]
+    records: tuple[Path, ...]
+
+
 def contained(path, root):
     return path.is_relative_to(root)
 
@@ -150,6 +160,53 @@ def legacy_example_directories(scope):
         EXAMPLES / name
         for name in sorted(set(VERIFIERS) | set(GROUPS))
         if contained(CASES_ROOT / name, scope)
+    ]
+
+
+def owned_service_records(scope):
+    """Read exact service ownership persisted by real verification runs."""
+    found = {}
+    scan_directories = directories(scope)
+    if include_legacy_examples():
+        scan_directories += legacy_example_directories(scope)
+    for directory in scan_directories:
+        records = directory / ".runtime" / "resources"
+        if (
+            records.is_symlink()
+            or not records.exists()
+            or not contained(records.resolve(), directory.resolve())
+        ):
+            continue
+        for record in records.glob("*.json"):
+            try:
+                data = json.loads(record.read_text(encoding="utf-8"))
+                namespace = data["namespace"]
+                service = data["service"]
+                instance_ids = data.get("instance_ids", [])
+                if (
+                    not isinstance(namespace, str) or not namespace
+                    or not isinstance(service, str) or not service
+                    or not isinstance(instance_ids, list)
+                ):
+                    continue
+                owned_ids = {
+                    item for item in instance_ids
+                    if isinstance(item, str) and item
+                }
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            key = (namespace, service)
+            current = found.setdefault(key, {"instance_ids": set(), "records": []})
+            current["instance_ids"].update(owned_ids)
+            current["records"].append(record)
+    return [
+        OwnedService(
+            namespace=namespace,
+            name=service,
+            instance_ids=frozenset(value["instance_ids"]),
+            records=tuple(sorted(set(value["records"]))),
+        )
+        for (namespace, service), value in sorted(found.items())
     ]
 
 
@@ -344,53 +401,113 @@ def console_address():
     return f"http://{host}:8090"
 
 
-def test_services():
-    """List only services created by this repository's real-service tests."""
-    address = console_address()
-    # Explicit cleanup must remain able to remove legacy services from "default".
-    namespace = e2e_namespace(allow_default=True)
-    token = os.getenv("POLARIS_E2E_SERVICE_TOKEN") or os.getenv("POLARIS_SERVICE_TOKEN", "")
+def service_token():
+    return os.getenv("POLARIS_E2E_SERVICE_TOKEN") or os.getenv("POLARIS_SERVICE_TOKEN", "")
+
+
+def remote_service_names(address, namespace, token=""):
+    """Return the exact service names currently visible in one namespace."""
     url = f"{address}/naming/v1/services?namespace={urllib.parse.quote(namespace)}"
     request = urllib.request.Request(url, headers={"X-Polaris-Token": token} if token else {})
     with urllib.request.urlopen(request, timeout=10) as response:
         body = json.loads(response.read().decode("utf-8"))
     if body.get("code") != 200000:
         raise RuntimeError(f"Polaris service query failed: {body}")
-    return (
-        address,
-        namespace,
-        [
-            item["name"]
-            for item in body.get("services", [])
-            if item.get("namespace") == namespace
-            and item.get("name", "").startswith(E2E_SERVICE_PREFIX)
-        ],
-    )
+    return {
+        item["name"]
+        for item in body.get("services", [])
+        if item.get("namespace") == namespace and isinstance(item.get("name"), str)
+    }
 
 
-def delete_test_services(address, namespace, names):
-    """Delete only the named services created by real-service tests."""
-    if not names:
-        return []
-    token = os.getenv("POLARIS_E2E_SERVICE_TOKEN") or os.getenv("POLARIS_SERVICE_TOKEN", "")
-    deregister_test_instances(address, namespace, names, token)
+def query_service_instances(address, namespace, name, token=""):
     request = urllib.request.Request(
-        f"{address}/naming/v1/services/delete",
-        data=json.dumps([{"namespace": namespace, "name": name} for name in names]).encode("utf-8"),
-        headers={"Content-Type": "application/json", "X-Polaris-Token": token},
-        method="POST",
+        f"{address}/naming/v1/instances?namespace={urllib.parse.quote(namespace)}"
+        f"&service={urllib.parse.quote(name)}",
+        headers={"X-Polaris-Token": token} if token else {},
     )
-    with urllib.request.urlopen(request, timeout=20) as response:
+    with urllib.request.urlopen(request, timeout=10) as response:
         body = json.loads(response.read().decode("utf-8"))
     if body.get("code") != 200000:
-        raise RuntimeError(f"Polaris service deletion failed: {body}")
-    failures = [item for item in body.get("responses", []) if item.get("code") != 200000]
-    if failures:
-        raise RuntimeError(f"Polaris service deletion partially failed: {failures}")
-    return names
+        raise RuntimeError(f"Polaris instance query failed for {name}: {body}")
+    return list(body.get("instances") or [])
 
 
-def deregister_test_instances(address, namespace, names, token=""):
+def _unowned_instances(service, instances):
+    return sorted({
+        instance.get("id", "")
+        for instance in instances
+        if instance.get("id", "") not in service.instance_ids
+    })
+
+
+def test_services(scope=CASES_ROOT):
+    """Return only remotely existing services proven to belong to this checkout."""
+    owned = owned_service_records(scope)
+    if not owned:
+        return None, (), ()
+    address = console_address()
+    token = service_token()
+    visible = {
+        namespace: remote_service_names(address, namespace, token)
+        for namespace in sorted({service.namespace for service in owned})
+    }
+    safe = []
+    skipped = []
+    for service in owned:
+        if service.name not in visible[service.namespace]:
+            skipped.append((service, "service no longer exists"))
+            continue
+        instances = query_service_instances(
+            address, service.namespace, service.name, token,
+        )
+        unknown = _unowned_instances(service, instances)
+        if unknown:
+            skipped.append((service, f"unrecorded instances: {', '.join(unknown)}"))
+            continue
+        safe.append(service)
+    return address, tuple(safe), tuple(skipped)
+
+
+def delete_test_services(address, services):
+    """Delete recorded services after rechecking their current instance ownership."""
+    token = service_token()
+    deleted = []
+    skipped = []
+    for service in services:
+        if service.name not in remote_service_names(address, service.namespace, token):
+            skipped.append((service, "service no longer exists"))
+            continue
+        instances = query_service_instances(
+            address, service.namespace, service.name, token,
+        )
+        unknown = _unowned_instances(service, instances)
+        if unknown:
+            skipped.append((service, f"unrecorded instances: {', '.join(unknown)}"))
+            continue
+        deregister_test_instances(address, instances, token)
+        request = urllib.request.Request(
+            f"{address}/naming/v1/services/delete",
+            data=json.dumps([
+                {"namespace": service.namespace, "name": service.name},
+            ]).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-Polaris-Token": token},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=20) as response:
+            body = json.loads(response.read().decode("utf-8"))
+        if body.get("code") != 200000:
+            raise RuntimeError(f"Polaris service deletion failed: {body}")
+        failures = [item for item in body.get("responses", []) if item.get("code") != 200000]
+        if failures:
+            raise RuntimeError(f"Polaris service deletion partially failed: {failures}")
+        for record in service.records:
+            record.unlink(missing_ok=True)
+        deleted.append(service)
+    return tuple(deleted), tuple(skipped)
+
+
+def deregister_test_instances(address, instances, token=""):
     """Remove stale instances so their owned service records can be deleted."""
     from polaris.api.config import init_context_by_config
     from polaris.api.log import LogOptions
@@ -398,18 +515,6 @@ def deregister_test_instances(address, namespace, names, token=""):
     from polaris.pkg.config.api import Configuration
     from polaris.pkg.model.server import InstanceDeRegisterRequest
 
-    instances = []
-    for name in names:
-        request = urllib.request.Request(
-            f"{address}/naming/v1/instances?namespace={urllib.parse.quote(namespace)}"
-            f"&service={urllib.parse.quote(name)}",
-            headers={"X-Polaris-Token": token} if token else {},
-        )
-        with urllib.request.urlopen(request, timeout=10) as response:
-            body = json.loads(response.read().decode("utf-8"))
-        if body.get("code") != 200000:
-            raise RuntimeError(f"Polaris instance query failed for {name}: {body}")
-        instances.extend(body.get("instances") or [])
     if not instances:
         return 0
 
@@ -522,7 +627,7 @@ def cleanup(scope, args):
     processes, _ = owned_processes(scope)
     keep_logs = getattr(args, "keep_logs", False)
     delete_services = getattr(args, "delete_services", False)
-    services = test_services() if delete_services else None
+    services = test_services(scope) if delete_services else None
     directories_to_clean = directories(scope)
     if include_legacy_examples():
         directories_to_clean += legacy_example_directories(scope)
@@ -540,13 +645,18 @@ def cleanup(scope, args):
         print(f"Process: {process.pid} ({owner.relative_to(base)})")
     for path in targets:
         print(f"Directory: {path}")
+    safe_services = ()
+    skipped_services = ()
     if services is not None:
-        address, namespace, names = services
-        print(f"Services: {address} {namespace}/{E2E_SERVICE_PREFIX}* ({len(names)})")
+        address, safe_services, skipped_services = services
+        for service in safe_services:
+            print(f"Service: {address} {service.namespace}/{service.name}")
+        for service, reason in skipped_services:
+            print(f"Skipped service: {service.namespace}/{service.name} ({reason})")
     if args.dry_run:
         print("Dry run; nothing changed.")
         return 0
-    if not targets and not processes and not delete_services:
+    if not targets and not processes and not safe_services:
         print("Nothing to clean.")
         return 0
     if not args.force:
@@ -590,10 +700,13 @@ def cleanup(scope, args):
         except psutil.NoSuchProcess:
             pass
     psutil.wait_procs(alive, timeout=2)
-    if services is not None:
-        address, namespace, names = services
-        for name in delete_test_services(address, namespace, names):
-            print(f"Deleted service: {namespace}/{name}")
+    if services is not None and safe_services:
+        address = services[0]
+        deleted, changed = delete_test_services(address, safe_services)
+        for service in deleted:
+            print(f"Deleted service: {service.namespace}/{service.name}")
+        for service, reason in changed:
+            print(f"Skipped service: {service.namespace}/{service.name} ({reason})")
     if keep_logs:
         print("Kept logs.")
         return 0
@@ -649,7 +762,7 @@ def main():
         "--remote",
         dest="delete_services",
         action="store_true",
-        help="delete only agentscope services in POLARIS_E2E_NAMESPACE",
+        help="delete only services recorded as owned by real verification runs",
     )
     args = parser.parse_args()
     directory = args.directory.resolve()

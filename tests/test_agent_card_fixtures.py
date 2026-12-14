@@ -21,6 +21,11 @@ should read the same files in their own compatibility suites.
 """
 
 import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
 from pathlib import Path
 from unittest import TestCase
 
@@ -29,10 +34,11 @@ from polaris.pkg.model.service import Instance
 from polarismesh_specification.api.v1.service_manage import service_pb2
 
 from polaris_ai.a2a import PolarisA2AResolver
-from polaris_ai.a2a._card import decode_card, prepare_agent_card
+from polaris_ai.a2a._card import prepare_agent_card
 from tests._support import FakeContext, FakeEngine, snapshot
 
 FIXTURES = Path(__file__).parent / "fixtures" / "agentcards"
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def load(name: str) -> str:
@@ -141,3 +147,39 @@ class AgentCardFixtureTests(TestCase):
             ("10.0.0.1", 2),
             resolver.selected_endpoint("multi-weather-agent", caller_key="caller-b"),
         )
+
+
+def test_sdist_contains_runnable_agentcard_fixtures(tmp_path):
+    distributions = tmp_path / "dist"
+    uv = shutil.which("uv")
+    assert uv is not None, "uv is required to build the sdist"
+    completed = subprocess.run(
+        [
+            uv, "build", "--sdist", "--out-dir", str(distributions),
+        ],
+        cwd=ROOT,
+        env={**os.environ, "UV_CACHE_DIR": str(tmp_path / "uv-cache")},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    (archive,) = distributions.glob("*.tar.gz")
+    extracted = tmp_path / "sdist"
+    with tarfile.open(archive) as source:
+        names = source.getnames()
+        assert any(name.endswith("tests/fixtures/agentcards/legacy-03.json") for name in names)
+        source.extractall(extracted, filter="data")
+    (source_root,) = extracted.iterdir()
+    completed = subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+            "tests/test_agent_card_fixtures.py", "-k", "not sdist",
+        ],
+        cwd=source_root,
+        env={**os.environ, "PYTHONPATH": str(source_root / "src")},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr

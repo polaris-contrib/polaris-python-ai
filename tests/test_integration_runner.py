@@ -422,8 +422,11 @@ def test_real_service_name_uses_compact_microsecond_timestamp(kind):
     datetime.strptime(match.group(1), "%Y%m%d%H%M%S%f")
 
 
-def test_remote_cleanup_filters_agentscope_prefix_and_namespace(monkeypatch):
+def test_remote_cleanup_uses_exact_persisted_service_ownership(example_tree, monkeypatch):
     class Response:
+        def __init__(self, body):
+            self.body = body
+
         def __enter__(self):
             return self
 
@@ -431,34 +434,95 @@ def test_remote_cleanup_filters_agentscope_prefix_and_namespace(monkeypatch):
             pass
 
         def read(self):
-            return json.dumps(
-                {
-                    "code": 200000,
-                    "services": [
-                        {
-                            "namespace": "polaris-python-ai-integration",
-                            "name": "agentscope-agent",
-                        },
-                        {
-                            "namespace": "polaris-python-ai-integration",
-                            "name": "other-prefix-agent",
-                        },
-                        {"namespace": "polaris-python-ai-integration", "name": "mounted-agent"},
-                        {"namespace": "other", "name": "agentscope-agent"},
-                    ],
-                }
-            ).encode()
+            return json.dumps(self.body).encode()
+
+    namespace = "polaris-python-ai-integration"
+    record = support.record_owned_service(
+        example_tree / "agentscope/a2a", namespace, "agentscope-agent",
+    )
+    support.record_owned_instance(record, "id-1")
+
+    def urlopen(request, *args, **kwargs):
+        if "/naming/v1/services?" in request.full_url:
+            return Response({
+                "code": 200000,
+                "services": [
+                    {"namespace": namespace, "name": "agentscope-agent"},
+                    {"namespace": namespace, "name": "agentscope-customer-support"},
+                    {"namespace": namespace, "name": "mounted-agent"},
+                    {"namespace": "other", "name": "agentscope-agent"},
+                ],
+            })
+        if "/naming/v1/instances?" in request.full_url:
+            return Response({
+                "code": 200000,
+                "instances": [{"id": "id-1", "service": "agentscope-agent"}],
+            })
+        raise AssertionError(f"Unexpected request: {request.full_url}")
 
     monkeypatch.setenv("POLARIS_SERVER_ADDRESS", "registry:8091")
-    monkeypatch.setenv("POLARIS_E2E_NAMESPACE", "polaris-python-ai-integration")
-    monkeypatch.setattr(manager.urllib.request, "urlopen", lambda *args, **kwargs: Response())
-    assert manager.test_services()[2] == ["agentscope-agent"]
+    monkeypatch.setattr(manager.urllib.request, "urlopen", urlopen)
+
+    address, safe, skipped = manager.test_services(example_tree)
+
+    assert address == "http://registry:8090"
+    assert [(item.namespace, item.name, item.instance_ids) for item in safe] == [
+        (namespace, "agentscope-agent", frozenset({"id-1"})),
+    ]
+    assert skipped == ()
 
 
-def test_remote_service_deletion_deregisters_stale_instances_first(monkeypatch):
+def test_remote_cleanup_skips_a_service_with_unrecorded_instances(example_tree, monkeypatch):
+    class Response:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return json.dumps(self.body).encode()
+
+    namespace = "polaris-python-ai-integration"
+    record = support.record_owned_service(
+        example_tree / "agentscope/a2a", namespace, "agentscope-agent",
+    )
+    support.record_owned_instance(record, "id-1")
+
+    def urlopen(request, *args, **kwargs):
+        if "/naming/v1/services?" in request.full_url:
+            return Response({
+                "code": 200000,
+                "services": [{"namespace": namespace, "name": "agentscope-agent"}],
+            })
+        return Response({
+            "code": 200000,
+            "instances": [
+                {"id": "id-1", "service": "agentscope-agent"},
+                {"id": "external-id", "service": "agentscope-agent"},
+            ],
+        })
+
+    monkeypatch.setenv("POLARIS_SERVER_ADDRESS", "registry:8091")
+    monkeypatch.setattr(manager.urllib.request, "urlopen", urlopen)
+
+    _, safe, skipped = manager.test_services(example_tree)
+
+    assert safe == ()
+    assert [item[0].name for item in skipped] == ["agentscope-agent"]
+    assert "external-id" in skipped[0][1]
+
+
+def test_remote_service_deletion_deregisters_only_recorded_instances(example_tree, monkeypatch):
     calls = []
 
     class Response:
+        def __init__(self, body):
+            self.body = body
+
         def __enter__(self):
             return self
 
@@ -466,29 +530,162 @@ def test_remote_service_deletion_deregisters_stale_instances_first(monkeypatch):
             pass
 
         def read(self):
-            return json.dumps({"code": 200000, "responses": []}).encode()
+            return json.dumps(self.body).encode()
 
-    def deregister(address, namespace, names, token):
-        calls.append((address, namespace, tuple(names), token))
+    namespace = "polaris-python-ai-integration"
+    record = support.record_owned_service(
+        example_tree / "agentscope/a2a", namespace, "agentscope-service",
+    )
+    support.record_owned_instance(record, "id-1")
+    owned = manager.owned_service_records(example_tree)[0]
+    instance = {
+        "id": "id-1",
+        "namespace": namespace,
+        "service": "agentscope-service",
+        "host": "127.0.0.1",
+        "port": 8080,
+    }
+
+    def urlopen(request, *args, **kwargs):
+        if "/naming/v1/services?" in request.full_url:
+            return Response({
+                "code": 200000,
+                "services": [{"namespace": namespace, "name": "agentscope-service"}],
+            })
+        if "/naming/v1/instances?" in request.full_url:
+            return Response({"code": 200000, "instances": [instance]})
+        if request.full_url.endswith("/naming/v1/services/delete"):
+            return Response({"code": 200000, "responses": []})
+        raise AssertionError(f"Unexpected request: {request.full_url}")
+
+    def deregister(address, instances, token):
+        calls.append((address, tuple(instances), token))
         return 2
 
     monkeypatch.setenv("POLARIS_E2E_SERVICE_TOKEN", "service-token")
     monkeypatch.setattr(manager, "deregister_test_instances", deregister)
-    monkeypatch.setattr(manager.urllib.request, "urlopen", lambda *args, **kwargs: Response())
+    monkeypatch.setattr(manager.urllib.request, "urlopen", urlopen)
 
-    assert manager.delete_test_services(
-        "http://registry:8090",
-        "polaris-python-ai-integration",
-        ["agentscope-service"],
-    ) == ["agentscope-service"]
+    deleted, skipped = manager.delete_test_services("http://registry:8090", (owned,))
+
+    assert [item.name for item in deleted] == ["agentscope-service"]
+    assert skipped == ()
     assert calls == [
         (
             "http://registry:8090",
-            "polaris-python-ai-integration",
-            ("agentscope-service",),
+            (instance,),
             "service-token",
         )
     ]
+    assert not record.exists()
+
+
+def test_remote_service_deletion_rechecks_instance_ownership(example_tree, monkeypatch):
+    class Response:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return json.dumps(self.body).encode()
+
+    namespace = "polaris-python-ai-integration"
+    record = support.record_owned_service(
+        example_tree / "agentscope/a2a", namespace, "agentscope-service",
+    )
+    support.record_owned_instance(record, "id-1")
+    owned = manager.owned_service_records(example_tree)[0]
+
+    def urlopen(request, *args, **kwargs):
+        if "/naming/v1/services?" in request.full_url:
+            return Response({
+                "code": 200000,
+                "services": [{"namespace": namespace, "name": "agentscope-service"}],
+            })
+        if "/naming/v1/instances?" in request.full_url:
+            return Response({
+                "code": 200000,
+                "instances": [
+                    {"id": "id-1", "service": "agentscope-service"},
+                    {"id": "external-id", "service": "agentscope-service"},
+                ],
+            })
+        raise AssertionError(f"Unexpected request: {request.full_url}")
+
+    monkeypatch.setattr(manager.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(
+        manager,
+        "deregister_test_instances",
+        lambda *args, **kwargs: pytest.fail("must not deregister unrecorded instances"),
+    )
+
+    deleted, skipped = manager.delete_test_services("http://registry:8090", (owned,))
+
+    assert deleted == ()
+    assert [item[0].name for item in skipped] == ["agentscope-service"]
+    assert record.exists()
+
+
+def test_retained_provider_passes_token_only_through_child_environment(tmp_path, monkeypatch):
+    pytest.importorskip("agentscope.tool")
+    pytest.importorskip("a2a.server.routes")
+    from integration import scenarios
+
+    run_dir = tmp_path / "run"
+    work_dir = run_dir / "work"
+    work_dir.mkdir(parents=True)
+    case_dir = tmp_path / "case"
+    case_dir.mkdir()
+    monkeypatch.setenv("POLARIS_DEMO_RUN_DIR", str(run_dir))
+    monkeypatch.setenv("POLARIS_DEMO_DIRECTORY", str(case_dir))
+    monkeypatch.setenv("POLARIS_SERVICE_TOKEN", "ordinary-token")
+    captured = {}
+
+    class ChildProcess:
+        pid = 4321
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            return None
+
+    class RecordedProcess:
+        pid = 4321
+
+        def create_time(self):
+            return 1.0
+
+        def cmdline(self):
+            return captured["command"]
+
+    def popen(command, **kwargs):
+        captured["command"] = command
+        captured["env"] = kwargs["env"]
+        return ChildProcess()
+
+    monkeypatch.setattr(scenarios.subprocess, "Popen", popen)
+    monkeypatch.setattr(scenarios.psutil, "Process", lambda pid: RecordedProcess())
+
+    _, record, _ = scenarios.start_retained_provider(
+        ["--service", "agentscope-a2a"], service_token="e2e-secret",
+    )
+
+    assert "--service-token" not in captured["command"]
+    assert "e2e-secret" not in captured["command"]
+    assert captured["env"]["POLARIS_SERVICE_TOKEN"] == "e2e-secret"
+    assert "e2e-secret" not in record.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("name", sorted(set(manager.VERIFIERS) | set(manager.GROUPS)))

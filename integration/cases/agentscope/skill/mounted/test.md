@@ -113,7 +113,8 @@ Consumer `GetAllInstances` → Discover 返回服务扩展元数据 → loader �
 
 清理仅操作 integration/cases 下有 PID、进程创建时间和命令身份记录的进程以及 .logs/.runtime，
 防止 PID 重用误杀。--keep-logs 只停止进程并保留产物；--dry-run 只预览。
-只有显式 --delete-services 才请求 Polaris 删除当前命名空间
-agentscope- 前缀服务，可用 POLARIS_CONSOLE_ADDRESS 覆盖管理端点，
-默认同主机 8090。不会删除 polaris-python 的 E2E 服务、预先挂载的服务、
-发布的 Skill、源码、YAML 或外部缓存目录。
+只有显式 --delete-services 才请求 Polaris 删除本次真实验证持久化记录的
+namespace/service/instance；删除前会重新核对实例归属，发现未记录实例即跳过。
+管理端点可用 POLARIS_CONSOLE_ADDRESS 覆盖，默认同主机 8090。不会按名称前缀
+删除服务，也不会删除 polaris-python 的 E2E 服务、预先挂载的服务、发布的 Skill、
+源码、YAML 或外部缓存目录。

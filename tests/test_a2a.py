@@ -42,6 +42,7 @@ from polaris_ai.a2a._card import (
     META_AGENT_CARD,
     META_AGENT_NAME,
     encode_card,
+    prepare_agent_card,
 )
 from polaris_ai.a2a.resolver import select_interface
 from polaris_ai.log import PolarisAILogOptions, configure_ai_logging
@@ -300,6 +301,40 @@ class RegistrarTests(TestCase):
         self.assertNotIn("preferredTransport", encoded)
         self.assertNotIn("protocolVersion", encoded)
         self.assertEqual("0.3-service", self.engine.register_calls[0].version)
+
+    def test_legacy_snake_case_fields_are_normalized_only_for_the_parser(self):
+        legacy = legacy_card(version="legacy")
+        legacy.pop("protocolVersion")
+        legacy.pop("preferredTransport")
+        legacy["protocol_version"] = "0.3.0"
+        legacy["preferred_transport"] = "JSONRPC"
+        legacy["additional_interfaces"] = [
+            {"url": "http://10.0.0.1:9090/a2a", "transport": "HTTP+JSON"},
+        ]
+
+        prepared = prepare_agent_card(legacy, a2a_version="0.3")
+
+        self.assertEqual(
+            ["JSONRPC", "HTTP+JSON"],
+            [item.protocol_binding for item in prepared.card.supported_interfaces],
+        )
+        self.assertEqual(
+            "http://10.0.0.1:9090/a2a",
+            prepared.card.supported_interfaces[1].url,
+        )
+        encoded = json.loads(prepared.payload)
+        self.assertIn("additional_interfaces", encoded)
+        self.assertNotIn("additionalInterfaces", encoded)
+
+    def test_legacy_snake_case_interfaces_must_keep_the_same_ip(self):
+        legacy = legacy_card(version="legacy")
+        legacy.pop("additionalInterfaces", None)
+        legacy["additional_interfaces"] = [
+            {"url": "http://10.0.0.2:9090/a2a", "transport": "HTTP+JSON"},
+        ]
+
+        with self.assertRaisesRegex(ValueError, "same IP"):
+            prepare_agent_card(legacy, a2a_version="0.3")
 
     def test_protobuf_snake_case_aliases_are_accepted_without_rewriting_payload(self):
         aliased = {
@@ -680,6 +715,27 @@ class ResolverTests(TestCase):
             with self.assertRaisesRegex(AgentCardNotFoundError, "expired"):
                 self.resolver.resolve("weather-agent")
 
+    def test_stale_core_memory_snapshot_does_not_renew_the_fallback_window(self):
+        self.resolver = PolarisA2AResolver(self.context, fallback_ttl=10)
+        clock = [100.0]
+        with patch(
+            "polaris_ai.a2a.resolver.time.monotonic",
+            side_effect=lambda: clock[0],
+        ), patch(
+            "polaris_ai.a2a.resolver.time.time",
+            side_effect=lambda: clock[0],
+        ):
+            online = self.resolver.resolve("weather-agent")
+            self.engine.confirm_remote = False
+            clock[0] = 105.0
+            self.assertEqual(online, self.resolver.resolve("weather-agent"))
+            self.engine.discovery_error = SDKError(
+                ErrorCode.ErrCodeAPITimeoutError, "timeout",
+            )
+            clock[0] = 111.0
+            with self.assertRaisesRegex(AgentCardNotFoundError, "expired"):
+                self.resolver.resolve("weather-agent")
+
     def test_disk_card_cannot_inherit_another_cards_online_observation(self):
         for host in ("10.0.0.1", "10.0.0.2"):
             with self.subTest(host=host):
@@ -963,6 +1019,49 @@ class ResolverTests(TestCase):
         with self.assertRaises(UnsupportedProtocolBindingError):
             self.resolver.resolve("weather-agent", protocol_binding="GRPC")
 
+    def test_resolve_returns_a_client_view_for_an_explicit_binding(self):
+        interfaces = [
+            AgentInterface(
+                url="http://10.0.0.1:8080/a2a",
+                protocol_binding="JSONRPC",
+                protocol_version="1.0",
+            ),
+            AgentInterface(
+                url="http://10.0.0.1:9090/a2a",
+                protocol_binding="HTTP+JSON",
+                protocol_version="1.0",
+            ),
+        ]
+        self.engine.snapshot = snapshot([
+            instance("10.0.0.1", encode_card(card(interfaces=interfaces)), version="1.0"),
+        ])
+
+        selected = self.resolver.resolve("weather-agent", protocol_binding="HTTP+JSON")
+        complete = self.resolver.resolve_card("weather-agent").card
+
+        self.assertEqual(1, len(selected.supported_interfaces))
+        self.assertEqual("HTTP+JSON", selected.supported_interfaces[0].protocol_binding)
+        self.assertEqual(2, len(complete.supported_interfaces))
+
+    def test_legacy_snake_case_explicit_binding_is_resolved(self):
+        legacy = legacy_card(version="legacy")
+        legacy.pop("protocolVersion")
+        legacy.pop("preferredTransport")
+        legacy["protocol_version"] = "0.3.0"
+        legacy["preferred_transport"] = "JSONRPC"
+        legacy["additional_interfaces"] = [
+            {"url": "http://10.0.0.1:9090/a2a", "transport": "HTTP+JSON"},
+        ]
+        self.engine.snapshot = snapshot([
+            instance("10.0.0.1", json.dumps(legacy), version="legacy", a2a_version="0.3"),
+        ])
+
+        selected = self.resolver.resolve("weather-agent", protocol_binding="HTTP+JSON")
+
+        self.assertEqual(1, len(selected.supported_interfaces))
+        self.assertEqual("HTTP+JSON", selected.supported_interfaces[0].protocol_binding)
+        self.assertEqual("http://10.0.0.1:9090/a2a", selected.supported_interfaces[0].url)
+
     def test_metadata_name_mismatch_is_rejected(self):
         mismatch = instance("10.0.0.1", encode_card(card()))
         mismatch.instance.metadata[META_AGENT_NAME] = "other-agent"
@@ -1092,6 +1191,30 @@ class AsyncA2ATests(IsolatedAsyncioTestCase):
             async with A2AAgent(resolved.client_card()) as remote:
                 self.assertEqual("weather-agent", remote.name)
 
+    async def test_async_resolve_returns_a_client_view_for_an_explicit_binding(self):
+        pytest.importorskip("agentscope.agent")
+        engine = FakeEngine()
+        engine.snapshot = snapshot([
+            instance("10.0.0.1", encode_card(card(interfaces=[
+                AgentInterface(
+                    url="http://10.0.0.1:8080/a2a",
+                    protocol_binding="JSONRPC",
+                    protocol_version="1.0",
+                ),
+                AgentInterface(
+                    url="http://10.0.0.1:9090/a2a",
+                    protocol_binding="HTTP+JSON",
+                    protocol_version="1.0",
+                ),
+            ])), version="1.0"),
+        ])
+        async with PolarisA2AResolver(FakeContext(engine)) as resolver:
+            selected = await resolver.async_resolve(
+                "weather-agent", protocol_binding="HTTP+JSON",
+            )
+        self.assertEqual(1, len(selected.supported_interfaces))
+        self.assertEqual("HTTP+JSON", selected.supported_interfaces[0].protocol_binding)
+
     async def test_registration_cancellation_rolls_back_the_single_instance(self):
         entered = Event()
         release = Event()
@@ -1170,6 +1293,33 @@ class AsyncA2ATests(IsolatedAsyncioTestCase):
         self.assertEqual(replacement, registrar.registered)
         self.assertEqual("2.0", engine.register_calls[-1].version)
         self.assertEqual([], engine.deregister_calls)
+
+    async def test_cancelled_replacement_restores_the_previous_registration(self):
+        engine = FakeEngine()
+        registrar = PolarisA2ARegistrar(FakeContext(engine), service_token="token")
+        registrar.register(card(version="1.0"))
+        calls = 0
+
+        async def controlled_worker(function, *args):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                result = function(*args)
+                task.cancel()
+                return result
+            return function(*args)
+
+        with patch("polaris_ai.a2a.registry.asyncio.to_thread", side_effect=controlled_worker):
+            task = asyncio.create_task(registrar.async_register(card(version="2.0")))
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        self.assertEqual(
+            ["1.0", "2.0", "1.0"],
+            [request.version for request in engine.register_calls],
+        )
+        self.assertEqual([], engine.deregister_calls)
+        self.assertEqual(["id-3"], [item.instance_id for item in registrar.registered])
 
     async def test_server_registration_waits_for_ready_and_supports_legacy_transport(self):
         engine = FakeEngine()

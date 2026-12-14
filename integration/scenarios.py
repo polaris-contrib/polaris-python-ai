@@ -63,7 +63,13 @@ from examples.agentscope.skill.console_agent import main as skill_console_demo
 from examples.agentscope.skill.mounted import main as mounted_demo
 from examples.agentscope.skill.published import main as published_demo
 from integration.stub import RegistryStub, offline_registry
-from integration.support import e2e_namespace, record_external_process, verification_directory
+from integration.support import (
+    e2e_namespace,
+    record_external_process,
+    record_owned_instance,
+    record_owned_service,
+    verification_directory,
+)
 from polaris_ai.a2a._card import decode_card
 from polaris_ai.agentscope import PolarisSkillLoader
 
@@ -107,6 +113,13 @@ def scenario_environment(address):
 def service_name(kind="a2a"):
     timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
     return f"agentscope-{kind}-{timestamp}"
+
+
+def own_service(namespace, service):
+    """Persist the exact remote service created by this verification run."""
+    return record_owned_service(
+        os.environ["POLARIS_DEMO_DIRECTORY"], namespace, service,
+    )
 
 
 def sdk_arguments(address, namespace):
@@ -209,7 +222,7 @@ def retain_requested():
     return os.getenv(RETAIN_ENV, "").lower() in ("1", "true", "yes", "on")
 
 
-def start_retained_provider(arguments):
+def start_retained_provider(arguments, *, service_token=""):
     entry = REPO / "examples/agentscope/a2a/provider/main.py"
     run_dir = Path(os.environ["POLARIS_DEMO_RUN_DIR"])
     case_dir = Path(os.environ["POLARIS_DEMO_DIRECTORY"])
@@ -221,11 +234,13 @@ def start_retained_provider(arguments):
         else {"start_new_session": True}
     )
     output = log_path.open("w", encoding="utf-8")
+    env = os.environ.copy()
+    env["POLARIS_SERVICE_TOKEN"] = service_token
     try:
         process = subprocess.Popen(
             [sys.executable, str(entry), *arguments],
             cwd=work_dir,
-            env=os.environ.copy(),
+            env=env,
             stdout=output,
             stderr=subprocess.STDOUT,
             text=True,
@@ -286,13 +301,12 @@ async def verify_retained_a2a(address, namespace, token):
     name = service_name("a2a-multi-protocol")
     host = get_local_host(address)
     args = sdk_arguments(address, namespace)
+    ownership = own_service(namespace, name)
     provider, record, log_path = start_retained_provider(
         [
             *args,
             "--service",
             name,
-            "--service-token",
-            token,
             "--host",
             host,
             "--port",
@@ -302,7 +316,8 @@ async def verify_retained_a2a(address, namespace, token):
             "--agent-version",
             "2.1.0",
             "--multi-protocol",
-        ]
+        ],
+        service_token=token,
     )
     probe = None
     try:
@@ -329,6 +344,7 @@ async def verify_retained_a2a(address, namespace, token):
             )
 
         instance = await eventually(registered, timeout=30)
+        record_owned_instance(ownership, instance.get_id())
         card_payload, interfaces = assert_instance_agent_card(instance, name, host)
         assert instance.get_version() == "2.1.0"
         assert len(interfaces) == 3
@@ -385,6 +401,7 @@ async def verify_a2a(
     name = service_name(service_kind) if stub is None else "offline-echo-agent"
     host = get_local_host(address) if stub is None else "127.0.0.1"
     args = sdk_arguments(address, namespace)
+    ownership = own_service(namespace, name) if stub is None else None
     initial_counts = (
         (stub.count("register"), stub.count("deregister")) if stub is not None else (0, 0)
     )
@@ -430,6 +447,8 @@ async def verify_a2a(
         instance = await eventually(registered, task=provider)
         instance_id = instance.get_id()
         assert instance_id
+        if ownership is not None:
+            record_owned_instance(ownership, instance_id)
         _, interfaces = assert_instance_agent_card(instance, name, host)
         assert len(interfaces) >= 2
         assert {"JSONRPC", "HTTP+JSON"} <= {item["protocolBinding"] for item in interfaces}
@@ -505,6 +524,7 @@ async def verify_streaming_provider(address, namespace, token, stub):
     name = service_name("a2a-streaming")
     host = get_local_host(address) if stub is None else "127.0.0.1"
     args = sdk_arguments(address, namespace)
+    ownership = own_service(namespace, name) if stub is None else None
     provider = asyncio.create_task(
         streaming_provider_demo.main(
             [
@@ -551,6 +571,8 @@ async def verify_streaming_provider(address, namespace, token, stub):
         instance = await eventually(registered, task=provider)
         instance_id = instance.get_id()
         assert instance_id
+        if ownership is not None:
+            record_owned_instance(ownership, instance_id)
         assert_instance_agent_card(instance, name, host)
         replies = await console_consumer_demo.main(
             [
@@ -603,6 +625,7 @@ async def verify_state_resume(address, namespace, token, stub):
     name = service_name("a2a-state-resume")
     host = get_local_host(address) if stub is None else "127.0.0.1"
     args = sdk_arguments(address, namespace)
+    ownership = own_service(namespace, name) if stub is None else None
     provider = asyncio.create_task(
         streaming_provider_demo.main(
             [
@@ -649,6 +672,8 @@ async def verify_state_resume(address, namespace, token, stub):
 
         instance = await eventually(registered, task=provider)
         instance_id = instance.get_id()
+        if ownership is not None:
+            record_owned_instance(ownership, instance_id)
         common = [
             *args,
             "--service",
@@ -882,11 +907,13 @@ async def verify_mcp(address, namespace, stub):
 
 async def verify_mcp_agent(address, namespace, stub):
     host = get_local_host(address) if stub is None else "127.0.0.1"
+    service = service_name("mcp-agent")
+    ownership = own_service(namespace, service) if stub is None else None
     result = await mcp_agent_demo.main(
         [
             *sdk_arguments(address, namespace),
             "--service",
-            service_name("mcp-agent"),
+            service,
             "--host",
             host,
             "--port",
@@ -900,6 +927,8 @@ async def verify_mcp_agent(address, namespace, stub):
     assert result["protocol"] == "mcp-streamable-http"
     assert "echo_text" in result["tools"]
     assert "MCP echo: hello over MCP" in result["reply"]
+    if ownership is not None:
+        record_owned_instance(ownership, result["instance_id"])
     if stub is not None:
         assert stub.count("register") == 1
         assert stub.count("deregister") == 1
@@ -999,6 +1028,7 @@ def _json_request(url, *, method="GET", body=None, timeout=10):
 
 async def verify_agent_service(address, namespace, stub):
     service = service_name("agent-service")
+    ownership = own_service(namespace, service) if stub is None else None
     if stub is None:
         skill_name, skill_version = await real_skill_reference(
             address,
@@ -1041,6 +1071,8 @@ async def verify_agent_service(address, namespace, stub):
 
         descriptor = await eventually(ready, timeout=20, task=task)
         instance_id = descriptor["instance_id"]
+        if ownership is not None:
+            record_owned_instance(ownership, instance_id)
         endpoint = descriptor["endpoint"]
         health = await asyncio.to_thread(_json_request, f"{endpoint}/health")
         assert health["status"] == "ok"
