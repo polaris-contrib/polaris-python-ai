@@ -235,6 +235,20 @@ class PolarisAgentRuntime:
         client = await self.mcp_resolver.async_create_toolkit_client(
             service, **client_options,
         )
+        if self._closed:
+            # close() ran while the pool was starting and cannot see this
+            # client, so release the pool and its watch here.
+            try:
+                await await_completion(self._close_mcp_client(client))
+            except Exception as error:
+                logger = self._category_logger("mcp")
+                if logger is not None:
+                    logger.warning_throttled(
+                        ("close-mcp", getattr(client, "name", "")),
+                        "Failed to close MCP client %s: %s",
+                        getattr(client, "name", ""), error,
+                    )
+            raise RuntimeError("PolarisAgentRuntime is closed")
         self._mcp_clients.append(client)
         self._ensure_mcp_idle_task()
         return client
@@ -301,6 +315,11 @@ class PolarisAgentRuntime:
             await self.skill_loader.async_close()
         await self._close_mcp_clients()
 
+    @staticmethod
+    async def _close_mcp_client(client):
+        close = getattr(client, "_close_owned_pool", client.close)
+        await close()
+
     async def _close_mcp_clients(self):
         task, self._mcp_idle_task = self._mcp_idle_task, None
         if task is not None:
@@ -312,7 +331,7 @@ class PolarisAgentRuntime:
         clients, self._mcp_clients = tuple(self._mcp_clients), []
         for client in clients:
             try:
-                await client.close()
+                await self._close_mcp_client(client)
             except Exception as error:
                 logger = self._category_logger("mcp")
                 if logger is not None:

@@ -19,6 +19,7 @@ import asyncio
 import copy
 import time
 
+from a2a.client.interceptors import ClientCallInterceptor
 from polaris.pkg.model.service import InstanceType
 
 from polaris_ai._async import await_completion
@@ -31,15 +32,29 @@ from polaris_ai.log import get_ai_logger
 from polaris_ai.metrics import PolarisCallReporter, get_ai_metrics
 
 
+class _ReplyResponse(ClientCallInterceptor):
+    """Track acknowledgments even when AgentScope has no content to yield."""
+
+    def __init__(self):
+        self.received = False
+
+    async def before(self, args):
+        pass
+
+    async def after(self, args):
+        if args.method in ("send_message", "send_message_streaming"):
+            self.received = True
+
+
 class PolarisA2AAgent:
     """Resolve before each call and rebuild the native client only when needed.
 
     The wrapper keeps one caller's sticky instance. Every call refreshes the
     selected card through the resolver; when the instance, endpoint or card
     content changes, the native client is replaced. A network failure before
-    any remote event marks that instance as excluded for this wrapper and
-    rebuilds on a compatible replica. Business errors and streams that already
-    delivered a remote event are propagated without switching instances.
+    any protocol response marks that instance as excluded for this wrapper
+    and rebuilds on a compatible replica. Business errors and calls already
+    acknowledged by the server are propagated without replay.
     """
 
     def __init__(
@@ -83,6 +98,7 @@ class PolarisA2AAgent:
                 labels=labels,
             )
         self._agent = None
+        self._response = _ReplyResponse()
         self._resolved: ResolvedAgentCard | None = None
         self._resolved_at = 0.0
         self._excluded: set[str] = set()
@@ -135,26 +151,14 @@ class PolarisA2AAgent:
             return False
         return isinstance(error, A2AClientError) and str(error).startswith("Network communication error")
 
-    async def _resolve(self, *, refreshing: bool):
-        """Return the resolved card, or ``None`` to keep the current client."""
-        try:
-            return await self._resolver.async_resolve_card(
-                self._agent_name,
-                caller_key=self._caller_key,
-                protocol_binding=self._protocol_binding,
-                exclude=frozenset(self._excluded),
-            )
-        except AgentCardNotFoundError:
-            if not refreshing or self._agent is None:
-                raise
-            # The service currently has no usable instance. Keep the already
-            # connected client for this call and retry discovery next time.
-            self.logger.warning_throttled(
-                ("refresh-miss", self._agent_name),
-                "No usable A2A instance while refreshing %s; keeping the current client",
-                self._agent_name,
-            )
-            return None
+    async def _resolve(self):
+        """Return the resolver's current selection for this wrapper."""
+        return await self._resolver.async_resolve_card(
+            self._agent_name,
+            caller_key=self._caller_key,
+            protocol_binding=self._protocol_binding,
+            exclude=frozenset(self._excluded),
+        )
 
     async def _ensure_agent(self):
         self._check_open()
@@ -163,11 +167,22 @@ class PolarisA2AAgent:
             if (self._refresh_interval > 0
                     and now - self._resolved_at < self._refresh_interval):
                 return self._agent
-            resolved = await self._resolve(refreshing=True)
-            if resolved is None:
-                self._resolved_at = time.monotonic()
-                return self._agent
-            if resolved.key == self._resolved.key:
+            try:
+                resolved = await self._resolve()
+            except AgentCardNotFoundError:
+                # Discovery no longer knows a usable instance: an empty or
+                # invalid result, every candidate excluded, or an expired
+                # fallback. The resolver dropped its selection, so calling
+                # the old instance anyway would hide the outage.
+                self.logger.warning_throttled(
+                    ("refresh-miss", self._agent_name),
+                    "No usable A2A instance while refreshing %s; closing the current client",
+                    self._agent_name,
+                )
+                await self._close_agent()
+                self._resolved = None
+                raise
+            if self._resolved is not None and resolved.key == self._resolved.key:
                 self._resolved = resolved
                 self._resolved_at = time.monotonic()
                 return self._agent
@@ -179,11 +194,13 @@ class PolarisA2AAgent:
             )
             await self._switch(resolved)
             return self._agent
-        resolved = await self._resolve(refreshing=False)
+        resolved = await self._resolve()
         await self._switch(resolved)
         return self._agent
 
     async def _switch(self, resolved: ResolvedAgentCard):
+        previous = self._resolved
+        state = getattr(self._agent, "state", None) if self._agent is not None else None
         await self._close_agent()
         self._resolved = resolved
         self._resolved_at = time.monotonic()
@@ -193,7 +210,26 @@ class PolarisA2AAgent:
             resolved.protocol_binding,
         )
         agent = self._agent_factory(resolved.client_card())
+        if (
+            state is not None
+            and previous is not None
+            and previous.instance_id == resolved.instance_id
+            and previous.endpoint == resolved.endpoint
+            and previous.protocol_binding == resolved.protocol_binding
+            and previous.protocol_version == resolved.protocol_version
+            and previous.tenant == resolved.tenant
+            and hasattr(agent, "state")
+        ):
+            # Only the card changed; the remote session endpoint is the same,
+            # so keep context_id, the pending task and observed messages.
+            agent.state = state
         try:
+            # AgentScope owns the SDK client. Its interceptor sees protocol
+            # responses (e.g. a WORKING task) before AgentScope translates them.
+            response = _ReplyResponse()
+            add_interceptor = getattr(getattr(agent, "_client", None), "add_interceptor", None)
+            if callable(add_interceptor):
+                await add_interceptor(response)
             await agent.__aenter__()
         except BaseException:
             try:
@@ -204,16 +240,23 @@ class PolarisA2AAgent:
             self._resolved = None
             raise
         self._agent = agent
+        self._response = response
         self.logger.debug("Created A2A agent client: name=%s", self._agent_name)
 
     async def _close_agent(self):
         agent = self._agent
         if agent is None:
             return
+        self._agent = None
         self.logger.debug("Closing A2A agent client: name=%s", self._agent_name)
-        await await_completion(agent.aclose())
-        if self._agent is agent:
-            self._agent = None
+        try:
+            await await_completion(agent.aclose())
+        except Exception as error:
+            self.logger.warning_throttled(
+                ("close-client", self._agent_name),
+                "Failed to close A2A agent client: name=%s error=%r",
+                self._agent_name, error,
+            )
 
     async def _invalidate_attempt(self, attempt: ResolvedAgentCard | None):
         if attempt is not None:
@@ -224,7 +267,7 @@ class PolarisA2AAgent:
             protocol_binding=self._protocol_binding,
         )
 
-    async def _replace_agent(self, attempt: ResolvedAgentCard | None):
+    async def _replace_agent(self, attempt: ResolvedAgentCard | None, observed):
         self.metrics.inc(
             "a2a_retry_total",
             service=self._agent_name,
@@ -248,11 +291,20 @@ class PolarisA2AAgent:
             # last resort instead of failing a single-instance service.
             self._excluded.clear()
             await self._ensure_agent()
+        if observed:
+            # The first send consumes these messages. Replay the input, not
+            # the previous replica's remote context or pending task IDs.
+            await self._agent.observe(observed)
+
+    def _start_attempt(self, agent):
+        self._response.received = False
+        return list(getattr(getattr(agent, "state", None), "observed_context", None) or ())
 
     async def reply(self, inputs):
         async with self._lock:
             self.logger.debug("Sending non-streaming A2A request: name=%s", self._agent_name)
             agent = await self._ensure_agent()
+            observed = self._start_attempt(agent)
             attempt = self._resolved
             started_at = time.monotonic()
             final_message = None
@@ -274,13 +326,13 @@ class PolarisA2AAgent:
                     attempt, started_at, success=False,
                     timeout=self._is_timeout(error),
                 )
-                if saw_remote_event or not self._is_retryable(error):
+                if self._response.received or saw_remote_event or not self._is_retryable(error):
                     self.logger.debug(
                         "A2A request failed without retry: name=%s error=%r",
                         self._agent_name, error,
                     )
                     raise
-                await self._replace_agent(attempt)
+                await self._replace_agent(attempt, observed)
                 retry_started = time.monotonic()
                 retry_attempt = self._resolved
                 try:
@@ -300,29 +352,42 @@ class PolarisA2AAgent:
         async with self._lock:
             self.logger.debug("Sending streaming A2A request: name=%s", self._agent_name)
             agent = await self._ensure_agent()
+            observed = self._start_attempt(agent)
             attempt = self._resolved
             started_at = time.monotonic()
             yielded = False
             succeeded = False
             success_attempt = attempt
             success_started = started_at
+            pending_local = []
             try:
                 async for event in agent.reply_stream(inputs, yield_final_msg=yield_final_msg):
+                    if _is_local_reply_start_event(event):
+                        # AgentScope emits this before sending the request.
+                        # Buffer it so a retry can emit its own start event.
+                        pending_local.append(event)
+                        continue
+                    for item in pending_local:
+                        yield item
+                    pending_local.clear()
                     yielded = True
                     yield event
+                for item in pending_local:
+                    yield item
+                pending_local.clear()
                 succeeded = True
             except BaseException as error:
                 await self._report_call(
                     attempt, started_at, success=False,
                     timeout=self._is_timeout(error),
                 )
-                if yielded or not self._is_retryable(error):
+                if self._response.received or yielded or not self._is_retryable(error):
                     self.logger.debug(
                         "A2A stream failed without retry: name=%s yielded=%s error=%r",
                         self._agent_name, yielded, error,
                     )
                     raise
-                await self._replace_agent(attempt)
+                await self._replace_agent(attempt, observed)
                 retry_attempt = self._resolved
                 retry_started = time.monotonic()
                 try:

@@ -16,7 +16,25 @@
 import pytest
 
 from polaris_ai.agentscope import PolarisAgentConfig
-from polaris_ai.agentscope.config import PolarisA2ARegistryConfig
+from polaris_ai.agentscope.config import PolarisA2ARegistryConfig, PolarisMCPConfig, PolarisSkillConfig
+
+
+def test_configs_keep_pre_feature_positional_argument_order():
+    mcp = PolarisMCPConfig(
+        True, "2025-06-18", "https", 12, False, (("X-Env", "test"),), "caller", "env=test",
+    )
+    assert mcp.filter_contract is False
+    assert mcp.headers == (("X-Env", "test"),)
+    assert mcp.caller_service == "caller"
+    assert mcp.labels == "env=test"
+    assert mcp.idle_timeout == 0.0
+
+    skill = PolarisSkillConfig(True, (), ("weather",), "v1", 5, 10, 15, True, "agent", False)
+    assert skill.mounted_enabled is True
+    assert skill.mounted_service_name == "agent"
+    assert skill.attach_to_agent is False
+    assert skill.failure_threshold is None
+    assert skill.cache_max_age == 0.0
 
 
 def test_env_values_take_precedence_and_fall_back_to_sdk_variables():

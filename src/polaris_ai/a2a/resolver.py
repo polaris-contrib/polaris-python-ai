@@ -100,13 +100,19 @@ def select_interface(
     binding = normalize_protocol_binding(protocol_binding)
     for item in card.supported_interfaces:
         item_binding = item.protocol_binding.strip().upper()
-        if binding:
-            if item_binding != binding:
-                continue
-        elif item_binding not in CONSUMER_BINDINGS:
+        if item_binding not in CONSUMER_BINDINGS:
+            continue
+        if binding and item_binding != binding:
             continue
         if _consumable_protocol_version(item.protocol_version, a2a_version):
-            return item
+            if item.protocol_binding == item_binding:
+                return item
+            # The native client factory compares the binding exactly, so the
+            # client view must use the canonical spelling. The registered
+            # card payload is left untouched.
+            canonical = copy.deepcopy(item)
+            canonical.protocol_binding = item_binding
+            return canonical
     if binding:
         raise AgentCardNotFoundError(
             f"No {binding} interface is consumable for {card.name!r}"
@@ -173,24 +179,17 @@ class ResolvedAgentCard:
 @dataclass
 class _CallerState:
     instance_id: str
-    last_seen: float
     last_used: float
 
 
 @dataclass
 class _AgentState:
-    generation: int = 0
+    sequence: int = 0
+    committed: int = 0
     callers: dict[str, _CallerState] = field(default_factory=dict)
     agents: dict[str, ResolvedAgentCard] = field(default_factory=dict)
-    last_seen: float | None = None
-    last_error: Exception | None = None
-
-    def clear(self, error: Exception | None = None):
-        self.generation += 1
-        self.callers.clear()
-        self.agents.clear()
-        self.last_seen = None
-        self.last_error = error
+    observed_at: dict[str, float] = field(default_factory=dict)
+    pending: dict[str, set[int]] = field(default_factory=dict)
 
 
 class PolarisA2AResolver:
@@ -280,88 +279,81 @@ class PolarisA2AResolver:
         with self._lock:
             self._check_open()
             state = self._states.setdefault(key, _AgentState())
-            generation = state.generation
-            sticky = state.callers.get(caller)
+            state.sequence += 1
+            sequence = state.sequence
+            state.pending.setdefault(caller, set()).add(sequence)
+        try:
+            return self._resolve_snapshot(key, state, caller, excluded, sequence)
+        finally:
+            with self._lock:
+                pending = state.pending.get(caller)
+                if pending is not None:
+                    pending.discard(sequence)
+                    if not pending:
+                        del state.pending[caller]
+                self._prune_state(key, state)
 
+    def _resolve_snapshot(self, key, state, caller, excluded, sequence) -> ResolvedAgentCard:
+        binding, agent_name = key
         self.logger.debug(
-            "Resolving A2A agent: namespace=%s service=%s binding=%s caller=%s sticky=%s",
+            "Resolving A2A agent: namespace=%s service=%s binding=%s caller=%s",
             self.namespace, agent_name, binding or "<any>", caller,
-            sticky.instance_id if sticky is not None else None,
         )
         try:
             response = self._consumer.get_healthy_instances(GetHealthyInstancesRequest(
                 namespace=self.namespace, service=agent_name, timeout=self.timeout,
                 exclude_offline_service=True,
             ))
-        except SDKError as error:
-            self.metrics.inc(
-                "a2a_discovery_total",
-                namespace=self.namespace, service=agent_name,
-                binding=binding or "<any>", reason="error",
-            )
-            return self._fallback(key, generation, caller, error)
-        except (TimeoutError, OSError) as error:
-            self.metrics.inc(
-                "a2a_discovery_total",
-                namespace=self.namespace, service=agent_name,
-                binding=binding or "<any>", reason="error",
-            )
-            return self._fallback(key, generation, caller, error)
+            available = self._candidates(agent_name, binding, response)
+            loaded_from_file = bool(response is not None and response.is_loaded_from_file())
         except Exception as error:
             self.metrics.inc(
                 "a2a_discovery_total",
                 namespace=self.namespace, service=agent_name,
                 binding=binding or "<any>", reason="error",
             )
-            with self._lock:
-                current = self._states.get(key)
-                if current is not None and current.generation == generation:
-                    current.clear(error)
-            raise
+            return self._fallback(key, state, sequence, caller, excluded, error)
 
-        candidates, available = self._candidates(agent_name, binding, response, excluded)
         self.metrics.inc(
             "a2a_discovery_total",
             namespace=self.namespace, service=agent_name,
             binding=binding or "<any>", reason="ok",
         )
+        now = time.monotonic()
+        if loaded_from_file:
+            self.logger.debug(
+                "A2A discovery served from the local cache: namespace=%s service=%s binding=%s",
+                self.namespace, agent_name, binding or "<any>",
+            )
         with self._lock:
             self._check_open()
-            state = self._states.get(key)
-            if state is None or state.generation != generation:
-                # An invalidate/close superseded this discovery result.
+            if not self._is_pending(key, state, caller, sequence):
                 raise AgentCardNotFoundError(
                     f"Resolution of {self.namespace}/{agent_name} was superseded"
                 )
-            if not available:
-                error = AgentCardNotFoundError(
-                    f"No usable AgentCard for {self.namespace}/{agent_name}"
-                )
-                state.clear(error)
-                self.logger.debug(
-                    "No usable A2A AgentCard: namespace=%s service=%s binding=%s",
-                    self.namespace, agent_name, binding or "<any>",
-                )
-                raise error
+            sticky = state.callers.get(caller)
+            if sequence >= state.committed:
+                if not available:
+                    del self._states[key]
+                    raise AgentCardNotFoundError(
+                        f"No usable AgentCard for {self.namespace}/{agent_name}"
+                    )
+                self._commit_snapshot(state, sequence, available, now, loaded_from_file)
+            # Even when this caller excluded every instance, the shared
+            # snapshot must reflect the current discovery result.
+            candidates = [
+                item for item in state.agents.values()
+                if item.instance_id not in excluded
+            ]
             if not candidates:
-                # Every discovered instance was excluded for this caller. Keep
-                # the other callers' state intact.
                 raise AgentCardNotFoundError(
                     f"Every AgentCard for {self.namespace}/{agent_name} was excluded"
                 )
             selected = self._select(state, caller, candidates)
-            now = time.monotonic()
-            state.last_error = None
-            state.last_seen = now
-            state.agents = {item.instance_id: item for item in available}
-            state.callers = {
-                name: item
-                for name, item in state.callers.items()
-                if item.instance_id in state.agents
-            }
             self._evict_caller(state, caller)
             state.callers[caller] = _CallerState(
-                instance_id=selected.instance_id, last_seen=now, last_used=now,
+                instance_id=selected.instance_id,
+                last_used=now,
             )
             if sticky is not None and sticky.instance_id != selected.instance_id:
                 self.metrics.inc(
@@ -380,13 +372,32 @@ class PolarisA2AResolver:
                 )
             return selected.copy()
 
-    def _candidates(self, agent_name, binding, response, excluded):
+    @staticmethod
+    def _commit_snapshot(state, sequence, available, now, loaded_from_file):
+        agents = {item.instance_id: item for item in available}
+        if loaded_from_file:
+            # Only the exact instance/card previously seen online retains its
+            # age. A new card from disk has no online fallback eligibility.
+            state.observed_at = {
+                instance_id: observed
+                for instance_id, observed in state.observed_at.items()
+                if instance_id in agents and state.agents[instance_id] == agents[instance_id]
+            }
+        else:
+            state.observed_at = dict.fromkeys(agents, now)
+        state.agents = agents
+        state.callers = {
+            caller: selection for caller, selection in state.callers.items()
+            if selection.instance_id in agents
+        }
+        state.committed = sequence
+
+    def _candidates(self, agent_name, binding, response):
         instances = [] if response is None else response.get_instances()
         self.logger.debug(
             "Discovered A2A candidates: namespace=%s service=%s count=%d",
             self.namespace, agent_name, len(instances),
         )
-        result = []
         available = []
         rejected = 0
         for instance in instances:
@@ -408,17 +419,12 @@ class PolarisA2AResolver:
                 )
             else:
                 available.append(resolved)
-                if instance.get_id() not in excluded:
-                    result.append(resolved)
-        if not result and rejected:
+        if not available and rejected:
             self.logger.debug(
                 "All A2A candidates were rejected: service=%s reasons=%d",
                 agent_name, rejected,
             )
-        return (
-            sorted(result, key=lambda item: item.instance_id),
-            sorted(available, key=lambda item: item.instance_id),
-        )
+        return sorted(available, key=lambda item: item.instance_id)
 
     def _resolve_instance(
         self,
@@ -482,60 +488,89 @@ class PolarisA2AResolver:
         if caller in state.callers:
             return
         while sum(len(item.callers) for item in self._states.values()) >= self.max_callers:
+            oldest_key = None
             oldest_state = None
             oldest = None
-            for key, item in self._states.items():
+            for item_key, item in self._states.items():
                 for name, value in item.callers.items():
                     if oldest is None or value.last_used < oldest.last_used:
-                        oldest_state, oldest = item, value
+                        oldest_key, oldest_state, oldest = item_key, item, value
             if oldest_state is None or oldest is None:
                 return
             for name, value in list(oldest_state.callers.items()):
                 if value is oldest:
-                    del oldest_state.callers[name]
+                    self._remove_caller(oldest_key, oldest_state, name)
                     break
-            # Keep the candidate snapshot; it is bounded by the instance count
-            # and the next caller may select the same instance.
+
+    def _remove_caller(
+        self,
+        key: tuple[str, str],
+        state: _AgentState,
+        caller: str,
+    ):
+        """Forget one caller, pruning the state when nobody needs it."""
+        state.callers.pop(caller, None)
+        # Revoke only requests already in flight. No invalidation record is
+        # needed after those requests finish.
+        state.pending.pop(caller, None)
+        self._prune_state(key, state)
+
+    def _prune_state(self, key, state):
+        if not state.callers and not state.pending and self._states.get(key) is state:
+            del self._states[key]
+
+    def _is_pending(self, key, state, caller, sequence) -> bool:
+        return self._states.get(key) is state and sequence in state.pending.get(caller, ())
 
     def _fallback(
         self,
         key: tuple[str, str],
-        generation: int,
+        state: _AgentState,
+        sequence: int,
         caller: str,
+        excluded: frozenset[str],
         error: BaseException,
     ) -> ResolvedAgentCard:
         with self._lock:
             self._check_open()
-            state = self._states.get(key)
-            if state is None or state.generation != generation:
+            if not self._is_pending(key, state, caller, sequence):
                 raise error
             if not self._is_fallback_error(error):
-                state.clear(error)
+                if sequence >= state.committed:
+                    del self._states[key]
                 raise error
-            current = state.callers.get(caller)
-            if current is None:
+            selection = state.callers.get(caller)
+            if selection is None:
                 raise error
-            age = time.monotonic() - current.last_seen
+            observed = state.observed_at.get(selection.instance_id)
+            if observed is None:
+                self._remove_caller(key, state, caller)
+                raise AgentCardNotFoundError(
+                    f"Cached AgentCard for {self.namespace}/{key[1]} has not been observed online"
+                ) from error
+            now = time.monotonic()
+            age = now - observed
             if age > self.fallback_ttl:
                 self.metrics.inc(
                     "a2a_fallback_expired_total",
                     namespace=self.namespace, service=key[1],
                     binding=key[0] or "<any>",
                 )
-                del state.callers[caller]
-                if not any(
-                    value.instance_id == current.instance_id
-                    for value in state.callers.values()
-                ):
-                    state.agents.pop(current.instance_id, None)
+                self._remove_caller(key, state, caller)
                 raise AgentCardNotFoundError(
                     f"Cached AgentCard for {self.namespace}/{key[1]} expired "
                     f"after {age:.1f}s"
                 ) from error
-            fallback = state.agents.get(current.instance_id)
+            fallback = state.agents.get(selection.instance_id)
             if fallback is None:
                 raise error
-            current.last_used = time.monotonic()
+            if fallback.instance_id in excluded:
+                # The caller excluded this instance after a failure; a
+                # fallback must not hand it back.
+                raise AgentCardNotFoundError(
+                    f"Cached AgentCard for {self.namespace}/{key[1]} was excluded"
+                ) from error
+            selection.last_used = now
             self.metrics.inc(
                 "a2a_fallback_total",
                 namespace=self.namespace, service=key[1],
@@ -545,7 +580,7 @@ class PolarisA2AResolver:
                 ("fallback", key[1], caller),
                 "Failed to refresh agent %s for caller %s; reusing instance %s "
                 "observed %.1fs ago",
-                key[1], caller, current.instance_id, age,
+                key[1], caller, selection.instance_id, age,
             )
             return fallback.copy()
 
@@ -600,12 +635,7 @@ class PolarisA2AResolver:
                 if key[1] != agent_name or (binding and key[0] != binding):
                     continue
                 state = self._states[key]
-                current = state.callers.pop(caller, None)
-                if current is not None and not any(
-                    value.instance_id == current.instance_id
-                    for value in state.callers.values()
-                ):
-                    state.agents.pop(current.instance_id, None)
+                self._remove_caller(key, state, caller)
             self.logger.debug(
                 "Invalidating A2A caller state: service=%s caller=%s binding=%s",
                 agent_name, caller, binding or "<all>",
@@ -615,13 +645,8 @@ class PolarisA2AResolver:
         """Drop one caller's selection across every Agent and binding."""
         caller = self._caller(caller_key)
         with self._lock:
-            for state in self._states.values():
-                current = state.callers.pop(caller, None)
-                if current is not None and not any(
-                    value.instance_id == current.instance_id
-                    for value in state.callers.values()
-                ):
-                    state.agents.pop(current.instance_id, None)
+            for key, state in list(self._states.items()):
+                self._remove_caller(key, state, caller)
 
     def invalidate_all(self):
         with self._lock:
@@ -655,8 +680,6 @@ class PolarisA2AResolver:
         with self._lock:
             self._closed = True
             self.logger.debug("Closing A2A resolver: cached=%d", len(self._states))
-            for state in self._states.values():
-                state.clear()
             self._states.clear()
 
     async def async_close(self):

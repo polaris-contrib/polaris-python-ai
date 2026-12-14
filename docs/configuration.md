@@ -227,6 +227,7 @@ Skill 行为：
 - 固定版本按 `(name, version)` 缓存。
 - 缓存命中时检查安装目录和 `SKILL.md`；目录缺失或内容损坏会重新下载并原子替换。
 - `cache_max_age > 0` 时，超过年龄的缓存会刷新；刷新失败保留最近一次可用安装。
+- 从 SDK 磁盘备份安装的 Skill 会在后续访问时尝试在线刷新，不受本地安装年龄限制。
 - `SkillDownloadResponse.loaded_from_file=True` 表示内容来自 SDK 本地备份，会记录为离线归档安装。
 - 空版本每次重新确认 active 版本，并按服务端返回实际版本物化缓存。
 - ZIP 支持平铺或单一顶层目录，限制 64MiB、2048 项，拒绝路径越界、链接和重复条目。
@@ -268,9 +269,9 @@ Skill 行为：
 - 实例校验三键齐全、`ai-agent-name == AgentCard.name == service`、接口 host 与实例 host 一致、业务版本一致、schema 版本合法。
 - 首次选择按 instanceId 稳定排序，并用 caller key 的 FNV-1a 散列取模；同一 caller 优先沿用健康实例。
 - 成功空发现、坏卡片、实例隔离/离线或 binding 不再支持时清除受影响状态；只有超时、网络和服务端错误可复用最近成功卡片。
-- fallback 命中不续期，超过 `fallback_ttl` 后返回 `AgentCardNotFoundError`。
+- fallback 按同一实例卡片的最后在线观察时间计时；命中或读取 SDK 磁盘备份都不续期。只从磁盘读到的卡片不会再作为 AI 层 fallback，超过 `fallback_ttl` 后返回 `AgentCardNotFoundError`。
 - `PolarisA2AAgent` 每次调用前刷新发现结果，比较实例、接口和卡片内容；相同则复用客户端，变化则重建并保持业务错误不切换。
-- 网络失败且尚未收到远端事件时，跳过失败实例并优先使用兼容副本；单实例服务允许最后重试该实例。
+- 网络失败且尚未收到 A2A 协议响应时，跳过失败实例并优先使用兼容副本；单实例服务允许最后重试该实例。重试保留本轮输入和已观察消息，不迁移远端会话或任务 ID。切换 tenant 时也不迁移远端会话。
 - 调用上报使用本次实际尝试的注册实例身份；官方 `A2AClientTimeoutError` 按 timeout 指标上报。
 - `PolarisA2AAgent` 支持 `caller_key`、`protocol_binding` 和 `refresh_interval`（0 表示每次调用都刷新）。
 
@@ -299,10 +300,10 @@ MCP 行为：
 - `async_create_toolkit_client()` 返回稳定的逻辑客户端，Toolkit 只绑定一次，底层连接可随副本切换。
 - 候选副本完成初始化和 `tools/list` 后，比较 Tool 名称、描述、input/output Schema；键序变化不算差异，重复名称或不兼容定义会被拒绝。
 - 切换后新调用走新副本，在途调用保留原连接直到结束；失败调用只上报本次结果，不自动重放有副作用的 Tool。
-- ClientPool 通过 watch 感知实例变化；池 key 包含 endpoint、transport、实例版本、MCP 协议版本和禁用 Tool 集合。
-- 契约或版本变化会原子重建客户端；关闭与手动 refresh 使用同一锁，关闭后不会重新装入客户端。
+- ClientPool 通过 watch 感知实例变化；实例身份、endpoint、transport 或版本变化时更新底层连接。
+- Toolkit 列举和执行 Tool 时独立刷新禁用名单，不依赖实例 watch，也不为契约变化重建连接。读取失败时保留最后一次成功的名单；此前取得的 Tool 也受新名单限制。
 - `idle_timeout > 0` 时 Runtime 回收空闲物理连接和发现订阅，保留逻辑客户端和已发布 Tool；下次调用重新发现并校验。
-- 多个 Toolkit 共享同一逻辑客户端时使用 `retain()`/`release()` 计数，最后一个引用释放后才关闭连接池。
+- 多个 Toolkit 共享同一逻辑客户端时使用 `retain()`/`release()` 计数，最后一个引用释放后关闭其自有连接池。Runtime 关闭时会主动关闭它创建的池和 watch，即使仍有 Toolkit 引用。
 - 本地 stdio 使用 `PolarisStdioMCPClient` 或 `runtime.create_stdio_client()`，只管理子进程启动、超时和关闭，不构造 Polaris 网络实例。
 - MCP Tool 调用按原 Tool 名和 `instance_type="mcp"` 上报。
 
@@ -406,6 +407,7 @@ AgentScope `"as"` logger 是进程级全局对象。同一进程同一时刻只�
 | `a2a_retry_total` | `service`、`binding` | 网络失败后的客户端重建 |
 | `mcp_replica_switch_total` | `service` | MCP 副本切换 |
 | `mcp_replica_rejected_total` | `service`、`reason` | 不兼容或初始化失败的副本 |
+| `mcp_replica_connect_failure_total` | `service`、`reason` | 连接失败并被跳过的副本，下一次服务变更会重试 |
 | `skill_load_failure_total` | `namespace`、`skill`、`reason` | Skill 加载失败 |
 
 标签不包含 `caller_key`、完整 URL 或 AgentCard 内容。`PolarisAIMetrics.snapshot()` 返回当前计数副本。

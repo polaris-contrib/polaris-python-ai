@@ -249,6 +249,84 @@ class SkillTests(IsolatedAsyncioTestCase):
         self.assertIsNot(first, second)
         self.assertEqual("refreshed", second.description)
 
+    async def test_active_version_refreshes_a_same_version_install_after_cache_max_age(self):
+        resource = SkillResource(
+            name="weather", version_info=SkillVersionInfo(active_version=""),
+        )
+        self.engine.pages = [SkillListResponse(1, [resource])]
+        self.engine.downloads[("weather", "")] = SkillDownloadResponse(
+            version="v1", content_type="application/zip", data=skill_zip(),
+        )
+        loader = self.loader(cache_max_age=5)
+        first = (await loader.list_skills())[0]
+        self.engine.downloads[("weather", "")] = SkillDownloadResponse(
+            version="v1",
+            content_type="application/zip",
+            data=skill_zip(markdown=(
+                "---\nname: weather\ndescription: refreshed\n---\nUse weather.txt.\n"
+            )),
+        )
+        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 6):
+            second = (await loader.list_skills())[0]
+        self.assertIsNot(first, second)
+        self.assertEqual("refreshed", second.description)
+        self.assertEqual(
+            2,
+            len([m for m, _ in self.engine.skill_calls if m == "download_skill"]),
+        )
+
+    async def test_active_skill_keeps_valid_installation_on_corrupt_replacement(self):
+        self.engine.downloads[("weather", "")] = SkillDownloadResponse(
+            version="v1", content_type="application/zip", data=skill_zip(),
+        )
+        loader = self.loader(names=["weather"], cache_max_age=5, failure_threshold=0)
+        first = (await loader.list_skills())[0]
+        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 6):
+            for data in (b"not a ZIP file", b""):
+                self.engine.downloads[("weather", "")] = SkillDownloadResponse(
+                    version="v1", content_type="application/zip", data=data,
+                )
+                self.assertIs(first, (await loader.list_skills())[0])
+                self.assertTrue((Path(first.dir) / "SKILL.md").is_file())
+
+    async def test_online_archive_replaces_recent_offline_active_and_fixed_installations(self):
+        for version in ("", "v1"):
+            with self.subTest(version=version):
+                key = ("weather", version)
+                self.engine.downloads[key] = SkillDownloadResponse(
+                    version="v1", content_type="application/zip", data=skill_zip(),
+                    loaded_from_file=True,
+                )
+                loader = self.loader(names=["weather"], version=version, cache_max_age=3600)
+                offline = (await loader.list_skills())[0]
+                self.assertIs(offline, (await loader.list_skills())[0])
+                self.engine.downloads[key] = SkillDownloadResponse(
+                    version="v1", content_type="application/zip",
+                    data=skill_zip(markdown=(
+                        "---\nname: weather\ndescription: online\n---\nUse weather.txt.\n"
+                    )),
+                )
+                online = (await loader.list_skills())[0]
+                self.assertIsNot(offline, online)
+                self.assertEqual("online", online.description)
+                self.assertFalse(loader._install_meta[("weather", "v1")].loaded_from_file)
+
+    async def test_damaged_front_matter_triggers_reinstall(self):
+        self.download()
+        loader = self.loader(names=["weather"], version="v1")
+        first = (await loader.list_skills())[0]
+        (Path(first.dir) / "SKILL.md").write_text(
+            "---\nname: [unclosed\ndescription: broken\n---\nUse weather.txt.\n",
+            encoding="utf-8",
+        )
+        second = (await loader.list_skills())[0]
+        self.assertIsNot(first, second)
+        self.assertEqual("Weather lookup", second.description)
+        self.assertEqual(
+            2,
+            len([m for m, _ in self.engine.skill_calls if m == "download_skill"]),
+        )
+
     async def test_failure_threshold_zero_aborts_on_first_failure(self):
         self.download("a")
         self.engine.downloads[("b", "v1")] = RuntimeError("offline")

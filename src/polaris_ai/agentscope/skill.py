@@ -30,6 +30,7 @@ from threading import RLock
 
 try:
     import frontmatter
+    import yaml
     from agentscope.skill import Skill, SkillLoaderBase
 except ImportError as error:
     raise ImportError(
@@ -363,16 +364,15 @@ class PolarisSkillLoader(SkillLoaderBase):
             )
             if usable:
                 meta = self._install_meta[fixed_key]
-                if not (self.cache_max_age > 0
-                        and time.time() - meta.installed_at > self.cache_max_age):
+                if not meta.loaded_from_file and not self._installation_expired(meta):
                     self.logger.debug(
                         "Using cached Polaris Skill: name=%s version=%s installedAt=%.0f",
                         name, version, meta.installed_at,
                     )
                     return self._cache[fixed_key]
                 self.logger.debug(
-                    "Refreshing stale Polaris Skill: name=%s version=%s age=%.1fs",
-                    name, version, time.time() - meta.installed_at,
+                    "Refreshing Polaris Skill: name=%s version=%s age=%.1fs offline=%s",
+                    name, version, time.time() - meta.installed_at, meta.loaded_from_file,
                 )
             else:
                 self.logger.warning_throttled(
@@ -381,8 +381,11 @@ class PolarisSkillLoader(SkillLoaderBase):
                     name, version,
                 )
             try:
-                return await self._download(name, version, fixed_key, force=True)
+                return await self._download(
+                    name, version, fixed_key, force=True, valid_installation=usable,
+                )
             except Exception:
+                self._check_open()
                 if usable:
                     self.logger.warning_throttled(
                         ("keep-stale", name, version),
@@ -403,10 +406,15 @@ class PolarisSkillLoader(SkillLoaderBase):
                 return False
             content = frontmatter.loads(markdown.read_text(encoding="utf-8-sig"))
             return bool(content.get("name") and content.get("description"))
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, yaml.YAMLError):
             return False
 
-    async def _download(self, name, version, fixed_key, *, force=False):
+    def _installation_expired(self, meta: _InstallMeta) -> bool:
+        return self.cache_max_age > 0 and time.time() - meta.installed_at > self.cache_max_age
+
+    async def _download(
+        self, name, version, fixed_key, *, force=False, valid_installation=None,
+    ):
         self.logger.debug(
             "Downloading Polaris Skill: namespace=%s name=%s version=%s",
             self.namespace, name, version or "<active>",
@@ -425,33 +433,56 @@ class PolarisSkillLoader(SkillLoaderBase):
             raise RuntimeError(
                 f"Failed to download skill {name!r} (code={response.code}{detail})"
             )
-        if not response.data:
-            raise RuntimeError(f"Failed to download skill {name!r} (empty ZIP)")
         actual_version = response.version if isinstance(response.version, str) else ""
         actual_version = actual_version.strip()
+        data = response.data or b""
         loaded_from_file = bool(getattr(response, "loaded_from_file", False))
         self.logger.debug(
             "Downloaded Polaris Skill: name=%s requestedVersion=%s actualVersion=%s "
             "bytes=%d offlineArchive=%s",
             name, version or "<active>", actual_version or "<unknown>",
-            len(response.data), loaded_from_file,
+            len(data), loaded_from_file,
         )
         if fixed_key is not None:
             cache_key = fixed_key
         else:
             cache_key = (name, actual_version) if actual_version else None
-        if not force and cache_key is not None and cache_key in self._cache:
-            if await await_completion(asyncio.to_thread(self._installed_valid, cache_key)):
+        meta = self._install_meta.get(cache_key)
+        if meta is not None:
+            if valid_installation is None:
+                valid_installation = await await_completion(
+                    asyncio.to_thread(self._installed_valid, cache_key),
+                )
+            # Offline data can repair missing assets but never replaces valid
+            # ones or extends their refresh interval. Conversely, an online
+            # response replaces an offline installation even within that interval.
+            if valid_installation and (loaded_from_file or (
+                not force and not meta.loaded_from_file and not self._installation_expired(meta)
+            )):
                 self.logger.debug(
                     "Reusing materialized Polaris Skill: name=%s version=%s",
                     name, actual_version or version,
                 )
                 return self._cache[cache_key]
-        # Extraction is isolated from the event loop and close cannot race filesystem writes.
-        return await await_completion(asyncio.to_thread(
-            self._materialize, cache_key, response.data, actual_version, loaded_from_file,
-            force,
-        ))
+            force = True
+        try:
+            if not data:
+                raise RuntimeError(f"Failed to download skill {name!r} (empty ZIP)")
+            # Publish only a fully extracted and validated replacement.
+            return await await_completion(asyncio.to_thread(
+                self._materialize, cache_key, data, actual_version,
+                loaded_from_file, force,
+            ))
+        except Exception:
+            self._check_open()
+            if not valid_installation:
+                raise
+            self.logger.warning_throttled(
+                ("keep-stale", name, version),
+                "Keeping the last installed Skill %s/%s after an invalid replacement",
+                name, actual_version or version,
+            )
+            return self._cache[cache_key]
 
     def _materialize(self, key, data, version="", loaded_from_file=False, replace=False):
         with self._files_lock:

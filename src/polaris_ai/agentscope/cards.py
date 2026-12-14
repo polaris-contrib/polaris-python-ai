@@ -153,6 +153,10 @@ def listener_url(host: str, port: int, *, path: str = "/", scheme: str = "http")
     """Build one interface URL from an already listening endpoint."""
     if not isinstance(host, str) or not host.strip():
         raise ValueError("listener host is required")
+    host = host.strip()
+    if ":" in host and not host.startswith("["):
+        # A bare IPv6 literal must be bracketed inside a URL authority.
+        host = f"[{host}]"
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("listener port must be an integer in 1..65535")
     if scheme not in ("http", "https"):
@@ -175,6 +179,7 @@ class PolarisAgentCardTemplate:
     input_modes: tuple[str, ...] = ("text/plain",)
     output_modes: tuple[str, ...] = ("text/plain",)
     streaming: bool = True
+    skills: tuple = field(default_factory=tuple)
     push_notifications: bool | None = None
     extended_agent_card: bool | None = None
     extensions: tuple = field(default_factory=tuple)
@@ -184,7 +189,6 @@ class PolarisAgentCardTemplate:
     security_schemes: Mapping | None = None
     security_requirements: tuple = field(default_factory=tuple)
     signatures: tuple = field(default_factory=tuple)
-    skills: tuple = field(default_factory=tuple)
 
     def _options(self, skills: Sequence) -> dict:
         selected = tuple(skills) if skills else self.skills

@@ -17,7 +17,7 @@ import asyncio
 import json
 import tempfile
 import warnings
-from threading import Event
+from threading import Event, Thread
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
@@ -662,6 +662,247 @@ class ResolverTests(TestCase):
             with self.assertRaisesRegex(AgentCardNotFoundError, "expired"):
                 self.resolver.resolve("weather-agent")
 
+    def test_disk_snapshot_does_not_renew_the_fallback_window(self):
+        self.resolver = PolarisA2AResolver(self.context, fallback_ttl=10)
+        clock = [100.0]
+        with patch(
+            "polaris_ai.a2a.resolver.time.monotonic",
+            side_effect=lambda: clock[0],
+        ):
+            online = self.resolver.resolve("weather-agent")
+            self.engine.snapshot.loaded_from_file = True
+            clock[0] = 105.0
+            self.assertEqual(online, self.resolver.resolve("weather-agent"))
+            self.engine.discovery_error = SDKError(
+                ErrorCode.ErrCodeAPITimeoutError, "timeout",
+            )
+            clock[0] = 111.0
+            with self.assertRaisesRegex(AgentCardNotFoundError, "expired"):
+                self.resolver.resolve("weather-agent")
+
+    def test_disk_card_cannot_inherit_another_cards_online_observation(self):
+        for host in ("10.0.0.1", "10.0.0.2"):
+            with self.subTest(host=host):
+                resolver = PolarisA2AResolver(self.context)
+                self.engine.discovery_error = None
+                self.engine.snapshot = snapshot([self.first])
+                self.assertEqual("1.0", resolver.resolve("weather-agent").version)
+                self.engine.snapshot = snapshot([
+                    instance(host, encode_card(card(host=host, version="2.0")), version="2.0"),
+                ])
+                self.engine.snapshot.loaded_from_file = True
+                self.assertEqual("2.0", resolver.resolve("weather-agent").version)
+                self.engine.discovery_error = TimeoutError("offline")
+                with self.assertRaisesRegex(AgentCardNotFoundError, "observed online"):
+                    resolver.resolve("weather-agent")
+
+    def test_exclusion_does_not_prevent_removal_from_the_shared_snapshot(self):
+        self.engine.snapshot = snapshot([self.first])
+        self.resolver.resolve("weather-agent", caller_key="sticky")
+        self.engine.snapshot = snapshot([self.second])
+        with self.assertRaisesRegex(AgentCardNotFoundError, "excluded"):
+            self.resolver.resolve(
+                "weather-agent", caller_key="another", exclude={self.second.get_id()},
+            )
+        self.assertIsNone(self.resolver.selected_endpoint("weather-agent", caller_key="sticky"))
+        self.engine.discovery_error = TimeoutError("offline")
+        with self.assertRaises(TimeoutError):
+            self.resolver.resolve("weather-agent", caller_key="sticky")
+
+    def _blocking_resolver(self, *, block_call=1):
+        entered = Event()
+        release = Event()
+
+        class BlockingEngine(FakeEngine):
+            def __init__(self):
+                super().__init__()
+                self.calls = 0
+
+            def sync_get_healthy_instances(self, request):
+                self.discovery_calls.append(request)
+                current = self.discovery_error
+                if current is None:
+                    current = self.snapshot
+                self.calls += 1
+                if self.calls == block_call:
+                    entered.set()
+                    release.wait(timeout=5)
+                if isinstance(current, Exception):
+                    raise current
+                return current
+
+        engine = BlockingEngine()
+        resolver = PolarisA2AResolver(FakeContext(engine))
+        engine.snapshot = snapshot([
+            instance("10.0.0.1", encode_card(card()), version="1.0"),
+        ])
+        return engine, resolver, entered, release
+
+    def test_invalidate_supersedes_an_in_flight_discovery(self):
+        _engine, resolver, entered, release = self._blocking_resolver()
+        result = []
+
+        def resolve():
+            try:
+                result.append(resolver.resolve("weather-agent"))
+            except Exception as error:
+                result.append(error)
+
+        worker = Thread(target=resolve)
+        worker.start()
+        self.assertTrue(entered.wait(timeout=2))
+        resolver.invalidate("weather-agent")
+        release.set()
+        worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+        self.assertIsInstance(result[0], AgentCardNotFoundError)
+        self.assertEqual({}, resolver._states)
+        self.assertEqual("1.0", resolver.resolve("weather-agent").version)
+
+    def test_older_discovery_result_cannot_overwrite_a_newer_snapshot(self):
+        engine, resolver, entered, release = self._blocking_resolver()
+        result = []
+
+        def resolve():
+            try:
+                result.append(resolver.resolve("weather-agent"))
+            except Exception as error:
+                result.append(error)
+
+        worker = Thread(target=resolve)
+        worker.start()
+        self.assertTrue(entered.wait(timeout=2))
+        engine.snapshot = snapshot([
+            instance(
+                "10.0.0.2",
+                encode_card(card(version="2.0", host="10.0.0.2")),
+                version="2.0",
+            ),
+        ])
+        self.assertEqual("2.0", resolver.resolve("weather-agent").version)
+        release.set()
+        worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+
+        self.assertEqual("2.0", result[0].version)
+        self.assertEqual("2.0", resolver.resolve("weather-agent").version)
+        self.assertEqual(("10.0.0.2", 8080), resolver.selected_endpoint("weather-agent"))
+
+    def test_older_terminal_error_cannot_erase_newer_snapshot(self):
+        for error in (
+            SDKError(ErrorCode.ErrCodeAPIInstanceNotFound, "removed"),
+            ValueError("invalid response"),
+        ):
+            with self.subTest(error=error):
+                engine, resolver, entered, release = self._blocking_resolver()
+                engine.discovery_error = error
+                result = []
+
+                def resolve():
+                    try:
+                        resolver.resolve("weather-agent")
+                    except Exception as caught:
+                        result.append(caught)
+
+                worker = Thread(target=resolve)
+                worker.start()
+                try:
+                    self.assertTrue(entered.wait(timeout=2))
+                    engine.discovery_error = None
+                    engine.snapshot = snapshot([self.second])
+                    self.assertEqual("2.0", resolver.resolve("weather-agent").version)
+                finally:
+                    release.set()
+                    worker.join(timeout=5)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual([error], result)
+                engine.discovery_error = TimeoutError("offline")
+                self.assertEqual("2.0", resolver.resolve("weather-agent").version)
+
+    def test_caller_invalidation_revokes_inflight_selection_without_tombstones(self):
+        for action in ("invalidate", "forget"):
+            for had_selection in (False, True):
+                with self.subTest(action=action, had_selection=had_selection):
+                    engine, resolver, entered, release = self._blocking_resolver(
+                        block_call=3 if had_selection else 2,
+                    )
+                    resolver.resolve("weather-agent", caller_key="other")
+                    if had_selection:
+                        resolver.resolve("weather-agent", caller_key="reset")
+                    result = []
+
+                    def resolve():
+                        try:
+                            result.append(resolver.resolve("weather-agent", caller_key="reset"))
+                        except Exception as error:
+                            result.append(error)
+
+                    worker = Thread(target=resolve)
+                    worker.start()
+                    try:
+                        self.assertTrue(entered.wait(timeout=2))
+                        if action == "invalidate":
+                            resolver.invalidate("weather-agent", caller_key="reset")
+                        else:
+                            resolver.forget_caller("reset")
+                    finally:
+                        release.set()
+                        worker.join(timeout=5)
+                    self.assertFalse(worker.is_alive())
+                    self.assertIsInstance(result[0], AgentCardNotFoundError)
+                    self.assertIsNone(resolver.selected_endpoint("weather-agent", caller_key="reset"))
+                    self.assertIsNotNone(resolver.selected_endpoint("weather-agent", caller_key="other"))
+                    self.assertFalse(resolver._states[("", "weather-agent")].pending)
+                    engine.snapshot = snapshot([self.second])
+                    self.assertEqual("2.0", resolver.resolve("weather-agent", caller_key="reset").version)
+
+    def test_fallback_honors_the_caller_exclude_set(self):
+        selected = self.resolver.resolve_card("weather-agent")
+        self.engine.discovery_error = SDKError(ErrorCode.ErrCodeAPITimeoutError, "timeout")
+        with self.assertRaisesRegex(AgentCardNotFoundError, "excluded"):
+            self.resolver.resolve("weather-agent", exclude={selected.instance_id})
+        self.assertIsNotNone(self.resolver.selected_endpoint("weather-agent"))
+
+    def test_evicted_callers_release_their_agent_card_snapshots(self):
+        self.resolver = PolarisA2AResolver(self.context, max_callers=1)
+        for index in range(50):
+            name = f"agent-{index}"
+            self.engine.snapshot = snapshot(
+                [instance("10.0.0.1", encode_card(card(name=name)), version="1.0", name=name)],
+                name=name,
+            )
+            self.resolver.resolve(name, caller_key=f"caller-{index}")
+        self.assertLessEqual(len(self.resolver._states), 1)
+
+    def test_cold_transient_failures_do_not_accumulate_empty_states(self):
+        self.resolver = PolarisA2AResolver(self.context, max_callers=1)
+        self.resolver.resolve("weather-agent")
+        self.engine.discovery_error = TimeoutError("offline")
+        for index in range(50):
+            with self.assertRaises(TimeoutError):
+                self.resolver.resolve(f"missing-{index}")
+        self.assertEqual({("", "weather-agent")}, set(self.resolver._states))
+        self.assertEqual("1.0", self.resolver.resolve("weather-agent").version)
+
+    def test_lowercase_binding_is_canonical_for_the_native_client(self):
+        interfaces = [AgentInterface(
+            url="http://10.0.0.1:8080/",
+            protocol_binding="jsonrpc",
+            protocol_version="1.0",
+        )]
+        self.engine.snapshot = snapshot([
+            instance("10.0.0.1", encode_card(card(interfaces=interfaces)), version="1.0"),
+        ])
+        resolved = self.resolver.resolve_card("weather-agent", protocol_binding="JSONRPC")
+        self.assertEqual("JSONRPC", resolved.protocol_binding)
+        self.assertEqual(
+            "JSONRPC",
+            resolved.client_card().supported_interfaces[0].protocol_binding,
+        )
+        self.assertEqual("jsonrpc", resolved.card.supported_interfaces[0].protocol_binding)
+        payload = json.loads(resolved.card_json)
+        self.assertEqual("jsonrpc", payload["supportedInterfaces"][0]["protocolBinding"])
+
     def test_empty_discovery_clears_state_and_network_error_cannot_resurrect(self):
         self.resolver.resolve("weather-agent")
         self.engine.snapshot = snapshot([])
@@ -833,6 +1074,23 @@ class AsyncA2ATests(IsolatedAsyncioTestCase):
                 self.assertTrue(client.closed)
         self.assertEqual((), registrar.registered)
         self.assertFalse(context.is_destroy())
+
+    async def test_lowercase_binding_builds_a_native_a2a_client(self):
+        pytest.importorskip("agentscope.agent")
+        from agentscope.agent import A2AAgent
+
+        engine = FakeEngine()
+        engine.snapshot = snapshot([
+            instance("10.0.0.1", encode_card(card(interfaces=[AgentInterface(
+                url="http://10.0.0.1:8080/",
+                protocol_binding="jsonrpc",
+                protocol_version="1.0",
+            )])), version="1.0"),
+        ])
+        async with PolarisA2AResolver(FakeContext(engine)) as resolver:
+            resolved = await resolver.async_resolve_card("weather-agent")
+            async with A2AAgent(resolved.client_card()) as remote:
+                self.assertEqual("weather-agent", remote.name)
 
     async def test_registration_cancellation_rolls_back_the_single_instance(self):
         entered = Event()

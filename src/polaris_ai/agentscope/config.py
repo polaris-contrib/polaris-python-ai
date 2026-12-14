@@ -79,11 +79,11 @@ class PolarisSkillConfig:
     list_limit: int = 50
     max_skills: int = 100
     refresh_interval: float = 30.0
-    failure_threshold: int | None = None
-    cache_max_age: float = 0.0
     mounted_enabled: bool = False
     mounted_service_name: str = ""
     attach_to_agent: bool = True
+    failure_threshold: int | None = None
+    cache_max_age: float = 0.0
 
     def __post_init__(self):
         if self.failure_threshold is not None and (
@@ -131,11 +131,11 @@ class PolarisMCPConfig:
     protocol_version: str = ""
     scheme: str = ""
     timeout: float = 30.0
-    idle_timeout: float = 0.0
     filter_contract: bool = True
     headers: tuple[tuple[str, str], ...] = ()
     caller_service: str = ""
     labels: str = ""
+    idle_timeout: float = 0.0
 
     def __post_init__(self):
         if not isinstance(self.idle_timeout, (int, float)) or self.idle_timeout < 0:

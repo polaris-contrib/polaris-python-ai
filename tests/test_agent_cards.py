@@ -169,6 +169,15 @@ def test_client_card_view_does_not_rewrite_registered_payload():
     assert resolved.card.signatures[0].protected == "p"
 
 
+def test_template_keeps_skills_positional_argument():
+    template = PolarisAgentCardTemplate(
+        "desc", "1.0", "JSONRPC", "1.0", ("text/plain",), ("text/plain",), False, (skill(),),
+    )
+    card = template.build("agent", "http://127.0.0.1:8080/")
+    assert [item.name for item in card.skills] == ["weather"]
+    assert not card.capabilities.push_notifications
+
+
 def test_listener_document_builds_from_ready_endpoint():
     template = PolarisAgentCardTemplate(version="3.0")
     document = template.build_from_listener(
@@ -193,3 +202,12 @@ def test_listener_url_rejects_invalid_endpoint_values():
     ):
         with pytest.raises(ValueError):
             listener_url(**kwargs)
+
+
+def test_listener_url_brackets_a_bare_ipv6_address():
+    template = PolarisAgentCardTemplate(version="2.0")
+    document = template.build_from_listener("agent", "::1", 8091)
+    assert document.card.supported_interfaces[0].url == "http://[::1]:8091/"
+    assert document.host == "::1"
+    assert listener_url("[::1]", 8091, path="/a2a") == "http://[::1]:8091/a2a"
+    assert listener_url("10.0.0.1", 8091) == "http://10.0.0.1:8091/"

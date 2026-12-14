@@ -36,6 +36,7 @@ AI_COUNTERS = (
     "a2a_retry_total",
     "mcp_replica_switch_total",
     "mcp_replica_rejected_total",
+    "mcp_replica_connect_failure_total",
     "skill_load_failure_total",
 )
 
