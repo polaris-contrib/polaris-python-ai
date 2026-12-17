@@ -21,7 +21,11 @@ from pathlib import Path
 
 
 def get_local_host(server_address):
-    """Return the local TCP source IP used to reach a Polaris server."""
+    """Return the local TCP source IP used to reach a Polaris server.
+
+    This matches the Go quickstart ``getLocalHost``: connect to the configured
+    Polaris server and register the source IP selected by the local route.
+    """
     from polaris.pkg.model.util import get_ip_from_int_with_port
 
     host, port = get_ip_from_int_with_port(server_address)

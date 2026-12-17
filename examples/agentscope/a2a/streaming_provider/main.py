@@ -23,7 +23,7 @@ import socket
 import uvicorn
 
 from examples._support import get_local_host
-from examples.agentscope._common import ai_logging, context, parser
+from examples.agentscope._common import ai_logging, context, parser, server_address
 from examples.agentscope._mock import DemoChatModel, default_tools
 from examples.agentscope.a2a.streaming_provider.server import create_streaming_app
 from polaris_ai.agentscope import (
@@ -50,7 +50,7 @@ async def main(argv=None):
     arguments.add_argument("--skill-service")
     args = arguments.parse_args(argv)
 
-    args.host = args.host or get_local_host(args.address or "127.0.0.1:8091")
+    args.host = args.host or get_local_host(server_address(args))
     family = socket.AF_INET6 if ":" in args.host else socket.AF_INET
     listener = socket.create_server((args.host, args.port), family=family)
     sdk = None

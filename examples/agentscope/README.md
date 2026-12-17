@@ -66,7 +66,10 @@ python -m examples.agentscope.a2a.consumer.main --address 127.0.0.1:8091 --messa
 
 Expected reply: `Echo: Hello Polaris`. Gracefully stop the provider to exercise
 adapter deregistration and SDK heartbeat cleanup. `--host` is the reachable
-business address; `--port` defaults to 8080. `--registration-port` defaults to
+business address; when omitted, the A2A providers, MCP Agent, and Agent Service
+resolve the effective Polaris address and register the local TCP source IP
+selected for that route instead of fixed `127.0.0.1`. `--port` defaults to 8080.
+`--registration-port` defaults to
 `1` and is an instance identity, not the callable A2A port. `--multi-interface`
 exposes JSONRPC and HTTP+JSON on the same listener while registering one
 instance. `--multi-protocol` serves JSONRPC 1.0, JSONRPC 0.3 and HTTP+JSON 1.0

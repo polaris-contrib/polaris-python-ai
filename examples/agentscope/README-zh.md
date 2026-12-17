@@ -36,7 +36,9 @@
 SDK 日志和缓存按运行、组件隔离，关闭扩展不销毁借用的 Context。
 
 手动 A2A Provider 可指定 `--host`、`--port`、`--ttl` 和
-`--registration-port`；未指定 host 时使用连接 Polaris 的本机源 IP。
+`--registration-port`；未指定 host 时，A2A Provider、Streaming Provider、
+MCP Agent 和 Agent Service 都会先解析实际 Polaris 地址，再连接服务端并取得
+路由选择的本机源 IP 用于绑定和实例注册，不使用固定的 `127.0.0.1`。
 实例默认注册端口为 `1`，真实调用端口保留在 AgentCard interface URL 中。
 `--multi-interface` 会在同一端口同时暴露 JSONRPC 和 HTTP+JSON，仍只注册一个实例。
 `--multi-protocol` 会同时暴露 JSONRPC 1.0、JSONRPC 0.3 和 HTTP+JSON 1.0，

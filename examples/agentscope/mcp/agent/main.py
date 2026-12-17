@@ -29,7 +29,7 @@ from polaris.pkg.model.error import SDKError
 from polaris.pkg.model.server import InstanceDeRegisterRequest, InstanceRegisterRequest
 
 from examples._support import get_local_host
-from examples.agentscope._common import ai_logging, context, parser
+from examples.agentscope._common import ai_logging, context, parser, server_address
 from examples.agentscope._mock import DemoChatModel
 from examples.agentscope.mcp.agent.server import create_mcp_app
 from polaris_ai.agentscope import PolarisMCPResolver
@@ -68,7 +68,7 @@ async def main(argv=None):
     )
     args = arguments.parse_args(argv)
 
-    args.host = args.host or get_local_host(args.address or "127.0.0.1:8091")
+    args.host = args.host or get_local_host(server_address(args))
     family = socket.AF_INET6 if ":" in args.host else socket.AF_INET
     listener = socket.create_server((args.host, args.port), family=family)
     port = listener.getsockname()[1]

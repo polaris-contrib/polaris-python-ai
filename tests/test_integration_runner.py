@@ -98,6 +98,7 @@ def test_group_selection_accepts_nested_names_and_rejects_unknown():
         "agentscope/a2a/console_consumer",
         "agentscope/a2a/state_resume",
         "agentscope/a2a/skill",
+        "agentscope/a2a/dynamic_skill",
     ]
     assert manager.verification_targets("agentscope", "mcp") == [
         "agentscope/mcp",
@@ -431,6 +432,7 @@ def test_real_event_endpoint_handles_ipv6_and_sdk_service_token_priority():
         "a2a-streaming",
         "a2a-state-resume",
         "a2a-skill",
+        "a2a-dynamic-skill",
         "mcp-agent",
         "agent-service",
     ],
@@ -444,6 +446,78 @@ def test_real_service_name_uses_compact_microsecond_timestamp(kind):
     match = re.fullmatch(rf"agentscope-{kind}-(\d{{20}})", name)
     assert match is not None
     datetime.strptime(match.group(1), "%Y%m%d%H%M%S%f")
+
+
+def test_real_registration_uses_tcp_source_ip_and_only_offline_uses_loopback(monkeypatch):
+    pytest.importorskip("agentscope.tool")
+    pytest.importorskip("a2a.server.routes")
+    from integration import scenarios
+
+    monkeypatch.setattr(scenarios, "get_local_host", lambda address: "10.6.85.49")
+
+    assert scenarios.registration_host("1.14.219.4:8091", None) == "10.6.85.49"
+    assert scenarios.registration_host("offline:8091", object()) == "127.0.0.1"
+
+
+def test_service_skill_mount_update_uses_management_put(monkeypatch):
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return json.dumps({"code": 200000, "responses": [{"code": 200000}]}).encode()
+
+    captured = {}
+
+    def urlopen(request, *args, **kwargs):
+        captured["url"] = request.full_url
+        captured["method"] = request.get_method()
+        captured["headers"] = {key.lower(): value for key, value in request.header_items()}
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return Response()
+
+    monkeypatch.delenv("POLARIS_CONSOLE_ADDRESS", raising=False)
+    monkeypatch.setattr(support.urllib.request, "urlopen", urlopen)
+
+    support.update_service_skill_mounts(
+        "registry:8091",
+        "polaris-python-ai-integration",
+        "agentscope-a2a-dynamic-skill",
+        [
+            {
+                "id": "7",
+                "name": "polaris-python-ai-integration:self-improvement",
+                "description": "fixture",
+                "version": "1.0.0",
+            }
+        ],
+        "service-token",
+    )
+
+    assert captured["url"] == "http://registry:8090/naming/v1/services"
+    assert captured["method"] == "PUT"
+    assert captured["headers"]["content-type"] == "application/json"
+    assert captured["headers"]["x-polaris-token"] == "service-token"
+    assert captured["body"] == [
+        {
+            "namespace": "polaris-python-ai-integration",
+            "name": "agentscope-a2a-dynamic-skill",
+            "extended_metadata": [
+                {
+                    "type": "EXTENDED_METADATA_SKILL",
+                    "agent_skill": {
+                        "id": "7",
+                        "name": "polaris-python-ai-integration:self-improvement",
+                        "description": "fixture",
+                        "version": "1.0.0",
+                    },
+                }
+            ],
+        }
+    ]
 
 
 def owned_record(directory, namespace, service, *, instance_ids=("id-1",),
@@ -825,14 +899,17 @@ def test_retained_provider_passes_token_only_through_child_environment(tmp_path,
 def test_every_scenario_has_run_and_verification_documentation(name):
     example_dir = REPO / "examples" / name
     integration_dir = REPO / "integration" / "cases" / name
-    assert (example_dir / "README.md").is_file()
-    assert (example_dir / "README-zh.md").is_file()
+    if name in manager.INTEGRATION_ONLY_VERIFIERS:
+        assert not example_dir.exists()
+    else:
+        assert (example_dir / "README.md").is_file()
+        assert (example_dir / "README-zh.md").is_file()
+        assert (example_dir / "Makefile").is_file()
+        assert not (example_dir / "test.md").exists()
     test_doc = REPO / "integration" / "test.md" if not name else integration_dir / "test.md"
     text = test_doc.read_text(encoding="utf-8")
     for expected in ("verify_e2e.sh", "console.log", "result.json", "verification.log"):
         assert expected in text
-    assert (example_dir / "Makefile").is_file()
-    assert not (example_dir / "test.md").exists()
 
 
 def test_examples_do_not_own_integration_harness():

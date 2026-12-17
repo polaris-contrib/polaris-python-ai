@@ -16,8 +16,9 @@ Skill loader 和按 session 创建的本地 Agent；验证器的 HTTP 请求在�
 ## 注册服务与实例
 
 新建 `agentscope-agent-service-<20位微秒时间戳>`，真实默认命名空间
-`polaris-python-ai-integration`，其下只有 1 个实例。当前验证器显式传入
-`host=127.0.0.1`，即使真实 E2E 也如此；port 为动态 HTTP 监听端口，protocol
+`polaris-python-ai-integration`，其下只有 1 个实例。真实 E2E 与连接 Polaris
+时使用的本机源 IP 绑定并注册，不使用 `127.0.0.1`；离线 Stub 仍使用
+`127.0.0.1`。port 为动态 HTTP 监听端口，protocol
 `http`、version `1.0.0`、TTL `1`。metadata 为 `framework=agentscope`、
 `agent-service=true`，没有 A2A AgentCard 注册端口。
 

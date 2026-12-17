@@ -12,5 +12,9 @@ python -m examples.agentscope.agent_service.main \
   --skill-name self-improvement
 ```
 
+未指定 `--host` 时，示例会通过与有效 Polaris 服务端建立 TCP 连接取得本机源 IP，
+并同时用于 HTTP 监听和实例注册；`--address`、环境变量或 `--config` 均可确定该
+服务端地址。`--host` 仅用于显式覆盖本机地址。
+
 该示例聚焦 AgentScope 与 Polaris 的集成面，不包含 AgentScope 基于 Redis 的
 多租户完整服务部署。

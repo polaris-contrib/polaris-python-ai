@@ -48,6 +48,18 @@ def parser(description):
     return arguments
 
 
+def server_address(args):
+    """Return the effective Polaris address from CLI, environment, or config."""
+    if args.address:
+        return args.address
+    config = Configuration.from_file(args.config) if args.config else Configuration.from_env()
+    config.set_default()
+    addresses = config.get_global().get_server_connector().get_addresses()
+    if not addresses:
+        raise ValueError("Polaris server address is required to resolve the local host")
+    return addresses[0]
+
+
 def context(args, *, entry=None, component=None):
     config = Configuration.from_file(args.config) if args.config else Configuration.from_env()
     config.set_default()

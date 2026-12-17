@@ -54,6 +54,7 @@ VERIFIERS = {
     "agentscope/a2a/provider": ["--demo", "a2a"],
     "agentscope/a2a/consumer": ["--demo", "a2a"],
     "agentscope/a2a/skill": ["--demo", "skill-a2a"],
+    "agentscope/a2a/dynamic_skill": ["--demo", "dynamic-skill-a2a"],
     "agentscope/a2a/streaming_provider": ["--demo", "streaming-provider"],
     "agentscope/a2a/console_consumer": ["--demo", "streaming-provider"],
     "agentscope/a2a/state_resume": ["--demo", "state-resume"],
@@ -66,6 +67,7 @@ VERIFIERS = {
     "agentscope/runtime/multi_agent": ["--demo", "runtime-multi"],
     "agentscope/agent_service": ["--demo", "agent-service"],
 }
+INTEGRATION_ONLY_VERIFIERS = {"agentscope/a2a/dynamic_skill"}
 GROUPS = {
     "": [
         "agentscope/a2a",
@@ -73,6 +75,7 @@ GROUPS = {
         "agentscope/a2a/console_consumer",
         "agentscope/a2a/state_resume",
         "agentscope/a2a/skill",
+        "agentscope/a2a/dynamic_skill",
         "agentscope/mcp",
         "agentscope/mcp/agent",
         "agentscope/runtime",
@@ -88,6 +91,7 @@ GROUPS = {
         "agentscope/a2a/console_consumer",
         "agentscope/a2a/state_resume",
         "agentscope/a2a/skill",
+        "agentscope/a2a/dynamic_skill",
         "agentscope/mcp",
         "agentscope/mcp/agent",
         "agentscope/runtime",
@@ -102,6 +106,7 @@ GROUPS = {
         "agentscope/a2a/provider",
         "agentscope/a2a/consumer",
         "agentscope/a2a/skill",
+        "agentscope/a2a/dynamic_skill",
         "agentscope/a2a/streaming_provider",
         "agentscope/a2a/console_consumer",
         "agentscope/a2a/state_resume",

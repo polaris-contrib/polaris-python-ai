@@ -69,6 +69,7 @@ from integration.support import (
     record_external_process,
     record_owned_instance,
     record_owned_service,
+    update_service_skill_mounts,
     verification_directory,
 )
 from polaris_ai.a2a._card import decode_card
@@ -114,6 +115,11 @@ def scenario_environment(address):
 def service_name(kind="a2a"):
     timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
     return f"agentscope-{kind}-{timestamp}"
+
+
+def registration_host(address, stub):
+    """Use the TCP source IP for real registrations and loopback only for offline stubs."""
+    return get_local_host(address) if stub is None else "127.0.0.1"
 
 
 def own_service(address, namespace, service):
@@ -170,6 +176,47 @@ async def real_skill_reference(address, namespace, *, entry, service_name=""):
     selected = resources[0]
     version = selected.version_info.active_version if selected.version_info is not None else ""
     return selected.name, version
+
+
+async def real_skill_resource(address, namespace, *, entry):
+    """Return the published Skill metadata needed to mount one resource."""
+    configured = os.getenv("POLARIS_SKILL_NAME", "").strip()
+    args = _common.parser("Skill mount probe").parse_args(sdk_arguments(address, namespace))
+    sdk = _common.context(args, entry=entry, component="skill-mount-probe")
+    try:
+        response = await SkillAPI(sdk).async_list_skills(
+            SkillListRequest(
+                namespace=namespace,
+                name=configured,
+                offset=0,
+                limit=50,
+                timeout=5000,
+            )
+        )
+    finally:
+        await asyncio.to_thread(sdk.destroy)
+    resources = [item for item in (response.resources or ()) if item.name.strip()]
+    if configured:
+        resources = [item for item in resources if item.name == configured]
+    if not resources:
+        raise AssertionError(f"No published Skill is available in {namespace}")
+    selected = resources[0]
+    version = os.getenv("POLARIS_SKILL_VERSION", "").strip()
+    if not version and selected.version_info is not None:
+        version = selected.version_info.active_version
+    if not version:
+        raise AssertionError(f"Published Skill {selected.name} has no active version")
+    return selected, version
+
+
+def skill_mount(resource, version):
+    """Build one service-level Skill mount from published resource metadata."""
+    return {
+        "id": str(resource.id),
+        "name": f"{resource.namespace}:{resource.name}",
+        "description": resource.description,
+        "version": version,
+    }
 
 
 def assert_ai_logs(*categories):
@@ -406,7 +453,7 @@ async def verify_a2a(
     expected_reply="Echo: Hello Polaris",
 ):
     name = service_name(service_kind) if stub is None else "offline-echo-agent"
-    host = get_local_host(address) if stub is None else "127.0.0.1"
+    host = registration_host(address, stub)
     args = sdk_arguments(address, namespace)
     ownership = own_service(address, namespace, name) if stub is None else None
     initial_counts = (
@@ -529,7 +576,7 @@ async def verify_a2a(
 
 async def verify_streaming_provider(address, namespace, token, stub):
     name = service_name("a2a-streaming")
-    host = get_local_host(address) if stub is None else "127.0.0.1"
+    host = registration_host(address, stub)
     args = sdk_arguments(address, namespace)
     ownership = own_service(address, namespace, name) if stub is None else None
     provider = asyncio.create_task(
@@ -630,7 +677,7 @@ async def verify_streaming_provider(address, namespace, token, stub):
 
 async def verify_state_resume(address, namespace, token, stub):
     name = service_name("a2a-state-resume")
-    host = get_local_host(address) if stub is None else "127.0.0.1"
+    host = registration_host(address, stub)
     args = sdk_arguments(address, namespace)
     ownership = own_service(address, namespace, name) if stub is None else None
     provider = asyncio.create_task(
@@ -679,6 +726,7 @@ async def verify_state_resume(address, namespace, token, stub):
 
         instance = await eventually(registered, task=provider)
         instance_id = instance.get_id()
+        assert instance.get_host() == host
         if ownership is not None:
             record_ownership(ownership, instance_id, token)
         common = [
@@ -793,6 +841,225 @@ async def verify_skill_a2a(address, namespace, token, stub):
     published["skill_sources"] = ["published", "mounted"]
     published["skill_name"] = skill_name
     return published
+
+
+async def verify_dynamic_skill_a2a(address, namespace, token, stub):
+    """Mount one Skill after registration and verify it takes effect without a restart."""
+    name = service_name("a2a-dynamic-skill") if stub is None else "offline-dynamic-skill-agent"
+    host = registration_host(address, stub)
+    args = sdk_arguments(address, namespace)
+    ownership = own_service(address, namespace, name) if stub is None else None
+    if stub is None:
+        resource, skill_version = await real_skill_resource(
+            address,
+            namespace,
+            entry=__file__,
+        )
+        skill_name = resource.name
+        mount = skill_mount(resource, skill_version)
+    else:
+        skill_name, skill_version = "weather", "mounted-v2"
+        mount = {
+            "id": "offline-weather",
+            "name": f"{namespace}:{skill_name}",
+            "description": "weather integration fixture",
+            "version": skill_version,
+        }
+        stub.mounted_services.discard(name)
+    initial_counts = (
+        (stub.count("register"), stub.count("deregister")) if stub is not None else (0, 0)
+    )
+    provider = asyncio.create_task(
+        provider_demo.main(
+            [
+                *args,
+                "--service",
+                name,
+                "--service-token",
+                token,
+                "--host",
+                host,
+                "--port",
+                "0",
+                "--ttl",
+                "1",
+                "--registration-port",
+                "1",
+                "--multi-interface",
+                "--skill-source",
+                "mounted",
+                "--skill-service",
+                name,
+            ]
+        )
+    )
+    probe = None
+    instance_id = None
+    registration_port = None
+    business_port = None
+    try:
+        probe = _common.context(_common.parser("Probe").parse_args(args), component="probe")
+        consumer = ConsumerAPI(probe)
+        request = GetAllInstancesRequest(namespace=namespace, service=name, timeout=1000)
+
+        async def registered():
+            snapshot = await consumer.async_get_all_instances(request)
+            return next(
+                (
+                    instance
+                    for instance in snapshot.get_instances()
+                    if instance.get_metadata().get("ai-agent-name") == name
+                    and instance.is_healthy()
+                    and not instance.is_isolated()
+                ),
+                None,
+            )
+
+        instance = await eventually(registered, task=provider)
+        instance_id = instance.get_id()
+        assert instance_id
+        if ownership is not None:
+            record_ownership(ownership, instance_id, token)
+        card_payload, interfaces = assert_instance_agent_card(instance, name, host)
+        assert card_payload.get("skills", []) == []
+        registration_port = instance.get_port()
+        business_port = urlsplit(interfaces[0]["url"]).port
+        assert business_port and business_port != registration_port
+
+        initial = await call_card_interface(
+            card_payload,
+            "JSONRPC",
+            "1.0",
+            "/skill-list",
+        )
+        assert initial == "No skills"
+
+        if stub is None:
+            await asyncio.to_thread(
+                update_service_skill_mounts,
+                address,
+                namespace,
+                name,
+                [mount],
+                token,
+            )
+        else:
+            with stub.lock:
+                stub.mounted_services.add(name)
+                stub.revision += 1
+
+        async def mounted_reply():
+            listing = await call_card_interface(
+                card_payload,
+                "JSONRPC",
+                "1.0",
+                "/skill-list",
+            )
+            if listing != skill_name:
+                return None
+            return [
+                listing,
+                await call_card_interface(
+                    card_payload,
+                    "JSONRPC",
+                    "1.0",
+                    f"/skill {skill_name}",
+                ),
+            ]
+
+        replies = await eventually(mounted_reply, timeout=20, task=provider)
+        assert replies[1].startswith(f"{skill_name}\n\n")
+        assert not provider.done(), "Provider exited while the dynamic Skill was applied"
+
+        async def mounted_snapshot():
+            response = await consumer.async_get_all_instances(request)
+            mounted = [
+                item.agent_skill
+                for item in response.get_extended_metadata()
+                if item.agent_skill is not None
+                and item.agent_skill.name == mount["name"]
+                and item.agent_skill.version == skill_version
+            ]
+            return response if mounted else None
+
+        snapshot = await eventually(mounted_snapshot, timeout=10, task=provider)
+        current = next(
+            (item for item in snapshot.get_instances() if item.get_id() == instance_id),
+            None,
+        )
+        assert current is not None, "Dynamic mount replaced the registered instance"
+        assert current.get_host() == host
+        assert current.get_port() == registration_port
+        _, current_interfaces = assert_instance_agent_card(current, name, host)
+        assert urlsplit(current_interfaces[0]["url"]).port == business_port
+        mounts = [
+            item.agent_skill
+            for item in snapshot.get_extended_metadata()
+            if item.agent_skill is not None and item.agent_skill.name == mount["name"]
+        ]
+        assert mounts and mounts[0].version == skill_version
+        if stub is not None:
+
+            async def heartbeat_seen():
+                return stub.count("heartbeat") > 0
+
+            await eventually(heartbeat_seen, timeout=5, task=provider)
+        else:
+            await asyncio.sleep(3.2)
+            assert await registered(), "TTL 1 provider disappeared after dynamic mount"
+    finally:
+        provider.cancel()
+        try:
+            with contextlib.suppress(asyncio.CancelledError):
+                await provider
+            if probe is not None and instance_id is not None:
+
+                async def deregistered():
+                    snapshot = await ConsumerAPI(probe).async_get_all_instances(
+                        GetAllInstancesRequest(namespace=namespace, service=name, timeout=1000),
+                    )
+                    return all(item.get_id() != instance_id for item in snapshot.get_instances())
+
+                await eventually(deregistered)
+        finally:
+            if probe is not None:
+                await asyncio.to_thread(probe.destroy)
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family) as reserved:
+        reserved.bind((host, 0))
+        control_port = reserved.getsockname()[1]
+    with socket.socket(family) as control:
+        control.settimeout(1)
+        port_probe_available = control.connect_ex((host, control_port)) != 0
+    if port_probe_available:
+        with socket.socket(family) as client:
+            client.settimeout(1)
+            assert client.connect_ex((host, business_port)) != 0, (
+                "A2A listener remained open after shutdown"
+            )
+    if stub is not None:
+        assert (
+            stub.count("register") - initial_counts[0] == 1
+            and stub.count("deregister") - initial_counts[1] == 1
+        )
+        assert not stub.instances
+        heartbeats = stub.count("heartbeat")
+        await asyncio.sleep(1.2)
+        assert stub.count("heartbeat") == heartbeats, "Heartbeat continued after deregistration"
+    return {
+        "service": name,
+        "instance_id": instance_id,
+        "host": host,
+        "registration_port": registration_port,
+        "business_port": business_port,
+        "skill_name": skill_name,
+        "skill_version": skill_version,
+        "initial_reply": initial,
+        "replies": replies,
+        "mounted_after_registration": True,
+        "same_instance": True,
+        "deregistered": True,
+    }
 
 
 async def verify_skills(demo, address, namespace, stub):
@@ -913,7 +1180,7 @@ async def verify_mcp(address, namespace, stub):
 
 
 async def verify_mcp_agent(address, namespace, stub):
-    host = get_local_host(address) if stub is None else "127.0.0.1"
+    host = registration_host(address, stub)
     service = service_name("mcp-agent")
     ownership = own_service(address, namespace, service) if stub is None else None
     result = await mcp_agent_demo.main(
@@ -932,6 +1199,7 @@ async def verify_mcp_agent(address, namespace, stub):
         ]
     )
     assert result["protocol"] == "mcp-streamable-http"
+    assert result["host"] == host
     assert "echo_text" in result["tools"]
     assert "MCP echo: hello over MCP" in result["reply"]
     if ownership is not None:
@@ -1035,6 +1303,7 @@ def _json_request(url, *, method="GET", body=None, timeout=10):
 
 async def verify_agent_service(address, namespace, stub):
     service = service_name("agent-service")
+    host = registration_host(address, stub)
     ownership = own_service(address, namespace, service) if stub is None else None
     if stub is None:
         skill_name, skill_version = await real_skill_reference(
@@ -1052,7 +1321,7 @@ async def verify_agent_service(address, namespace, stub):
                 "--service",
                 service,
                 "--host",
-                "127.0.0.1",
+                host,
                 "--port",
                 "0",
                 "--ttl",
@@ -1078,6 +1347,7 @@ async def verify_agent_service(address, namespace, stub):
 
         descriptor = await eventually(ready, timeout=20, task=task)
         instance_id = descriptor["instance_id"]
+        assert descriptor["host"] == host
         if ownership is not None:
             record_ownership(ownership, instance_id)
         endpoint = descriptor["endpoint"]
@@ -1132,6 +1402,7 @@ async def verify_agent_service(address, namespace, stub):
         assert not stub.instances
     return {
         "service": service,
+        "host": host,
         "skill_name": skill_name,
         "sessions": 2,
         "http_verified": True,
@@ -1170,6 +1441,8 @@ async def verify(demo, real):
                     if demo == "state-resume"
                     else await verify_skill_a2a(address, namespace, token, stub)
                     if demo == "skill-a2a"
+                    else await verify_dynamic_skill_a2a(address, namespace, token, stub)
+                    if demo == "dynamic-skill-a2a"
                     else await verify_mcp(address, namespace, stub)
                     if demo == "mcp"
                     else await verify_mcp_agent(address, namespace, stub)
@@ -1198,6 +1471,7 @@ async def verify(demo, real):
         "streaming-provider": ("a2a",),
         "state-resume": ("a2a",),
         "skill-a2a": ("a2a", "agentscope", "skill"),
+        "dynamic-skill-a2a": ("a2a", "agentscope", "skill"),
         "mcp": ("mcp",),
         "mcp-agent": ("mcp",),
         "published": ("skill",),
@@ -1227,6 +1501,7 @@ def main():
             "streaming-provider",
             "state-resume",
             "skill-a2a",
+            "dynamic-skill-a2a",
             "mcp",
             "mcp-agent",
             "published",

@@ -44,8 +44,9 @@ A2A 服务 token 可为空。未设置已发布 Skill 的 `POLARIS_SKILL_NAME` �
 新增 Skill 场景会自动选择目标命名空间中的第一个已发布 Skill；
 选择挂载来源时需 `POLARIS_AGENT_SERVICE`；未配置它时 Skill case 使用已发布
 来源。每个场景只检查自己需要的
-变量，缺失时失败退出，不会悄悄切回离线替身。Skill 场景只读取和下载，
-不上传、不发布。
+变量，缺失时失败退出，不会悄悄切回离线替身。静态 Skill 场景只读取和下载，
+不上传、不发布；Dynamic Skill 场景只给本次自建服务写入挂载元数据，不修改
+Skill 资源本身。
 标准及 Skill A2A case 注册实例后发现它，保持超过两个 TTL，再反注册并等待
 发现结果移除；流式和状态恢复 case 不执行同样的显式心跳等待。
 真实 Skill 验证已有 ZIP、Toolkit 说明、同版本缓存和 loader 关闭后的目录清理，
@@ -86,8 +87,8 @@ verification.log、console.log 和 SDK 分类日志。所有 Context 都验证�
 
 ## 进程与组件
 
-本页命令从根入口选择 5 个 case：标准 A2A、Streaming Provider、Console
-Consumer、State Resume、A2A Skill。它们按顺序各启动一个 `scenarios.py`
+本页命令从根入口选择 6 个 case：标准 A2A、Streaming Provider、Console
+Consumer、State Resume、A2A Skill、A2A Dynamic Skill。它们按顺序各启动一个 `scenarios.py`
 子进程，Provider、Uvicorn、Consumer 与独立 SDK Probe 均在同一子进程中。
 `provider` / `consumer` 选择器是标准配对验证的别名，单独选择仍会运行双方，
 但不在默认分组中增加两次运行。
@@ -100,13 +101,14 @@ case 启动。状态恢复两次创建客户端，不启动第二个 OS 进程�
 
 ## 注册服务与实例
 
-真实命名空间默认 `polaris-python-ai-integration`。分组新建以下 5 个服务，
+真实命名空间默认 `polaris-python-ai-integration`。分组新建以下 6 个服务，
 每个服务 1 个 A2A 实例，`<时间戳>` 为 20 位微秒时间戳：
 
 - 标准：`agentscope-a2a-<时间戳>`。
 - Streaming / Console：各自的 `agentscope-a2a-streaming-<时间戳>`。
 - State Resume：`agentscope-a2a-state-resume-<时间戳>`。
 - Skill：`agentscope-a2a-skill-<时间戳>`。
+- Dynamic Skill：`agentscope-a2a-dynamic-skill-<时间戳>`。
 
 实例为连接 Polaris 的本机源 IP、port `1`、空 protocol、version `1.0.0`、
 TTL `1`，metadata 保存 `ai-agent-name` / `ai-agent-card` / `ai-a2a-version=1.0`。
@@ -118,7 +120,8 @@ JSONRPC 0.3 `/a2a/legacy` 和 HTTP+JSON 1.0 `/rest` 三个 interface，
 
 离线标准和 Skill case 使用 `offline-echo-agent`；Skill case 先后做 published、
 mounted 两轮，每轮只有 1 个实例，前一轮先反注册。其他 case 使用上述带时间戳
-名字，但均只写本地 Stub。真实 Skill case 读取已有资源，不创建挂载服务或 Skill。
+名字，但均只写本地 Stub。真实静态 Skill case 读取已有资源，不创建挂载服务或
+Skill；Dynamic Skill case 只给本次自建服务动态写入挂载记录。
 所有自建实例反注册后，真实服务对象仍可能保留。
 
 ## 访问与验证链路
@@ -135,6 +138,9 @@ Consumer、Probe 只消费，不另注册 caller 服务或实例。
   两轮回复；不验证跨进程重启。
 - Skill：Provider 读取已发布或挂载 Skill，Consumer 经 A2A 发送 `/skill-list`
   和 `/skill <name>`，精确验证名称和说明正文；Skill 下载走独立 Skill RPC。
+- Dynamic Skill：Provider 以 mounted 模式启动且初始无挂载，Consumer 先断言
+  `No skills`；注册后通过控制面写入挂载，再对同一实例断言 `/skill-list` 和
+  `/skill <name>` 生效，并确认实例 ID 与监听端口没有变化。
 
 标准多 interface 用例只调用 JSONRPC；retain 模式会依次调用 JSONRPC 1.0、
 JSONRPC 0.3 和 HTTP+JSON 1.0 三个真实 endpoint。各 case 的细节见相邻子目录

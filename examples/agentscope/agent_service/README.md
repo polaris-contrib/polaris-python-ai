@@ -12,6 +12,11 @@ python -m examples.agentscope.agent_service.main \
   --skill-name self-improvement
 ```
 
+When `--host` is omitted, the example connects to the effective Polaris server
+and uses the selected local TCP source IP for both HTTP listening and instance
+registration. `--address`, environment variables, and `--config` all determine
+that server address; `--host` is only an explicit override.
+
 ```bash
 curl http://127.0.0.1:8000/health
 curl -X POST http://127.0.0.1:8000/chat \

@@ -9,3 +9,6 @@ python -m examples.agentscope.mcp.agent.main \
   --address 127.0.0.1:8091 \
   --namespace polaris-python-ai-integration
 ```
+
+未指定 `--host` 时，MCP 实例使用连接实际 Polaris 服务端时取得的 TCP 源 IP 与
+动态监听端口注册；`--host` 可用于显式指定本机可达地址。

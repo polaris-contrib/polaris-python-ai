@@ -18,7 +18,7 @@
 
 ## 离线验证
 
-覆盖标准/流式 A2A、A2A 状态恢复、MCP Tool 调用、已发布/挂载 Skill、
+覆盖标准/流式 A2A、A2A 状态恢复、A2A 动态 Skill 挂载、MCP Tool 调用、已发布/挂载 Skill、
 Skill Console、单 Runtime 多 Agent 和精简 Agent Service。具备自注册能力的 case
 检查注册、调用与反注册；心跳等待和端口探测按各子用例执行。A2A 默认注册端口为 1，
 多 interface 使用同一个实例，调用端口从 AgentCard 获取。
@@ -44,7 +44,8 @@ A2A 服务 token 可为空。未设置 `POLARIS_SKILL_NAME` 时，新增 Skill �
 自动读取目标命名空间中的已发布 Skill；挂载 Skill 需预先挂载的
 `POLARIS_AGENT_SERVICE`。MCP 解析 case 需要已有的 `POLARIS_MCP_SERVICE`。
 每个场景只检查自己需要的变量，缺失时失败退出，
-不会悄悄切回离线替身。Skill 场景只读取和下载，不上传、不发布。
+不会悄悄切回离线替身。静态 Skill 场景只读取和下载，不上传、不发布；动态
+Skill 场景只给本次自建服务写入挂载元数据，不修改 Skill 资源。
 标准及 Skill A2A case 注册实例后发现它，校验三个 metadata 键、空 protocol、
 注册端口 1 和同端口多 interface，再保持超过两个 TTL 并反注册。
 流式及状态恢复 case 的等待和断言范围见各自说明。
@@ -86,15 +87,15 @@ verification.log、console.log 和 SDK 分类日志。所有 Context 都验证�
 
 ## 进程与组件
 
-入口脚本进入 `integration/runner.py`，默认按顺序运行 13 个 case。每个 case
+入口脚本进入 `integration/runner.py`，默认按顺序运行 14 个 case。每个 case
 另起一个 `python integration/scenarios.py --demo <场景>` 子进程，真实验证追加
 `--real`；任一时刻只运行一个 case。Provider、Consumer、Probe、Agent、
 Uvicorn 和 SDK 后台线程均在该子进程内，不是独立业务进程。
 仅 `--retain` A2A Provider 模式会在成功验证后保留独立 Provider 进程，并在
 case 的 `.runtime/processes` 登记 PID、创建时间和命令，等待 cleanup 停止。
 
-- A2A：同进程启动 HTTP Provider、Consumer 和独立 SDK Probe；流式 Provider
-  用例与 Console Consumer 用例各自重新启动一套组件。
+- A2A：同进程启动 HTTP Provider、Consumer 和独立 SDK Probe；流式 Provider、
+  Console Consumer 和 Dynamic Skill 用例各自重新启动一套组件。
 - MCP：解析用例只启动客户端逻辑；Agent 用例在同进程启动 MCP HTTP Server
   和调用它的 Agent。
 - Skill / Runtime：运行 loader、Toolkit 或本地 Agent，不启动业务监听器。
@@ -108,13 +109,14 @@ case 的 `.runtime/processes` 登记 PID、创建时间和命令，等待 cleanu
 ## 注册服务与实例
 
 真实验证默认命名空间为 `polaris-python-ai-integration`。新建服务的时间戳为
-`YYYYMMDDhhmmssffffff`，共 20 位；默认全部 case 成功时有 7 次新建服务注册：
+`YYYYMMDDhhmmssffffff`，共 20 位；默认全部 case 成功时有 8 次新建服务注册：
 
 - 标准 A2A：`agentscope-a2a-<时间戳>`，1 个实例。
 - Streaming Provider / Console Consumer：各建一个
   `agentscope-a2a-streaming-<时间戳>` 服务，各 1 个实例。
 - 状态恢复：`agentscope-a2a-state-resume-<时间戳>`，1 个实例。
 - A2A Skill：`agentscope-a2a-skill-<时间戳>`，1 个实例。
+- A2A Dynamic Skill：`agentscope-a2a-dynamic-skill-<时间戳>`，1 个实例。
 - MCP Agent：`agentscope-mcp-agent-<时间戳>`，1 个实例。
 - Agent Service：`agentscope-agent-service-<时间戳>`，1 个实例。
 
@@ -123,9 +125,9 @@ version `1.0.0`、TTL `1`，三个 metadata 键为 `ai-agent-name`、`ai-agent-c
 `ai-a2a-version`。一个 AgentCard 对应一个实例，多 interface 不增加实例；
 HTTP 动态端口在卡片 URL 中，不能拿注册端口 `1` 发业务请求。
 MCP Agent 使用同一源 IP 与实际动态监听端口，protocol 为
-`mcp-streamable-http`、version `1.0.0`、TTL `1`。Agent Service 当前验证器
-显式传入 `127.0.0.1`，实例为该地址加动态端口，protocol `http`、
-version `1.0.0`、TTL `1`，不采用 A2A 的注册端口。
+`mcp-streamable-http`、version `1.0.0`、TTL `1`。Agent Service 也使用连接
+Polaris 的本机源 IP 与实际动态监听端口，protocol `http`、version `1.0.0`、
+TTL `1`，不采用 A2A 的注册端口；离线 Stub 才使用 `127.0.0.1`。
 
 MCP 解析 case 只读 `POLARIS_MCP_SERVICE` 的已有实例；挂载 Skill 只读
 `POLARIS_AGENT_SERVICE` 的服务扩展元数据。其他 Skill/Runtime case 不注册服务
@@ -147,7 +149,9 @@ retain A2A 服务在验证成功后继续保持健康和自动心跳，直到 cl
   不连接 MCP HTTP。MCP Agent：注册自建 Server → 发现 → MCP 初始化及
   `tools/list` → Agent 实际 `tools/call echo_text` → 校验回复后反注册。
 - Skill：查询已发布列表或读取服务挂载元数据 → Skill RPC 下载 ZIP →
-  loader/Toolkit 读取说明、缓存并清理临时资源。没有对挂载服务实例的 HTTP 调用。
+  loader/Toolkit 读取说明、缓存并清理临时资源。Dynamic Skill 额外验证：
+  Provider 启动后对自建服务写入挂载，同一实例的 `/skill-list` 和
+  `/skill <name>` 无需重启即可生效。
 - Runtime：共享 loader/Toolkit 给本地 Agent，验证适配器装配或 Skill 回复；
   不产生新的 A2A/MCP 业务调用。
 - Agent Service：读 ready 文件取得 URL → `GET /health`、两次 `POST /chat`

@@ -111,6 +111,49 @@ def management_address(registry):
     return f"http://{host}:8090"
 
 
+def update_service_skill_mounts(registry, namespace, service, skills, token=""):
+    """Replace one owned service's Skill mounts through the management API."""
+    if not isinstance(namespace, str) or not namespace.strip():
+        raise ValueError("namespace is required")
+    if not isinstance(service, str) or not service.strip():
+        raise ValueError("service is required")
+    if not isinstance(skills, (list, tuple)):
+        raise ValueError("skills must be a sequence")
+    token = (
+        token or os.getenv("POLARIS_E2E_SERVICE_TOKEN") or os.getenv("POLARIS_SERVICE_TOKEN", "")
+    )
+    payload = [
+        {
+            "namespace": namespace.strip(),
+            "name": service.strip(),
+            "extended_metadata": [
+                {
+                    "type": "EXTENDED_METADATA_SKILL",
+                    "agent_skill": dict(skill),
+                }
+                for skill in skills
+            ],
+        }
+    ]
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Polaris-Token"] = token
+    request = urllib.request.Request(
+        f"{management_address(registry)}/naming/v1/services",
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="PUT",
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    if body.get("code") != 200000:
+        raise RuntimeError(f"Polaris service update failed: {body}")
+    failures = [item for item in body.get("responses", []) if item.get("code") != 200000]
+    if failures:
+        raise RuntimeError(f"Polaris service update partially failed: {failures}")
+    return body
+
+
 def _write_record(record, data):
     temporary = record.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(data), encoding="utf-8")

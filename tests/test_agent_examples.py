@@ -14,10 +14,13 @@
 # specific language governing permissions and limitations under the License.
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from agentscope.message import Msg, ToolResultBlock, UserMsg
 
+from examples import _support
+from examples.agentscope import _common
 from examples.agentscope._mock import DemoChatModel, _last_tool_result
 
 
@@ -76,3 +79,50 @@ def test_example_mcp_server_exposes_read_only_echo_tool():
 
     server = create_mcp_server("example")
     assert server.name == "example"
+
+
+def test_get_local_host_returns_tcp_source_ip_for_polaris(monkeypatch):
+    calls = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def getsockname(self):
+            return ("10.6.85.49", 54321)
+
+    def create_connection(address, *, timeout):
+        calls.append((address, timeout))
+        return Connection()
+
+    monkeypatch.setattr(_support.socket, "create_connection", create_connection)
+
+    assert _support.getLocalHost("1.14.219.4:8091") == "10.6.85.49"
+    assert calls == [(("1.14.219.4", 8091), 2)]
+
+
+def test_server_address_uses_effective_config_without_cli_override(monkeypatch):
+    from polaris.pkg.config.api import Configuration
+
+    config = Configuration()
+    config.set_default()
+    config.get_global().get_server_connector().addresses = ["1.14.219.4:8091"]
+    monkeypatch.setattr(
+        _common,
+        "Configuration",
+        SimpleNamespace(from_file=lambda _: config),
+    )
+
+    assert (
+        _common.server_address(SimpleNamespace(address=None, config="/tmp/polaris.yaml"))
+        == "1.14.219.4:8091"
+    )
+    assert (
+        _common.server_address(
+            SimpleNamespace(address="127.0.0.1:8091", config="/tmp/polaris.yaml")
+        )
+        == "127.0.0.1:8091"
+    )
