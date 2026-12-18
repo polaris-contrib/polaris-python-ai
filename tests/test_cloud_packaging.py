@@ -1,0 +1,461 @@
+# Tencent is pleased to support the open source community by making polaris-python-ai available.
+#
+# Copyright (C) 2026 Tencent. All rights reserved.
+#
+# Licensed under the BSD 3-Clause License (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# https://opensource.org/licenses/BSD-3-Clause
+#
+# Unless required by applicable law or agreed to in writing, software distributed
+# under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+# CONDITIONS OF ANY KIND, either express or implied. See the License for the
+# specific language governing permissions and limitations under the License.
+
+"""Tests for cloud deployment, execution and returned-log workflows."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="cloud packaging scripts require a POSIX shell",
+)
+
+REPO = Path(__file__).resolve().parents[1]
+CLOUD = REPO / "integration" / "cloud"
+TARGET_PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
+
+
+def run_bash(*arguments, cwd=REPO, env=None, timeout=120):
+    return subprocess.run(
+        ["bash", *map(str, arguments)],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def write_wheel(path: Path, *, name: str, version: str, files: dict[str, str]):
+    with zipfile.ZipFile(path, "w") as package:
+        for relative, content in files.items():
+            package.writestr(relative, content)
+        package.writestr(
+            f"{name.replace('-', '_')}-{version}.dist-info/METADATA",
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+        )
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["build-package.sh", "run-e2e.sh", "cleanup.sh", "pack-logs.sh", "import-logs.sh"],
+)
+def test_cloud_scripts_expose_help(script):
+    result = run_bash(CLOUD / script, "--help")
+    assert result.returncode == 0, result.stderr
+    assert "Usage:" in result.stdout or "usage:" in result.stdout
+
+
+def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
+    polaris_wheel = tmp_path / "polaris_python-0.1.0-py3-none-any.whl"
+    ai_wheel = tmp_path / "polaris_python_ai-0.0.1.dev0-py3-none-any.whl"
+    write_wheel(
+        polaris_wheel,
+        name="polaris-python",
+        version="0.1.0",
+        files={
+            "polaris/api/agent_discovery.py": "",
+            "polaris/pkg/flow/agent_discovery_flow.py": "",
+            "polaris/pkg/model/agent_discovery.py": "",
+        },
+    )
+    write_wheel(
+        ai_wheel,
+        name="polaris-python-ai",
+        version="0.0.1.dev0",
+        files={
+            "polaris_ai/a2a/auto_discovery.py": "",
+            "polaris_ai/a2a/chain.py": "",
+            "polaris_ai/agentscope/auto_discovery.py": "",
+        },
+    )
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text(
+        "../polaris-python\n"
+        "    # via polaris-python-ai\n"
+        "a2a-sdk==1.3.0\n"
+        "agentscope==2.0.11\n"
+        "psutil==7.2.2\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "dist"
+    build = tmp_path / "build"
+
+    result = run_bash(
+        CLOUD / "build-package.sh",
+        "--without-runtime",
+        "--output-dir",
+        output,
+        "--build-root",
+        build,
+        "--name",
+        "polaris-python-ai-cloud-test",
+        "--polaris-python-root",
+        tmp_path / "missing-polaris-python",
+        "--polaris-wheel",
+        polaris_wheel,
+        "--wheel",
+        ai_wheel,
+        "--requirements",
+        requirements,
+    )
+    assert result.returncode == 0, result.stderr
+
+    archive = output / "polaris-python-ai-cloud-test.tar.gz"
+    assert archive.is_file()
+    assert Path(f"{archive}.sha256").is_file()
+    with tarfile.open(archive, "r:gz") as package:
+        names = package.getnames()
+        manifest_member = package.extractfile("polaris-python-ai-cloud-test/manifest.json")
+        requirements_member = package.extractfile(
+            "polaris-python-ai-cloud-test/requirements.txt"
+        )
+        assert manifest_member is not None
+        assert requirements_member is not None
+        manifest = json.loads(manifest_member.read())
+        packaged_requirements = requirements_member.read().decode("utf-8")
+
+    required = {
+        "polaris-python-ai-cloud-test/run-e2e.sh",
+        "polaris-python-ai-cloud-test/cleanup.sh",
+        "polaris-python-ai-cloud-test/pack-logs.sh",
+        "polaris-python-ai-cloud-test/import-logs.sh",
+        "polaris-python-ai-cloud-test/summarize-results.py",
+        "polaris-python-ai-cloud-test/integration/verify_e2e.sh",
+        "polaris-python-ai-cloud-test/integration/cloud/lib.sh",
+        "polaris-python-ai-cloud-test/examples/agentscope/a2a-auto-discovery/coordinator/main.py",
+        "polaris-python-ai-cloud-test/wheels/polaris_python-0.1.0-py3-none-any.whl",
+        "polaris-python-ai-cloud-test/wheels/polaris_python_ai-0.0.1.dev0-py3-none-any.whl",
+    }
+    assert required.issubset(names)
+    assert manifest["runtime_bundled"] is False
+    assert manifest["default_only"] == "agentscope/a2a-auto-discovery"
+    assert manifest["polaris_python_ai"]["git_branch"]
+    assert manifest["polaris_python_ai"]["git_commit"] != "unknown"
+    assert manifest["polaris_python"]["version"] == "0.1.0"
+    assert manifest["wheels"]["polaris-python"] == polaris_wheel.name
+    assert manifest["wheels"]["polaris-python-ai"] == ai_wheel.name
+    assert "../polaris-python" not in packaged_requirements
+    assert str(REPO) not in packaged_requirements
+    assert "a2a-sdk==1.3.0" in packaged_requirements
+    assert not any(
+        "/.logs/" in name
+        or "/.runtime/" in name
+        or "/__pycache__/" in name
+        or "/build/" in name
+        or ".egg-info/" in name
+        or name.endswith("/.env")
+        for name in names
+    )
+
+
+def staged_runtime(root: Path):
+    runtime = root / "runtime"
+    for relative in (
+        "polaris/__init__.py",
+        "polaris/api/__init__.py",
+        "polaris/api/agent_discovery.py",
+        "polaris_ai/__init__.py",
+        "polaris_ai/a2a/__init__.py",
+        "polaris_ai/a2a/auto_discovery.py",
+        "polaris_ai/agentscope/__init__.py",
+        "polaris_ai/agentscope/auto_discovery.py",
+    ):
+        path = runtime / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+
+
+def write_staged_package(root: Path):
+    root.mkdir(parents=True)
+    (root / "pyproject.toml").write_text("[project]\nname='staged'\n", encoding="utf-8")
+    (root / "manifest.json").write_text(
+        json.dumps({"target_python": TARGET_PYTHON, "package": "staged-package"}) + "\n",
+        encoding="utf-8",
+    )
+    cloud = root / "integration" / "cloud"
+    cloud.mkdir(parents=True)
+    shutil.copy2(CLOUD / "lib.sh", cloud / "lib.sh")
+    shutil.copy2(CLOUD / "summarize-results.py", root / "summarize-results.py")
+    shutil.copy2(CLOUD / "run-e2e.sh", root / "run-e2e.sh")
+    shutil.copy2(CLOUD / "pack-logs.sh", root / "pack-logs.sh")
+    (root / "integration" / "cases").mkdir(parents=True)
+    staged_runtime(root)
+
+    verify = root / "integration" / "verify_e2e.sh"
+    verify.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "printf '%s\\n' \"$*\" > \"${FAKE_ARGS_FILE}\"\n"
+        "case_dir=\"${ROOT}/integration/cases/agentscope/a2a-auto-discovery\"\n"
+        "run_dir=\"${case_dir}/.logs/verify-e2e-test\"\n"
+        "mkdir -p \"${run_dir}\" \"${case_dir}/.runtime/resources\"\n"
+        "printf 'fake verification\\n' > \"${run_dir}/console.log\"\n"
+        "printf 'verified\\n' > \"${run_dir}/verification.log\"\n"
+        "cat > \"${run_dir}/result.json\" <<'JSON'\n"
+        "{\"entry\": \"integration/scenarios.py\", \"exit_code\": 0, "
+        "\"timed_out\": false, \"interrupted\": null, \"action\": \"verify-e2e\"}\n"
+        "JSON\n"
+        "printf '{\"service\":\"owned\"}\\n' > "
+        "\"${case_dir}/.runtime/resources/owned.json\"\n"
+        "exit \"${FAKE_EXIT_CODE:-0}\"\n",
+        encoding="utf-8",
+    )
+    verify.chmod(0o755)
+    return root
+
+
+def test_cloud_runner_defaults_to_auto_discovery_and_collects_case_artifacts(tmp_path):
+    root = write_staged_package(tmp_path / "package")
+    arguments = tmp_path / "arguments.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FAKE_EXIT_CODE"] = "0"
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-test",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--only agentscope/a2a-auto-discovery" in arguments.read_text(encoding="utf-8")
+
+    run = root / "cloud-runs" / "run-test"
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    assert manifest["exit_code"] == 0
+    assert manifest["only"] == "agentscope/a2a-auto-discovery"
+    assert summary["passed"] == 1
+    assert summary["failed"] == 0
+    assert summary["results"][0]["scenario"] == "agentscope/a2a-auto-discovery"
+    assert (
+        run
+        / "logs"
+        / "agentscope"
+        / "a2a-auto-discovery"
+        / "verify-e2e-test"
+        / "result.json"
+    ).is_file()
+    assert (
+        run
+        / "runtime-records"
+        / "agentscope"
+        / "a2a-auto-discovery"
+        / ".runtime"
+        / "resources"
+        / "owned.json"
+    ).is_file()
+    assert "1 passed, 0 failed" in (run / "analysis.txt").read_text(encoding="utf-8")
+
+
+def test_cloud_log_pack_and_local_import(tmp_path):
+    run = tmp_path / "cloud-runs" / "run-20261218_120000-1"
+    passed = run / "logs" / "agentscope" / "a2a-auto-discovery" / "verify-e2e-pass"
+    failed = run / "logs" / "agentscope" / "a2a" / "verify-e2e-fail"
+    passed.mkdir(parents=True)
+    failed.mkdir(parents=True)
+    (run / "manifest.json").write_text(
+        json.dumps({
+            "run_id": run.name,
+            "package": "polaris-python-ai-cloud-test",
+            "server": "127.0.0.1:8091",
+            "namespace": "polaris-python-ai-integration",
+            "only": "agentscope/a2a-auto-discovery,agentscope/a2a",
+            "started_at": "2026-12-18T12:00:00Z",
+            "finished_at": "2026-12-18T12:01:00Z",
+            "exit_code": 1,
+        }),
+        encoding="utf-8",
+    )
+    (run / "run.log").write_text("verification output\n", encoding="utf-8")
+    (passed / "result.json").write_text(
+        json.dumps({
+            "entry": "integration/scenarios.py",
+            "exit_code": 0,
+            "timed_out": False,
+            "interrupted": None,
+            "action": "verify-e2e",
+        }),
+        encoding="utf-8",
+    )
+    (failed / "result.json").write_text(
+        json.dumps({
+            "entry": "integration/scenarios.py",
+            "exit_code": 7,
+            "timed_out": False,
+            "interrupted": None,
+            "action": "verify-e2e",
+        }),
+        encoding="utf-8",
+    )
+
+    archive = tmp_path / "returned-logs.tar.gz"
+    packed = run_bash(
+        CLOUD / "pack-logs.sh",
+        "--run-dir",
+        run,
+        "--output",
+        archive,
+    )
+    assert packed.returncode == 0, packed.stderr
+    assert archive.is_file()
+    assert Path(f"{archive}.sha256").is_file()
+    assert "1 passed, 1 failed" in (run / "analysis.txt").read_text(encoding="utf-8")
+
+    imported = tmp_path / "imported"
+    result = run_bash(
+        CLOUD / "import-logs.sh",
+        archive,
+        "--output-dir",
+        imported,
+    )
+    assert result.returncode == 0, result.stderr
+    analysis = imported / run.name / "analysis.txt"
+    assert analysis.is_file()
+    text = analysis.read_text(encoding="utf-8")
+    assert "1 passed, 1 failed" in text
+    assert "agentscope/a2a-auto-discovery" in text
+    assert "agentscope/a2a" in text
+
+
+def test_integration_entrypoint_prefers_bundled_runtime(tmp_path):
+    root = tmp_path / "package"
+    integration = root / "integration"
+    integration.mkdir(parents=True)
+    shutil.copy2(REPO / "integration" / "_scripts.sh", integration / "_scripts.sh")
+    (root / "manifest.json").write_text(
+        json.dumps({"target_python": TARGET_PYTHON}) + "\n",
+        encoding="utf-8",
+    )
+    (root / "runtime").mkdir()
+    (integration / "runner.py").write_text(
+        "import json, os, sys\n"
+        "print(json.dumps({\n"
+        "    'executable': sys.executable,\n"
+        "    'pythonpath': os.environ.get('PYTHONPATH', ''),\n"
+        "    'args': sys.argv[1:],\n"
+        "}))\n",
+        encoding="utf-8",
+    )
+    verify = integration / "verify.sh"
+    verify.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "integration_dir=\"$(cd -- \"$(dirname -- \"${BASH_SOURCE[0]}\")\" && pwd)\"\n"
+        "source \"${integration_dir}/_scripts.sh\"\n"
+        "integration_manage \"${integration_dir}/cases\" verify \"$@\"\n",
+        encoding="utf-8",
+    )
+    verify.chmod(0o755)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / f"python{TARGET_PYTHON}").symlink_to(sys.executable)
+    env = os.environ.copy()
+    env.pop("POLARIS_PYTHON", None)
+    env.pop("PYTHONPATH", None)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+
+    result = run_bash(verify, "--only", "agentscope/a2a-auto-discovery", cwd=root, env=env)
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert Path(payload["executable"]).resolve() == Path(sys.executable).resolve()
+    assert str(root / "runtime") in payload["pythonpath"].split(os.pathsep)
+    assert payload["args"][-2:] == ["--only", "agentscope/a2a-auto-discovery"]
+
+
+def test_source_only_runtime_installs_requirements_then_local_wheels(tmp_path):
+    root = tmp_path / "package"
+    (root / "wheels").mkdir(parents=True)
+    (root / "requirements.txt").write_text("agentscope==2.0.11\n", encoding="utf-8")
+    polaris_wheel = root / "wheels" / "polaris_python-0.1.0-py3-none-any.whl"
+    ai_wheel = root / "wheels" / "polaris_python_ai-0.0.1.dev0-py3-none-any.whl"
+    polaris_wheel.write_bytes(b"wheel")
+    ai_wheel.write_bytes(b"wheel")
+    for relative in (
+        "polaris/__init__.py",
+        "polaris/api/__init__.py",
+        "polaris/api/agent_discovery.py",
+        "polaris_ai/__init__.py",
+        "polaris_ai/a2a/__init__.py",
+        "polaris_ai/a2a/auto_discovery.py",
+        "polaris_ai/agentscope/__init__.py",
+        "polaris_ai/agentscope/auto_discovery.py",
+    ):
+        path = root / "src" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    uv_log = tmp_path / "uv.log"
+    fake_uv = bin_dir / "uv"
+    fake_uv.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "printf '%s\\n' \"$*\" >> \"${UV_LOG}\"\n"
+        "if [[ \"$1\" == \"venv\" ]]; then\n"
+        "  destination=\"\"\n"
+        "  for argument in \"$@\"; do destination=\"$argument\"; done\n"
+        "  mkdir -p \"${destination}/bin\"\n"
+        "  ln -sf \"${FAKE_PYTHON}\" \"${destination}/bin/python\"\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["UV_LOG"] = str(uv_log)
+    env["FAKE_PYTHON"] = sys.executable
+
+    result = run_bash(
+        "-c",
+        f'source "{CLOUD / "lib.sh"}"; '
+        f'cloud_prepare_runtime "{root}" "{sys.executable}" "{TARGET_PYTHON}"; '
+        'printf "%s\\n%s\\n" "$POLARIS_PYTHON" "$PYTHONPATH"',
+        cwd=tmp_path,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert Path(lines[0]) == root / ".venv" / "bin" / "python"
+    assert str(root / "src") in lines[1].split(os.pathsep)
+
+    calls = uv_log.read_text(encoding="utf-8")
+    assert "venv --python" in calls
+    assert f"--requirements {root / 'requirements.txt'}" in calls
+    assert "--no-deps" in calls
+    assert str(polaris_wheel) in calls
+    assert str(ai_wheel) in calls

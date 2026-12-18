@@ -1,6 +1,6 @@
 ARGS ?=
 
-.PHONY: verify verify-e2e logs cleanup
+.PHONY: verify verify-e2e logs cleanup package import-logs
 
 verify:
 	"$(CURDIR)/verify.sh" $(ARGS)
@@ -13,3 +13,9 @@ logs:
 
 cleanup:
 	"$(CURDIR)/cleanup.sh" $(ARGS)
+
+package:
+	"$(CURDIR)/cloud/build-package.sh" $(ARGS)
+
+import-logs:
+	"$(CURDIR)/cloud/import-logs.sh" $(ARGS)

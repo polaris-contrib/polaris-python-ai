@@ -36,6 +36,8 @@ class RegistryStub:
         self.failed_downloads = set()
         self.packages = {}
         self.mounted_services = {"mounted-agent"}
+        self.hidden_agents = set()
+        self.fail_catalog = False
         for name in ("weather", "lookup"):
             stream = io.BytesIO()
             with zipfile.ZipFile(stream, "w") as archive:
@@ -96,11 +98,72 @@ class RegistryStub:
         )
         return response_pb2.Response(code={"value": 200000}, serviceContract=contract)
 
+    def _catalog_service_names(self, namespace):
+        names = {}
+        for item in self.instances.values():
+            if item.namespace.value != namespace:
+                continue
+            metadata = item.metadata
+            agent_name = metadata.get("ai-agent-name", "")
+            if not agent_name or agent_name in self.hidden_agents:
+                continue
+            names[agent_name] = metadata.get("ai-agent-description", "")
+        return sorted(names.items())
+
+    def _catalog_response(self, request):
+        if self.fail_catalog:
+            return response_pb2.DiscoverResponse(
+                code={"value": 500000},
+                info={"value": "catalog temporarily unavailable"},
+                type=6,
+            )
+        namespace = request.service.namespace.value
+        revision = str(self.revision)
+        if request.service.revision.value == revision:
+            return response_pb2.DiscoverResponse(code={"value": 200001}, type=6)
+        response = response_pb2.DiscoverResponse(
+            code={"value": 200000},
+            type=6,
+            service=service_pb2.Service(
+                name={"value": ""},
+                namespace={"value": namespace},
+                service_type=service_pb2.SERVICE_TYPE_AI_AGENT,
+                revision={"value": revision},
+            ),
+        )
+        for name, description in self._catalog_service_names(namespace):
+            entry = response.services.add()
+            entry.namespace.value = namespace
+            entry.name.value = name
+            entry.service_type = service_pb2.SERVICE_TYPE_AI_AGENT
+            if description:
+                entry.metadata["ai-agent-description"] = description
+        return response
+
+    def hide_agent(self, name):
+        """Hide one Agent from the catalog and change the catalog revision."""
+        with self.lock:
+            self.hidden_agents.add(name)
+            self.revision += 1
+
+    def discover_requests(self, request_type=None):
+        with self.lock:
+            return [
+                request
+                for name, request in self.calls
+                if name == "discover"
+                and (request_type is None or request.type == request_type)
+            ]
+
     def Discover(self, requests, **kwargs):
         async def responses():
             async for request in requests:
                 with self.lock:
                     self.calls.append(("discover", request))
+                    if request.type == 6:
+                        response = self._catalog_response(request)
+                        yield response
+                        continue
                     instances = [
                         item
                         for item in self.instances.values()
