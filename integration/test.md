@@ -67,6 +67,25 @@ Skill 场景只给本次自建服务写入挂载元数据，不修改 Skill 资�
 POLARIS_EVENT_REPORTER_* 配置在示例公共入口应用，事件上报错误可从 event 日志查看；
 本验证不以独立事件服务存在作为断言前提。
 
+## 云端部署验证
+
+```bash
+./integration/cloud/build-package.sh
+```
+
+部署包同时构建本地 `polaris-python` 与 `polaris-python-ai` feature wheel，
+默认携带 Linux x86_64、Python 3.12 运行时。云端入口默认只选择
+`agentscope/a2a-auto-discovery`：
+
+```bash
+./run-e2e.sh --server <host>:8091
+```
+
+运行产物写入 `cloud-runs/<run-id>/`，包括 case 日志、运行记录、`summary.json`
+和 `analysis.txt`；结束后自动生成日志包。部署包不会部署 Polaris Server，目标
+测试环境必须支持 AI Agent 目录和一次性实例查询。完整流程见
+[`cloud/README-zh.md`](cloud/README-zh.md)。
+
 ## 执行产物与解读
 
 每次执行在对应场景目录创建 .logs/verify-时间-编号/ 或
@@ -87,7 +106,7 @@ verification.log、console.log 和 SDK 分类日志。所有 Context 都验证�
 
 ## 进程与组件
 
-入口脚本进入 `integration/runner.py`，默认按顺序运行 14 个 case。每个 case
+入口脚本进入 `integration/runner.py`，默认按顺序运行 15 个 case。每个 case
 另起一个 `python integration/scenarios.py --demo <场景>` 子进程，真实验证追加
 `--real`；任一时刻只运行一个 case。Provider、Consumer、Probe、Agent、
 Uvicorn 和 SDK 后台线程均在该子进程内，不是独立业务进程。
@@ -96,6 +115,8 @@ case 的 `.runtime/processes` 登记 PID、创建时间和命令，等待 cleanu
 
 - A2A：同进程启动 HTTP Provider、Consumer 和独立 SDK Probe；流式 Provider、
   Console Consumer 和 Dynamic Skill 用例各自重新启动一套组件。
+- A2A 自动搜索：同进程启动两个下游 Provider，协调者用固定输出模型执行
+  搜索、选择与委派，Probe 通过 AgentDiscoveryAPI 等待目录可见。
 - MCP：解析用例只启动客户端逻辑；Agent 用例在同进程启动 MCP HTTP Server
   和调用它的 Agent。
 - Skill / Runtime：运行 loader、Toolkit 或本地 Agent，不启动业务监听器。
@@ -109,7 +130,7 @@ case 的 `.runtime/processes` 登记 PID、创建时间和命令，等待 cleanu
 ## 注册服务与实例
 
 真实验证默认命名空间为 `polaris-python-ai-integration`。新建服务的时间戳为
-`YYYYMMDDhhmmssffffff`，共 20 位；默认全部 case 成功时有 8 次新建服务注册：
+`YYYYMMDDhhmmssffffff`，共 20 位；默认全部 case 成功时有 10 次新建服务注册：
 
 - 标准 A2A：`agentscope-a2a-<时间戳>`，1 个实例。
 - Streaming Provider / Console Consumer：各建一个
@@ -119,6 +140,8 @@ case 的 `.runtime/processes` 登记 PID、创建时间和命令，等待 cleanu
 - A2A Dynamic Skill：`agentscope-a2a-dynamic-skill-<时间戳>`，1 个实例。
 - MCP Agent：`agentscope-mcp-agent-<时间戳>`，1 个实例。
 - Agent Service：`agentscope-agent-service-<时间戳>`，1 个实例。
+- A2A 自动搜索：`billing-refunds-auto-<时间戳>`、`order-status-auto-<时间戳>`，
+  各 1 个实例。
 
 A2A 实例均为本机连接 Polaris 的源 IP、注册端口 `1`、空 protocol、
 version `1.0.0`、TTL `1`，三个 metadata 键为 `ai-agent-name`、`ai-agent-card`、

@@ -12,6 +12,10 @@ lifecycle and AI log isolation.
 ./integration/verify_e2e.sh --only agentscope/a2a/provider --retain
 ./integration/logs.sh --latest --tail 50
 ./integration/cleanup.sh --dry-run
+
+# Build a self-contained cloud test package and import returned logs
+./integration/cloud/build-package.sh
+./integration/cloud/import-logs.sh <returned-logs.tar.gz>
 ```
 
 Real-service verification uses `polaris-python-ai-integration` by default. Provide
@@ -27,5 +31,10 @@ keeps the recorded Provider process running until cleanup.
 
 See [`test.md`](test.md) for case coverage, environment variables,
 artifacts and cleanup scope.
+
+Cloud deployment defaults to `agentscope/a2a-auto-discovery` and bundles both
+the local `polaris-python-ai` feature wheel and the sibling `polaris-python`
+feature wheel. See [`cloud/README.md`](cloud/README.md) for packaging, upload,
+execution, cleanup and log transfer.
 
 Verification, log and cleanup automation runs exclusively from `integration/`.

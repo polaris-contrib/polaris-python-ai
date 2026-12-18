@@ -26,6 +26,13 @@ __all__ = [
     "PolarisAgentConfig",
     "PolarisAgentRuntime",
     "PolarisDynamicSkillMiddleware",
+    "PolarisA2AAutoDiscoveryConfig",
+    "PolarisAutoDiscovery",
+    "PolarisAutoDiscoveryMiddleware",
+    "PolarisAutoDiscoveryTools",
+    "StaticAgentTarget",
+    "A2AChainContext",
+    "A2AChainMiddleware",
     "PolarisMCPResolver",
     "PolarisMCPClientPool",
     "PolarisMCPToolkitClient",
@@ -69,6 +76,14 @@ def __getattr__(name: str):
         module = ".runtime"
     elif name in ("PolarisDynamicSkillMiddleware",):
         module = ".middleware"
+    elif name in ("PolarisA2AAutoDiscoveryConfig",):
+        module = ".config"
+    elif name in ("PolarisAutoDiscovery", "StaticAgentTarget"):
+        module = "polaris_ai.a2a.auto_discovery"
+    elif name in ("PolarisAutoDiscoveryMiddleware", "PolarisAutoDiscoveryTools"):
+        module = ".auto_discovery"
+    elif name in ("A2AChainContext", "A2AChainMiddleware"):
+        module = "polaris_ai.a2a.chain"
     elif name in (
         "PolarisMCPResolver",
         "PolarisMCPClientPool",

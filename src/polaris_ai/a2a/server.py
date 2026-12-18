@@ -24,6 +24,17 @@ import inspect
 from polaris_ai._async import await_completion
 
 from ._card import A2A_VERSION_10
+from .chain import install_chain_middleware
+
+
+def wrap_agent_asgi_app(app, *, verify_upstream=None, require_chain: bool = False):
+    """Install trusted A2A delegation-chain verification on an ASGI application.
+
+    ``verify_upstream`` authenticates the upstream caller before chain headers
+    are trusted. Receivers that continue delegating calls should install this
+    middleware so missing or forged chain headers cannot reset the hop budget.
+    """
+    return install_chain_middleware(app, verify=verify_upstream, require=require_chain)
 
 
 class PolarisA2AServerRegistration:

@@ -38,6 +38,12 @@ AI_COUNTERS = (
     "mcp_replica_rejected_total",
     "mcp_replica_connect_failure_total",
     "skill_load_failure_total",
+    "a2a_auto_discovery_static_match_total",
+    "a2a_auto_discovery_search_total",
+    "a2a_auto_discovery_hit_total",
+    "a2a_auto_discovery_invocation_total",
+    "a2a_auto_discovery_fallback_total",
+    "a2a_auto_discovery_hop_limit_total",
 )
 
 _metrics_lock = RLock()

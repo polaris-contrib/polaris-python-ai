@@ -15,6 +15,7 @@
 新增场景：
 
 - `a2a/streaming_provider`：每个 A2A context 使用独立 Agent，流式返回 Tool 结果。
+- `a2a-auto-discovery`：协调者按任务搜索 Polaris AI Agent 目录并委派给下游 Agent。
 - `a2a/console_consumer`：通过 Polaris 发现后进入 AgentScope `launch_console`。
 - `a2a/state_resume`：持久化并恢复 `A2AAgentState`。
 - `mcp/agent`：启动自包含 MCP Server，注册到 Polaris 并真实调用 Tool。

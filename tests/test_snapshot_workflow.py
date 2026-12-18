@@ -70,7 +70,7 @@ def run_step_script(step, cwd, **extra_env):
 def test_project_uses_one_distribution_and_one_version_source():
     project = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     assert project["project"]["name"] == "polaris-python-ai"
-    assert project["project"]["dependencies"] == ["polaris-python>=0.0.1.dev0,<0.1"]
+    assert project["project"]["dependencies"] == ["polaris-python>=0.2.0,<0.3"]
     assert project["project"]["dynamic"] == ["version"]
     assert "version" not in project["project"]
     assert project["tool"]["setuptools"]["dynamic"]["version"] == {
