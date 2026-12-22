@@ -81,7 +81,7 @@ POLARIS_EVENT_REPORTER_* 配置在示例公共入口应用，事件上报错误�
 ./run-e2e.sh --server <host>:8091
 
 ./run-e2e.sh \
-  --server 172.16.0.23:8091 \
+  --server <polaris-host>:8091 \
   --namespace polaris-python-integration \
   --all
 ```

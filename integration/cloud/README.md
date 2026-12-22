@@ -68,7 +68,7 @@ registered case:
 
 ```bash
 ./run-e2e.sh \
-  --server 172.16.0.23:8091 \
+  --server <polaris-host>:8091 \
   --namespace polaris-python-integration \
   --all
 ```

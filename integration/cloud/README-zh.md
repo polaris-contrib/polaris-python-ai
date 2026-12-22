@@ -107,7 +107,7 @@ POLARIS_TOKEN=<optional-sdk-token> \
   --timeout 600
 
 ./run-e2e.sh \
-  --server 172.16.0.23:8091 \
+  --server <polaris-host>:8091 \
   --namespace polaris-python-integration \
   --all
 ```
@@ -145,12 +145,12 @@ POLARIS_TOKEN=<optional-sdk-token> \
 
 ```bash
 ./fixtures.sh prepare \
-  --server 172.16.0.23:8091 \
+  --server <polaris-host>:8091 \
   --namespace polaris-python-integration \
   --state /tmp/polaris-fixtures.json \
   --env-file /tmp/polaris-fixtures.env
 set -a; source /tmp/polaris-fixtures.env; set +a
-POLARIS_SERVER_ADDRESS=172.16.0.23:8091 \
+POLARIS_SERVER_ADDRESS=<polaris-host>:8091 \
 POLARIS_E2E_NAMESPACE=polaris-python-integration \
   ./integration/verify_e2e.sh
 ./fixtures.sh cleanup --state /tmp/polaris-fixtures.json
