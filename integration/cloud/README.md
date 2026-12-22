@@ -148,20 +148,103 @@ refreshes `analysis.txt`.
 
 ## Cleanup
 
-Providers deregister their instances, but remote service objects and artifacts
-remain by default. Delete only resources with verified run ownership:
+### Clean the Local dist Directory
+
+Local packaging produces two directories:
+
+```text
+integration/cloud/dist/    # deployment .tar.gz archives and matching .sha256 files
+integration/cloud/.build/  # temporary build root, wheels, requirements and staging runtime
+```
+
+To remove local packaging output, run this from the repository root:
+
+```bash
+./integration/cloud/build-package.sh --clean
+```
+
+This command deletes `integration/cloud/.build` and `integration/cloud/dist`
+without a confirmation prompt, including every historical package and checksum
+in `dist`. Run it only after the packages are no longer needed or have been
+uploaded and backed up locally, and do not run it while a build is in progress.
+
+When packaging used a custom output or build directory, pass the same options
+to `--clean`; otherwise those custom directories are not removed:
+
+```bash
+./integration/cloud/build-package.sh --clean \
+  --output-dir /tmp/polaris-ai-dist \
+  --build-root /tmp/polaris-ai-build
+```
+
+When a new package is built successfully with the default package name,
+timestamped packages in `dist` with the same version and commit are removed.
+Build with `--name` or `--keep-old` to retain the old packages.
+
+### Clean Remote Polaris Resources
+
+Verification scenarios deregister the Provider instances they start, but remote
+service objects remain by default. Remote cleanup in the deployment package
+only handles resources with run ownership records. Before cleaning, point to
+the registry and namespace used by the verification run, and enter the same
+extracted package directory that ran that `run-e2e.sh` (the cleanup script
+reads ownership records from `integration/cases/**/.runtime/resources` under
+that directory):
+
+```bash
+cd <deployment-package-directory-used-for-the-run>
+export POLARIS_SERVER_ADDRESS=<polaris-host>:8091
+export POLARIS_E2E_NAMESPACE=polaris-python-integration
+
+# Set this when the management endpoint is not the default port 8090
+# export POLARIS_CONSOLE_ADDRESS=http://<polaris-host>:8090
+
+# When authentication is enabled, use the same service token as the verification run
+# export POLARIS_SERVICE_TOKEN=<service-token>
+# export POLARIS_E2E_SERVICE_TOKEN=<e2e-service-token>  # takes precedence over POLARIS_SERVICE_TOKEN
+```
+
+`run-e2e.sh` only exports `POLARIS_SERVER_ADDRESS` and
+`POLARIS_E2E_NAMESPACE` to the verification subprocesses; it does not modify
+the environment of a new shell. When running `cleanup.sh` manually, omitting
+either variable or using a `POLARIS_CONSOLE_ADDRESS` that differs from the run
+causes services to be skipped because ownership verification fails.
+
+Preview first, then run cleanup:
 
 ```bash
 ./cleanup.sh --dry-run --delete-services
 ./cleanup.sh --force --delete-services
 ```
 
-Remote services are never deleted without `--delete-services`.
+Behavior of `cleanup.sh`:
+
+- Without `--delete-services`, it only stops locally recorded processes and
+  removes local `.logs` and `.runtime/processes`; remote services and instances
+  are not deleted. Adding `--keep-logs` stops processes and keeps logs.
+- With `--delete-services`, it re-checks the registry, management endpoint,
+  namespace, service ID and instance list recorded for each service. Any
+  identity mismatch or unrecorded instance causes that service to be skipped
+  and reported as `Skipped service: ...`; it never deletes by name prefix.
+- `--dry-run` only prints the processes, directories and remote services that
+  would be handled and changes nothing. `--force` only skips the interactive
+  confirmation and does not bypass ownership checks.
+- Cleanup does not delete the namespace, nor externally provided
+  `POLARIS_SKILL_NAME`, `POLARIS_AGENT_SERVICE` or `POLARIS_MCP_SERVICE`.
+
+If a service is still present, inspect the `Skipped service` reason from
+`./cleanup.sh --dry-run --delete-services`, confirm that
+`POLARIS_SERVER_ADDRESS`, `POLARIS_CONSOLE_ADDRESS`,
+`POLARIS_E2E_NAMESPACE` and the token match the verification run, and execute
+the command again. Do not delete resources by bypassing ownership checks.
+
+### Clean Fixtures and Cloud Run Artifacts
 
 Fixtures created by `run-e2e.sh` (Skill, mounted AI Agent service, MCP service,
-instances and Service Contract) are deleted at the end of every run according
-to `fixtures.json`. If a run was killed before cleanup, remove only its recorded
-fixtures:
+instances and Service Contract) are also outside the scope of
+`./cleanup.sh --delete-services`. They are deleted at the end of every run
+according to `fixtures.json`. If a run was killed before cleanup or automatic
+cleanup failed, remove only the fixtures recorded for that run:
 
 ```bash
 ./fixtures.sh cleanup --state cloud-runs/<run-id>/fixtures.json
@@ -172,6 +255,24 @@ through `POLARIS_SKILL_NAME`, `POLARIS_AGENT_SERVICE` or
 `POLARIS_MCP_SERVICE` are absent from `created` and are never deleted. Failures
 return non-zero and are recorded in `fixtures.json` under `cleanup.errors`, so
 the same command can be retried.
+
+Neither `./cleanup.sh` nor `./fixtures.sh cleanup` deletes `cloud-runs/`, log
+archives or the extracted deployment package. After downloading and verifying
+the logs and cleaning remote resources as required, remove the specific run's
+artifacts so other runs are not affected:
+
+```bash
+rm -rf cloud-runs/<run-id>
+rm -f cloud-runs/<run-id>-logs.tar.gz cloud-runs/<run-id>-logs.tar.gz.sha256
+```
+
+Before removing an entire extracted deployment package directory, confirm that
+the current directory is not inside it and that no logs are waiting to be
+returned:
+
+```bash
+rm -rf <package-dir>
+```
 
 ## Source-Only Mode
 
