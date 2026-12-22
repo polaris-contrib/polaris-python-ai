@@ -24,6 +24,7 @@ import json
 import threading
 import urllib.parse
 import zipfile
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -80,6 +81,7 @@ class FakeBackend:
         self.contracts = {}
         self.requests = []
         self.fail = set()
+        self.strip_contract_features = False
         self.next_skill_id = 10
         self.next_instance_id = 0
         self.closed_runtimes = 0
@@ -442,7 +444,10 @@ class FakeRuntime:
         )
         if "contracts_hidden" in self.backend.fail or key not in self.backend.contracts:
             raise RuntimeError("contract not found")
-        return self.backend.contracts[key]
+        contract = self.backend.contracts[key]
+        if self.backend.strip_contract_features:
+            return replace(contract, service_features=[])
+        return contract
 
 
 @pytest.fixture
@@ -663,6 +668,25 @@ def test_prepare_failure_records_partial_state_that_cleanup_removes(
     assert backend.instances == {}
     cleanup_state = json.loads((tmp_path / "fixtures.json").read_text(encoding="utf-8"))
     assert cleanup_state["cleanup"]["errors"] == []
+
+
+def test_prepare_accepts_readable_mcp_contract_without_feature_details(
+    cloud_fixtures, console_server, tmp_path, capsys,
+):
+    module, backend = cloud_fixtures
+    console = console_server(backend)
+    backend.strip_contract_features = True
+    assert module.main(prepare_args(console, tmp_path)) == 0
+
+    env = read_env_file(tmp_path / "fixtures.env")
+    assert env["POLARIS_MCP_SERVICE"].startswith("polaris-ai-e2e-mcp-")
+    state = json.loads((tmp_path / "fixtures.json").read_text(encoding="utf-8"))
+    assert "mcp_service" in state["created"]
+    assert "returned no disabled Tool details" in capsys.readouterr().out
+
+    assert module.main(["cleanup", "--state", str(tmp_path / "fixtures.json")]) == 0
+    assert backend.services == {}
+    assert backend.contracts == {}
 
 
 def test_cleanup_refuses_resources_without_matching_ownership(
