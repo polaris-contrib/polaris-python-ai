@@ -291,6 +291,7 @@ rm -rf -- "$STAGE_DIR/integration/cloud/dist" "$STAGE_DIR/integration/cloud/.bui
 
 install -m 0755 "${SCRIPT_DIR}/run-e2e.sh" "${STAGE_DIR}/run-e2e.sh"
 install -m 0755 "${SCRIPT_DIR}/cleanup.sh" "${STAGE_DIR}/cleanup.sh"
+install -m 0755 "${SCRIPT_DIR}/fixtures.sh" "${STAGE_DIR}/fixtures.sh"
 install -m 0755 "${SCRIPT_DIR}/pack-logs.sh" "${STAGE_DIR}/pack-logs.sh"
 install -m 0755 "${SCRIPT_DIR}/import-logs.sh" "${STAGE_DIR}/import-logs.sh"
 install -m 0755 "${SCRIPT_DIR}/summarize-results.py" "${STAGE_DIR}/summarize-results.py"

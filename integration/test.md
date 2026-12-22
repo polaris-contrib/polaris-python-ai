@@ -79,12 +79,24 @@ POLARIS_EVENT_REPORTER_* 配置在示例公共入口应用，事件上报错误�
 
 ```bash
 ./run-e2e.sh --server <host>:8091
+
+./run-e2e.sh \
+  --server 172.16.0.23:8091 \
+  --namespace polaris-python-integration \
+  --all
 ```
 
 运行产物写入 `cloud-runs/<run-id>/`，包括 case 日志、运行记录、`summary.json`
 和 `analysis.txt`；结束后自动生成日志包。部署包不会部署 Polaris Server，目标
 测试环境必须支持 AI Agent 目录和一次性实例查询。完整流程见
 [`cloud/README-zh.md`](cloud/README-zh.md)。
+
+`--all` 或选择依赖 Skill/MCP 的场景时，`run-e2e.sh` 会先准备并校验已发布
+Skill、带 Skill 挂载元数据的 AI Agent 服务和带 Service Contract 的 MCP
+服务，并设置 `POLARIS_SKILL_NAME`、`POLARIS_AGENT_SERVICE`、
+`POLARIS_MCP_SERVICE`；运行结束后按 `fixtures.json` 自动清理本次创建的
+fixture。预置的同名环境变量会复用且不删除，`--no-prepare-fixtures` 可关闭
+自动准备。
 
 ## 执行产物与解读
 

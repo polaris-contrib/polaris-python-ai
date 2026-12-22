@@ -106,11 +106,60 @@ POLARIS_TOKEN=<optional-sdk-token> \
   --only agentscope/a2a,agentscope/a2a-auto-discovery \
   --timeout 600
 
-./run-e2e.sh --server <polaris-host>:8091 --all
+./run-e2e.sh \
+  --server 172.16.0.23:8091 \
+  --namespace polaris-python-integration \
+  --all
 ```
 
-`--all` 会运行全部 AgentScope case，其中 Skill、MCP 等场景可能需要额外的
-fixture 环境变量。验证未上线功能时建议保留默认的自动发现场景。
+默认只选择 `agentscope/a2a-auto-discovery`，不会创建任何 fixture。使用
+`--all` 或选择依赖 Skill/MCP 的 case（例如 `agentscope/mcp`、
+`agentscope/skill`、`agentscope/runtime`、`agentscope/agent_service`）时，
+脚本会先调用 `integration/cloud/fixtures.py` 在目标 namespace 准备并校验：
+
+1. 一个已发布、可通过 SDK 读取和下载 ZIP 的多文件 Skill。
+2. 一个带 `EXTENDED_METADATA_SKILL` 挂载元数据和健康实例的 `AI_AGENT` 服务，
+   并把服务名导出为 `POLARIS_AGENT_SERVICE`。
+3. 一个带健康 MCP 实例和 Service Contract 的 `MCP_SERVER` 服务，并把服务名
+   导出为 `POLARIS_MCP_SERVICE`；契约包含一个启用 Tool 和一个禁用 Tool。
+
+创建的 Skill 名称写入 `POLARIS_SKILL_NAME`，版本写入
+`POLARIS_SKILL_VERSION`。fixture 名称带 UTC 时间和随机后缀，服务/技能记录
+`polaris.python.ai.e2e.owner` 与 `fixture_id` 归属元数据。`run-e2e.sh` 把
+创建的资源记录在 `cloud-runs/<run-id>/fixtures.json`，验证结束后（包括验证
+失败）自动删除；准备阶段失败时不会启动验证，并会清理已创建的部分资源。
+
+已有的外部资源不会被覆盖或删除：
+
+| 变量 | 行为 |
+| --- | --- |
+| `POLARIS_SKILL_NAME` | 复用该已发布 Skill；挂载场景会读取其 active version 或 `POLARIS_SKILL_VERSION` |
+| `POLARIS_AGENT_SERVICE` | 复用已有挂载 Skill 的 AI Agent 服务，不创建也不删除 |
+| `POLARIS_MCP_SERVICE` | 复用已有 MCP 服务，不创建也不删除 |
+
+`--no-prepare-fixtures` 关闭自动准备；`--prepare-fixtures` 强制准备。
+`--fixture-timeout` 设置单个 fixture 的可见/可下载/可发现等待时间，默认
+`60` 秒。验证未上线功能时仍建议保留默认的自动发现场景。
+
+也可以在运行 `verify_e2e.sh` 前单独准备 fixture：
+
+```bash
+./fixtures.sh prepare \
+  --server 172.16.0.23:8091 \
+  --namespace polaris-python-integration \
+  --state /tmp/polaris-fixtures.json \
+  --env-file /tmp/polaris-fixtures.env
+set -a; source /tmp/polaris-fixtures.env; set +a
+POLARIS_SERVER_ADDRESS=172.16.0.23:8091 \
+POLARIS_E2E_NAMESPACE=polaris-python-integration \
+  ./integration/verify_e2e.sh
+./fixtures.sh cleanup --state /tmp/polaris-fixtures.json
+```
+
+以上 `./fixtures.sh` 命令在解压后的部署包根目录执行，会使用包内 Python
+运行时；在仓库 checkout 中可执行
+`./integration/cloud/fixtures.sh ...` 或
+`.venv/bin/python integration/cloud/fixtures.py ...`。
 
 常用环境变量：
 
@@ -121,6 +170,7 @@ fixture 环境变量。验证未上线功能时建议保留默认的自动发现
 | `POLARIS_SERVICE_TOKEN` | 注册、心跳和反注册的服务级 token |
 | `POLARIS_E2E_SERVICE_TOKEN` | E2E service token，优先于 `POLARIS_SERVICE_TOKEN` |
 | `POLARIS_CONSOLE_ADDRESS` | 管理端地址；默认使用注册中心 host 的 `8090` |
+| `POLARIS_SKILL_SERVER_ADDRESS` | Skill gRPC 地址；fixture 准备与示例默认使用同主机 `8094` |
 | `POLARIS_E2E_CONFIG` | 可选 `polaris.yaml` 绝对路径 |
 | `CLOUD_PYTHON` | 指定包运行时使用的 Python |
 
@@ -137,6 +187,11 @@ cloud-runs/<run-id>/
 ├── run.log
 ├── summary.json
 ├── analysis.txt
+├── fixtures.json
+├── fixtures.env
+├── fixtures-prepare.log
+├── fixtures-cleanup.log
+├── fixtures-sdk/
 ├── logs/
 │   └── agentscope/a2a-auto-discovery/verify-e2e-.../
 └── runtime-records/
@@ -171,6 +226,20 @@ cloud-runs/<run-id>-logs.tar.gz.sha256
 
 只有带 `--delete-services` 时才会删除远端服务；脚本会重新核对注册中心、
 管理端、namespace、service ID 和实例归属。
+
+`run-e2e.sh` 自动准备的 fixture（Skill、带挂载元数据的 AI Agent 服务、
+MCP 服务及其 Service Contract 与实例）不属于上面的通用服务清理范围，会在
+每次运行结束时按 `fixtures.json` 精确删除。如运行被强制中断，可使用该次
+运行的 `fixtures.json` 手工清理：
+
+```bash
+./fixtures.sh cleanup --state cloud-runs/<run-id>/fixtures.json
+```
+
+清理前会再次核对资源归属；外部传入的 `POLARIS_SKILL_NAME`、
+`POLARIS_AGENT_SERVICE`、`POLARIS_MCP_SERVICE` 不会出现在
+`fixtures.json` 的 `created` 中，因此不会被删除。若删除失败，脚本返回非零
+并把错误写入 `fixtures.json` 的 `cleanup.errors`，重新执行同一命令即可重试。
 
 ## 日志回传与本地导入
 

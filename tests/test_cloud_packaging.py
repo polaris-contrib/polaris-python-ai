@@ -61,7 +61,14 @@ def write_wheel(path: Path, *, name: str, version: str, files: dict[str, str]):
 
 @pytest.mark.parametrize(
     "script",
-    ["build-package.sh", "run-e2e.sh", "cleanup.sh", "pack-logs.sh", "import-logs.sh"],
+    [
+        "build-package.sh",
+        "run-e2e.sh",
+        "cleanup.sh",
+        "fixtures.sh",
+        "pack-logs.sh",
+        "import-logs.sh",
+    ],
 )
 def test_cloud_scripts_expose_help(script):
     result = run_bash(CLOUD / script, "--help")
@@ -141,11 +148,14 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
     required = {
         "polaris-python-ai-cloud-test/run-e2e.sh",
         "polaris-python-ai-cloud-test/cleanup.sh",
+        "polaris-python-ai-cloud-test/fixtures.sh",
         "polaris-python-ai-cloud-test/pack-logs.sh",
         "polaris-python-ai-cloud-test/import-logs.sh",
         "polaris-python-ai-cloud-test/summarize-results.py",
         "polaris-python-ai-cloud-test/integration/verify_e2e.sh",
         "polaris-python-ai-cloud-test/integration/cloud/lib.sh",
+        "polaris-python-ai-cloud-test/integration/cloud/fixtures.py",
+        "polaris-python-ai-cloud-test/integration/cloud/fixtures.sh",
         "polaris-python-ai-cloud-test/examples/agentscope/a2a-auto-discovery/coordinator/main.py",
         "polaris-python-ai-cloud-test/wheels/polaris_python-0.1.0-py3-none-any.whl",
         "polaris-python-ai-cloud-test/wheels/polaris_python_ai-0.0.1.dev0-py3-none-any.whl",
@@ -210,6 +220,10 @@ def write_staged_package(root: Path):
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
         "printf '%s\\n' \"$*\" > \"${FAKE_ARGS_FILE}\"\n"
+        "printf 'ENV SKILL=%s\\n' \"${POLARIS_SKILL_NAME:-}\" >> \"${FAKE_ARGS_FILE}\"\n"
+        "printf 'ENV VERSION=%s\\n' \"${POLARIS_SKILL_VERSION:-}\" >> \"${FAKE_ARGS_FILE}\"\n"
+        "printf 'ENV AGENT=%s\\n' \"${POLARIS_AGENT_SERVICE:-}\" >> \"${FAKE_ARGS_FILE}\"\n"
+        "printf 'ENV MCP=%s\\n' \"${POLARIS_MCP_SERVICE:-}\" >> \"${FAKE_ARGS_FILE}\"\n"
         "case_dir=\"${ROOT}/integration/cases/agentscope/a2a-auto-discovery\"\n"
         "run_dir=\"${case_dir}/.logs/verify-e2e-test\"\n"
         "mkdir -p \"${run_dir}\" \"${case_dir}/.runtime/resources\"\n"
@@ -226,6 +240,51 @@ def write_staged_package(root: Path):
     )
     verify.chmod(0o755)
     return root
+
+
+def write_fake_fixtures(root: Path):
+    path = root / "integration" / "cloud" / "fixtures.py"
+    path.write_text(
+        "import json\n"
+        "import os\n"
+        "import pathlib\n"
+        "import sys\n"
+        "\n"
+        "command = sys.argv[1]\n"
+        "state_path = pathlib.Path(sys.argv[sys.argv.index('--state') + 1])\n"
+        "calls = pathlib.Path(os.environ['FIXTURE_CALLS_FILE'])\n"
+        "with calls.open('a', encoding='utf-8') as stream:\n"
+        "    stream.write(command + '\\n')\n"
+        "if command == 'prepare':\n"
+        "    failure = int(os.environ.get('FAKE_FIXTURE_FAIL', '0'))\n"
+        "    if failure:\n"
+        "        state_path.write_text(json.dumps({'created': {'skill': {}}}), encoding='utf-8')\n"
+        "        sys.exit(failure)\n"
+        "    env_path = pathlib.Path(sys.argv[sys.argv.index('--env-file') + 1])\n"
+        "    env_path.write_text(\n"
+        "        'POLARIS_SKILL_NAME=fake-skill\\n'\n"
+        "        'POLARIS_SKILL_VERSION=1.0.0\\n'\n"
+        "        'POLARIS_AGENT_SERVICE=fake-agent\\n'\n"
+        "        'POLARIS_MCP_SERVICE=fake-mcp\\n',\n"
+        "        encoding='utf-8',\n"
+        "    )\n"
+        "    state_path.write_text(json.dumps({\n"
+        "        'created': {'skill': {}, 'agent_service': {}, 'mcp_service': {}},\n"
+        "        'external': [],\n"
+        "        'effective_env': {'POLARIS_SKILL_NAME': 'fake-skill'},\n"
+        "        'cleanup': {'errors': []},\n"
+        "    }), encoding='utf-8')\n"
+        "    sys.exit(0)\n"
+        "if command == 'cleanup':\n"
+        "    data = {}\n"
+        "    if state_path.exists():\n"
+        "        data = json.loads(state_path.read_text(encoding='utf-8'))\n"
+        "    data['cleanup'] = {'errors': []}\n"
+        "    state_path.write_text(json.dumps(data), encoding='utf-8')\n"
+        "    sys.exit(int(os.environ.get('FAKE_CLEANUP_EXIT', '0')))\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
 
 
 def test_cloud_runner_defaults_to_auto_discovery_and_collects_case_artifacts(tmp_path):
@@ -278,6 +337,178 @@ def test_cloud_runner_defaults_to_auto_discovery_and_collects_case_artifacts(tmp
         / "owned.json"
     ).is_file()
     assert "1 passed, 0 failed" in (run / "analysis.txt").read_text(encoding="utf-8")
+
+
+def test_cloud_runner_all_prepares_and_cleans_up_fixtures(tmp_path):
+    root = write_staged_package(tmp_path / "package")
+    write_fake_fixtures(root)
+    arguments = tmp_path / "arguments.txt"
+    calls = tmp_path / "fixture-calls.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FIXTURE_CALLS_FILE"] = str(calls)
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--namespace",
+        "polaris-python-integration",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-all",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        "--all",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text(encoding="utf-8").splitlines() == ["prepare", "cleanup"]
+    verified = arguments.read_text(encoding="utf-8")
+    assert "ENV SKILL=fake-skill" in verified
+    assert "ENV VERSION=1.0.0" in verified
+    assert "ENV AGENT=fake-agent" in verified
+    assert "ENV MCP=fake-mcp" in verified
+
+    run = root / "cloud-runs" / "run-all"
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["prepare_fixtures"] is True
+    assert manifest["only"] == ""
+    assert manifest["exit_code"] == 0
+    assert manifest["fixtures"]["created"] == ["agent_service", "mcp_service", "skill"]
+    assert manifest["fixtures"]["effective_env"]["POLARIS_SKILL_NAME"] == "fake-skill"
+    assert manifest["fixtures"]["cleanup_errors"] == []
+    assert manifest["fixtures_cleanup_exit_code"] == 0
+    environment = (run / "environment.txt").read_text(encoding="utf-8")
+    assert "namespace=polaris-python-integration" in environment
+    assert "prepare_fixtures=true" in environment
+    assert "POLARIS_SKILL_NAME=fake-skill" in environment
+    assert "POLARIS_AGENT_SERVICE=fake-agent" in environment
+    assert "POLARIS_MCP_SERVICE=fake-mcp" in environment
+    assert (run / "fixtures.json").is_file()
+    assert (run / "fixtures.env").is_file()
+
+
+@pytest.mark.parametrize(
+    "only,expected",
+    [
+        ("agentscope/mcp", True),
+        ("agentscope/mcp,agentscope/a2a-auto-discovery", True),
+        ("agentscope/skill/published", True),
+        ("agentscope/runtime", True),
+        ("agentscope/a2a/provider", False),
+        ("agentscope/mcp/agent", False),
+        ("agentscope/a2a-auto-discovery", False),
+    ],
+)
+def test_cloud_runner_auto_prepares_only_for_fixture_cases(tmp_path, only, expected):
+    root = write_staged_package(tmp_path / "package")
+    write_fake_fixtures(root)
+    arguments = tmp_path / "arguments.txt"
+    calls = tmp_path / "fixture-calls.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FIXTURE_CALLS_FILE"] = str(calls)
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-only",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        "--only",
+        only,
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    actual_calls = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    assert actual_calls == (["prepare", "cleanup"] if expected else [])
+    manifest = json.loads(
+        (root / "cloud-runs" / "run-only" / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["prepare_fixtures"] is expected
+    verified = arguments.read_text(encoding="utf-8")
+    assert ("ENV SKILL=fake-skill" in verified) is expected
+
+
+def test_cloud_runner_no_prepare_fixtures_overrides_all(tmp_path):
+    root = write_staged_package(tmp_path / "package")
+    write_fake_fixtures(root)
+    arguments = tmp_path / "arguments.txt"
+    calls = tmp_path / "fixture-calls.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FIXTURE_CALLS_FILE"] = str(calls)
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-no-fixtures",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        "--all",
+        "--no-prepare-fixtures",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not calls.exists()
+    manifest = json.loads(
+        (root / "cloud-runs" / "run-no-fixtures" / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["prepare_fixtures"] is False
+
+
+def test_cloud_runner_stops_after_prepare_failure_and_cleans_partial_state(tmp_path):
+    root = write_staged_package(tmp_path / "package")
+    write_fake_fixtures(root)
+    arguments = tmp_path / "arguments.txt"
+    calls = tmp_path / "fixture-calls.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FIXTURE_CALLS_FILE"] = str(calls)
+    env["FAKE_FIXTURE_FAIL"] = "3"
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-fail-fixture",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        "--all",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 3
+    assert calls.read_text(encoding="utf-8").splitlines() == ["prepare", "cleanup"]
+    assert not arguments.exists()
+    run = root / "cloud-runs" / "run-fail-fixture"
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["exit_code"] == 3
+    assert manifest["fixtures"]["created"] == ["skill"]
+    assert manifest["fixtures_cleanup_exit_code"] == 0
+    log = (run / "run.log").read_text(encoding="utf-8")
+    assert "fixture preparation failed" in log
+    assert "Skipping verification" in log
 
 
 def test_cloud_log_pack_and_local_import(tmp_path):

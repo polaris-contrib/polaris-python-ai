@@ -19,6 +19,8 @@ SERVER="${POLARIS_SERVER_ADDRESS:-}"
 NAMESPACE="${POLARIS_E2E_NAMESPACE:-polaris-python-ai-integration}"
 ONLY="agentscope/a2a-auto-discovery"
 ALL=false
+PREPARE_FIXTURES=""
+FIXTURE_TIMEOUT="60"
 TIMEOUT=""
 PYTHON_REQUEST="${CLOUD_PYTHON:-}"
 RUN_ID=""
@@ -35,7 +37,11 @@ Options:
   --namespace NS         E2E namespace; default: ${NAMESPACE}
   --only LIST            Comma-separated E2E cases
                          default: agentscope/a2a-auto-discovery
-  --all                  Run every registered E2E case
+  --all                  Run every registered E2E case and prepare fixtures
+  --prepare-fixtures     Create and verify missing Skill, mounted AI Agent and
+                         MCP fixtures before verification
+  --no-prepare-fixtures  Never create fixtures; use existing resources or env
+  --fixture-timeout SEC  Visibility timeout per fixture; default: ${FIXTURE_TIMEOUT}
   --timeout SECONDS      Per-case timeout passed to verify_e2e.sh
   --python PATH          Python executable used by the package runtime
   --run-id ID            Stable run directory name
@@ -46,7 +52,10 @@ Options:
 Credentials are read only from environment variables:
   POLARIS_TOKEN, POLARIS_SERVICE_TOKEN, POLARIS_E2E_SERVICE_TOKEN
 
-The script does not delete retained processes or remote services.
+Pre-set POLARIS_SKILL_NAME, POLARIS_AGENT_SERVICE and POLARIS_MCP_SERVICE are
+reused and never deleted. Fixtures created by this script are removed after the
+verification. The script does not delete retained processes or unrelated remote
+services.
 EOF
 }
 
@@ -73,6 +82,19 @@ while [[ $# -gt 0 ]]; do
             ALL=true
             ONLY=""
             shift
+            ;;
+        --prepare-fixtures)
+            PREPARE_FIXTURES=true
+            shift
+            ;;
+        --no-prepare-fixtures)
+            PREPARE_FIXTURES=false
+            shift
+            ;;
+        --fixture-timeout)
+            [[ $# -ge 2 ]] || cloud_die "$1 requires a value"
+            FIXTURE_TIMEOUT="$2"
+            shift 2
             ;;
         --timeout)
             [[ $# -ge 2 ]] || cloud_die "$1 requires a value"
@@ -118,6 +140,30 @@ done
 if [[ -n "$RUN_ID" && ! "$RUN_ID" =~ ^[A-Za-z0-9_.-]+$ ]]; then
     cloud_die "--run-id may contain only letters, digits, dot, underscore and dash"
 fi
+[[ "$FIXTURE_TIMEOUT" =~ ^[1-9][0-9]*$ ]] ||
+    cloud_die "--fixture-timeout must be a positive integer number of seconds"
+
+selection_needs_fixtures() {
+    local selection="$1"
+    local item=""
+    local IFS=','
+    for item in $selection; do
+        case "${item// /}" in
+            agentscope|agentscope/a2a|agentscope/a2a/skill|agentscope/a2a/dynamic_skill|agentscope/mcp|agentscope/runtime|agentscope/runtime/multi_agent|agentscope/skill|agentscope/skill/published|agentscope/skill/mounted|agentscope/skill/console_agent|agentscope/agent_service)
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+if [[ -z "$PREPARE_FIXTURES" ]]; then
+    if [[ "$ALL" == true ]] || selection_needs_fixtures "$ONLY"; then
+        PREPARE_FIXTURES=true
+    else
+        PREPARE_FIXTURES=false
+    fi
+fi
 
 TARGET_PYTHON="$(cloud_target_python "${ROOT}/manifest.json")"
 BUNDLED=false
@@ -141,25 +187,95 @@ STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 START_MARKER="${RUN_DIR}/.started"
 LOGS_BEFORE="$(mktemp "${TMPDIR:-/tmp}/polaris-python-ai-logs-before.XXXXXX")"
 LOGS_AFTER="$(mktemp "${TMPDIR:-/tmp}/polaris-python-ai-logs-after.XXXXXX")"
+FIXTURES_SCRIPT="${ROOT}/integration/cloud/fixtures.py"
+FIXTURES_STATE="${RUN_DIR}/fixtures.json"
+FIXTURES_ENV="${RUN_DIR}/fixtures.env"
+FIXTURES_PREPARED=false
+FIXTURES_CLEANED=false
+FIXTURES_CLEANUP_EXIT_CODE=""
+
+cleanup_fixtures() {
+    [[ -f "$FIXTURES_STATE" ]] || return 0
+    [[ "$FIXTURES_CLEANED" == false ]] || return 0
+    FIXTURES_CLEANED=true
+    local log_file="${RUN_DIR}/fixtures-cleanup.log"
+    local code=0
+    "$PYTHON_BIN" "$FIXTURES_SCRIPT" cleanup \
+        --state "$FIXTURES_STATE" \
+        --timeout "$FIXTURE_TIMEOUT" > "$log_file" 2>&1 || code=$?
+    if [[ -s "$log_file" ]]; then
+        while IFS= read -r line; do
+            log "$line"
+        done < "$log_file"
+    fi
+    FIXTURES_CLEANUP_EXIT_CODE="$code"
+    if [[ "$code" -ne 0 ]]; then
+        log "WARNING: fixture cleanup failed with exit code ${code}; state: ${FIXTURES_STATE}"
+    fi
+    return 0
+}
 
 cleanup() {
     rm -f -- "$LOGS_BEFORE" "$LOGS_AFTER"
+    cleanup_fixtures
 }
-trap cleanup EXIT
 touch "$START_MARKER"
 
 log() {
     printf '%s\n' "$*" | tee -a "$RUN_LOG"
 }
+trap cleanup EXIT
 
 log "Run ID: ${RUN_ID}"
 log "Root: ${ROOT}"
 log "Server: ${SERVER}"
 log "Namespace: ${NAMESPACE}"
 log "Selected cases: $([[ "$ALL" == true ]] && echo all || echo "$ONLY")"
+log "Prepare fixtures: ${PREPARE_FIXTURES}"
 log "Python: $("$PYTHON_BIN" --version 2>&1)"
 log "Runtime: $([[ "$BUNDLED" == true ]] && echo bundled || echo cloud-install)"
 log "Started: ${STARTED_AT}"
+
+PREPARE_OK=true
+EXIT_CODE=0
+if [[ "$PREPARE_FIXTURES" == true ]]; then
+    log "Preparing external fixtures in namespace ${NAMESPACE}"
+    PREPARE_LOG="${RUN_DIR}/fixtures-prepare.log"
+    set +e
+    "$PYTHON_BIN" "$FIXTURES_SCRIPT" prepare \
+        --server "$SERVER" \
+        --namespace "$NAMESPACE" \
+        --state "$FIXTURES_STATE" \
+        --env-file "$FIXTURES_ENV" \
+        --work-dir "${RUN_DIR}/fixtures-sdk" \
+        --run-id "$RUN_ID" \
+        --timeout "$FIXTURE_TIMEOUT" > "$PREPARE_LOG" 2>&1
+    PREPARE_CODE=$?
+    set -e
+    if [[ -s "$PREPARE_LOG" ]]; then
+        while IFS= read -r line; do
+            log "$line"
+        done < "$PREPARE_LOG"
+    fi
+    if [[ "$PREPARE_CODE" -ne 0 ]]; then
+        log "ERROR: fixture preparation failed with exit code ${PREPARE_CODE}"
+        PREPARE_OK=false
+        EXIT_CODE="$PREPARE_CODE"
+    else
+        FIXTURES_PREPARED=true
+        if [[ -f "$FIXTURES_ENV" ]]; then
+            while IFS='=' read -r key value; do
+                case "$key" in
+                    POLARIS_SKILL_NAME|POLARIS_SKILL_VERSION|POLARIS_AGENT_SERVICE|POLARIS_MCP_SERVICE)
+                        if [[ -n "$value" ]]; then
+                            export "${key}=${value}"
+                        fi
+                        ;;
+                esac
+            done < "$FIXTURES_ENV"
+        fi
+    fi
+fi
 
 {
     echo "date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -172,6 +288,12 @@ log "Started: ${STARTED_AT}"
     echo "only=$([[ "$ALL" == true ]] && echo all || echo "$ONLY")"
     echo "timeout=${TIMEOUT}"
     echo "runtime_bundled=${BUNDLED}"
+    echo "prepare_fixtures=${PREPARE_FIXTURES}"
+    echo "fixture_timeout=${FIXTURE_TIMEOUT}"
+    echo "POLARIS_SKILL_NAME=${POLARIS_SKILL_NAME:-}"
+    echo "POLARIS_SKILL_VERSION=${POLARIS_SKILL_VERSION:-}"
+    echo "POLARIS_AGENT_SERVICE=${POLARIS_AGENT_SERVICE:-}"
+    echo "POLARIS_MCP_SERVICE=${POLARIS_MCP_SERVICE:-}"
     echo "POLARIS_TOKEN_set=$([[ -n "${POLARIS_TOKEN:-}" ]] && echo true || echo false)"
     echo "POLARIS_SERVICE_TOKEN_set=$([[ -n "${POLARIS_SERVICE_TOKEN:-}" ]] && echo true || echo false)"
     echo "POLARIS_E2E_SERVICE_TOKEN_set=$([[ -n "${POLARIS_E2E_SERVICE_TOKEN:-}" ]] && echo true || echo false)"
@@ -180,6 +302,7 @@ log "Started: ${STARTED_AT}"
 
 PACKAGE_NAME="$(basename "$ROOT")"
 export RUN_DIR RUN_ID SERVER NAMESPACE ONLY TIMEOUT PACKAGE_NAME STARTED_AT ROOT
+export PREPARE_FIXTURES FIXTURE_TIMEOUT
 "$PYTHON_BIN" - "$RUN_DIR" <<'PY'
 import json
 import os
@@ -215,6 +338,7 @@ manifest = {
     "only": os.environ["ONLY"],
     "timeout": os.environ["TIMEOUT"],
     "started_at": os.environ["STARTED_AT"],
+    "prepare_fixtures": os.environ["PREPARE_FIXTURES"] == "true",
     "package_build": package_manifest,
 }
 (run / "manifest.json").write_text(
@@ -228,34 +352,56 @@ if [[ -d "$CASES_ROOT" ]]; then
     find "$CASES_ROOT" -type d -path '*/.logs/verify-e2e-*' -print | sort > "$LOGS_BEFORE"
 fi
 
-export POLARIS_SERVER_ADDRESS="$SERVER"
-export POLARIS_E2E_NAMESPACE="$NAMESPACE"
-COMMAND=("${ROOT}/integration/verify_e2e.sh")
-if [[ "$ALL" == false ]]; then
-    COMMAND+=(--only "$ONLY")
-fi
-[[ -n "$TIMEOUT" ]] && COMMAND+=(--timeout "$TIMEOUT")
-if [[ -n "${EXTRA_ARGS[0]+x}" ]]; then
-    COMMAND+=("${EXTRA_ARGS[@]}")
+if [[ "$PREPARE_OK" == true ]]; then
+    export POLARIS_SERVER_ADDRESS="$SERVER"
+    export POLARIS_E2E_NAMESPACE="$NAMESPACE"
+    COMMAND=("${ROOT}/integration/verify_e2e.sh")
+    if [[ "$ALL" == false ]]; then
+        COMMAND+=(--only "$ONLY")
+    fi
+    [[ -n "$TIMEOUT" ]] && COMMAND+=(--timeout "$TIMEOUT")
+    if [[ -n "${EXTRA_ARGS[0]+x}" ]]; then
+        COMMAND+=("${EXTRA_ARGS[@]}")
+    fi
+
+    set +e
+    "${COMMAND[@]}" 2>&1 | tee -a "$RUN_LOG"
+    EXIT_CODE=${PIPESTATUS[0]}
+    set -e
+else
+    log "Skipping verification because fixture preparation failed."
 fi
 
-set +e
-"${COMMAND[@]}" 2>&1 | tee -a "$RUN_LOG"
-EXIT_CODE=${PIPESTATUS[0]}
-set -e
+cleanup_fixtures
 
 FINISHED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-export EXIT_CODE FINISHED_AT
+export EXIT_CODE FINISHED_AT FIXTURES_PREPARED FIXTURES_CLEANUP_EXIT_CODE
 "$PYTHON_BIN" - "$RUN_DIR" <<'PY'
 import json
 import os
 import pathlib
 import sys
 
-path = pathlib.Path(sys.argv[1]) / "manifest.json"
+run = pathlib.Path(sys.argv[1])
+path = run / "manifest.json"
 manifest = json.loads(path.read_text(encoding="utf-8"))
 manifest["finished_at"] = os.environ["FINISHED_AT"]
 manifest["exit_code"] = int(os.environ["EXIT_CODE"])
+fixtures_path = run / "fixtures.json"
+if fixtures_path.is_file():
+    try:
+        fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        fixtures = {}
+    if isinstance(fixtures, dict):
+        manifest["fixtures"] = {
+            "created": sorted((fixtures.get("created") or {}).keys()),
+            "external": list(fixtures.get("external") or []),
+            "effective_env": dict(fixtures.get("effective_env") or {}),
+            "cleanup_errors": list((fixtures.get("cleanup") or {}).get("errors") or []),
+        }
+if os.environ.get("FIXTURES_CLEANUP_EXIT_CODE"):
+    manifest["fixtures_cleanup_exit_code"] = int(os.environ["FIXTURES_CLEANUP_EXIT_CODE"])
 path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
 
