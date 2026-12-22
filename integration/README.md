@@ -29,8 +29,8 @@ the configured Polaris and Pushgateway endpoints.
 `--retain` is limited to the A2A Provider case; a successful real verification
 keeps the recorded Provider process running until cleanup.
 
-See [`test.md`](test.md) for case coverage, environment variables,
-artifacts and cleanup scope.
+See [`test.md`](test.md) for the 15-case overview, case coverage, environment
+variables, artifacts and cleanup scope.
 
 Cloud deployment defaults to `agentscope/a2a-auto-discovery` and bundles both
 the local `polaris-python-ai` feature wheel and the sibling `polaris-python`

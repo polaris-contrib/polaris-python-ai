@@ -16,6 +16,35 @@
 分组选择可以用逗号分隔。A2A provider 和 consumer 选择器都运行完整配对验证，
 不会要求手动启动另一个进程。所有场景各自启动子进程，失败后继续其他场景，最后汇总。
 
+## 用例总览
+
+以下 15 个 case 是 `runner.py` 中 `GROUPS[""]` 的默认全量顺序，也是云端
+`./run-e2e.sh --all` 实际执行的用例。每个 case 的详细断言和资源说明见
+“详细说明”列；`agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是
+`agentscope/a2a` 分组的子选择器，不在默认 15 项中单独重复执行。
+
+| 序号 | 用例与场景 | 验证内容 | 云端 `--all` 的 fixture 依赖 | 详细说明 |
+| ---: | --- | --- | --- | --- |
+| 1 | `agentscope/a2a`<br>`--demo a2a` | 标准 A2A Provider/Consumer 完整链路：注册、AgentCard 发现、JSON-RPC/SSE 调用、Echo/流式 Tool 与反注册 | 无（自包含） | [a2a/test.md](cases/agentscope/a2a/test.md) |
+| 2 | `agentscope/a2a/streaming_provider`<br>`--demo streaming-provider` | 流式 A2A Provider 与 Consumer/Toolkit 调用，校验流式 Tool 结果 | 无（自包含） | [streaming_provider/test.md](cases/agentscope/a2a/streaming_provider/test.md) |
+| 3 | `agentscope/a2a/console_consumer`<br>`--demo streaming-provider` | A2A Console Consumer 非交互路径调用 | 无（自包含） | [console_consumer/test.md](cases/agentscope/a2a/console_consumer/test.md) |
+| 4 | `agentscope/a2a/state_resume`<br>`--demo state-resume` | 两次 A2A 交互通过状态文件恢复同一个 `context_id` | 无（自包含） | [state_resume/test.md](cases/agentscope/a2a/state_resume/test.md) |
+| 5 | `agentscope/a2a-auto-discovery`<br>`--demo auto-discovery` | 协调者搜索 AI Agent 目录、按候选 ID 一次性查询实例并委派下游 Agent；离线还覆盖静态优先、静态回退和隐藏服务 | 无（自包含） | [a2a-auto-discovery/test.md](cases/agentscope/a2a-auto-discovery/test.md) |
+| 6 | `agentscope/a2a/skill`<br>`--demo skill-a2a` | A2A Agent 加载 Skill 并通过 `/skill-list`、`/skill <name>` 回答 | 已发布 Skill；设置 `POLARIS_AGENT_SERVICE` 时优先使用挂载 Skill | [a2a/skill/test.md](cases/agentscope/a2a/skill/test.md) |
+| 7 | `agentscope/a2a/dynamic_skill`<br>`--demo dynamic-skill-a2a` | Provider 注册后动态写入挂载元数据，同一实例无需重启即可加载 Skill | 已发布 Skill（动态写入本次自建服务的挂载） | [a2a/dynamic_skill/test.md](cases/agentscope/a2a/dynamic_skill/test.md) |
+| 8 | `agentscope/mcp`<br>`--demo mcp` | 发现健康 MCP 实例、解析 `/mcp` endpoint、读取 Service Contract 的禁用 Tool 列表 | `POLARIS_MCP_SERVICE`（MCP 服务、实例与 Service Contract） | [mcp/test.md](cases/agentscope/mcp/test.md) |
+| 9 | `agentscope/mcp/agent`<br>`--demo mcp-agent` | 自建 MCP HTTP Server，Agent 发现并实际执行 `tools/list`、`tools/call echo_text` | 无（自包含） | [mcp/agent/test.md](cases/agentscope/mcp/agent/test.md) |
+| 10 | `agentscope/runtime`<br>`--demo runtime` | `PolarisAgentRuntime` 借用 Context，装配 Skill/A2A 适配器并加载 Skill | 已发布 Skill | [runtime/test.md](cases/agentscope/runtime/test.md) |
+| 11 | `agentscope/runtime/multi_agent`<br>`--demo runtime-multi` | 单 Runtime 多 Agent 共享 Toolkit/Skill，并分别返回 Skill 名称和说明 | 已发布 Skill | [runtime/multi_agent/test.md](cases/agentscope/runtime/multi_agent/test.md) |
+| 12 | `agentscope/skill/published`<br>`--demo published` | 分页列出已发布 Skill、下载并读取 ZIP、校验缓存复用与临时目录清理 | 已发布 Skill | [skill/published/test.md](cases/agentscope/skill/published/test.md) |
+| 13 | `agentscope/skill/mounted`<br>`--demo mounted` | 从 `POLARIS_AGENT_SERVICE` 的服务扩展元数据加载挂载 Skill，不调用已发布列表 | `POLARIS_AGENT_SERVICE`（带 Skill 挂载元数据的 AI Agent 服务） | [skill/mounted/test.md](cases/agentscope/skill/mounted/test.md) |
+| 14 | `agentscope/skill/console_agent`<br>`--demo skill-console` | Console Agent 通过 Skill loader/Toolkit 处理 `/skill-list` 和 `/skill <name>` | 已发布 Skill | [skill/console_agent/test.md](cases/agentscope/skill/console_agent/test.md) |
+| 15 | `agentscope/agent_service`<br>`--demo agent-service` | 启动 Agent Service，HTTP `/health`、两次 `/chat` 校验 Skill/Echo 与 session，并验证停服后反注册 | 已发布 Skill | [agent_service/test.md](cases/agentscope/agent_service/test.md) |
+
+云端 `run-e2e.sh --all` 在运行验证前自动准备并校验已发布 Skill、带挂载
+元数据的 AI Agent 服务和可发现 MCP 服务，验证结束后按 `fixtures.json`
+清理本次创建的资源；预置的外部 fixture 不会修改或删除。
+
 ## 离线验证
 
 覆盖标准/流式 A2A、A2A 状态恢复、A2A 动态 Skill 挂载、MCP Tool 调用、已发布/挂载 Skill、

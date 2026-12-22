@@ -90,6 +90,8 @@ verification.log、console.log 和 SDK 分类日志。所有 Context 都验证�
 ## 进程与组件
 
 `--only agentscope` 与默认全量运行一样，按顺序运行 15 个 case。
+15 个默认 case 的完整列表、每个 case 的验证摘要和详细说明链接见
+[总说明的用例总览](../../test.md)。
 `runner.py` 每次只启动一个 `scenarios.py` 验证子进程；Provider、Consumer、
 Probe、Uvicorn 与本地 Agent 都在该子进程内。A2A、MCP Agent 和 Agent Service
 启动业务监听器，Skill/Runtime 不启动监听器。离线 Stub 也是进程内对象。

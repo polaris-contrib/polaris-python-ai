@@ -176,6 +176,34 @@ POLARIS_E2E_NAMESPACE=polaris-python-integration \
 
 脚本只在 `environment.txt` 中记录 token 是否设置，不记录 token 内容。
 
+## 用例总览
+
+`./run-e2e.sh --all` 按以下顺序运行 15 个真实 Polaris 用例；每个用例都在
+独立子进程中执行，并追加 `--real`。用例的完整断言与资源说明见
+[总说明的用例总览](../test.md) 及每个用例链接的 `test.md`。
+
+| 顺序 | 用例 | 验证内容 | 自动准备的 fixture |
+| ---: | --- | --- | --- |
+| 1 | `agentscope/a2a` | 标准 A2A 注册、AgentCard 发现、JSON-RPC/SSE 调用与反注册 | 无 |
+| 2 | `agentscope/a2a/streaming_provider` | 流式 A2A Provider 与 Consumer 调用，校验流式 Tool 结果 | 无 |
+| 3 | `agentscope/a2a/console_consumer` | A2A Console Consumer 非交互调用路径 | 无 |
+| 4 | `agentscope/a2a/state_resume` | 两次 A2A 交互通过状态文件延续 `context_id` | 无 |
+| 5 | `agentscope/a2a-auto-discovery` | AI Agent 目录搜索、候选 ID 一次性实例查询与委派调用 | 无 |
+| 6 | `agentscope/a2a/skill` | A2A Agent 使用 Skill 回答 `/skill-list`、`/skill <name>` | 已发布 Skill；有 `POLARIS_AGENT_SERVICE` 时优先挂载 |
+| 7 | `agentscope/a2a/dynamic_skill` | Provider 注册后动态写入挂载元数据并验证热生效 | 已发布 Skill |
+| 8 | `agentscope/mcp` | 发现 MCP 实例、解析 `/mcp` endpoint 并读取 Service Contract | `POLARIS_MCP_SERVICE` |
+| 9 | `agentscope/mcp/agent` | 自建 MCP Server，Agent 实际执行 `tools/list`、`tools/call` | 无 |
+| 10 | `agentscope/runtime` | Runtime 借用 Context、装配 Skill/A2A 适配器并加载 Skill | 已发布 Skill |
+| 11 | `agentscope/runtime/multi_agent` | 单 Runtime 多 Agent 共享 Toolkit/Skill | 已发布 Skill |
+| 12 | `agentscope/skill/published` | 列出并下载已发布 Skill，校验内容、缓存和临时目录清理 | 已发布 Skill |
+| 13 | `agentscope/skill/mounted` | 从 AI Agent 服务挂载元数据加载 Skill | `POLARIS_AGENT_SERVICE` |
+| 14 | `agentscope/skill/console_agent` | Console Agent 加载 Skill 并回答 `/skill-list`、`/skill <name>` | 已发布 Skill |
+| 15 | `agentscope/agent_service` | Agent Service `/health`、多 session `/chat` 与反注册验证 | 已发布 Skill |
+
+`agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是 `agentscope/a2a`
+分组的子选择器，不在默认 15 项中单独重复执行。各用例的详细文档位于
+`integration/cases/agentscope/<case>/test.md`。
+
 ## 运行产物
 
 每次运行创建：

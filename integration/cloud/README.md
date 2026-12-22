@@ -109,6 +109,36 @@ directly with `./fixtures.sh prepare ...` and
 Credentials are read only from environment variables. The runner records only
 whether each token was set.
 
+## Test Cases
+
+`./run-e2e.sh --all` runs the following 15 real Polaris cases in order. Each
+case runs in its own subprocess with `--real`. See the case overview in
+[integration/test.md](../test.md) and the linked `test.md` for full assertions
+and resource details.
+
+| Order | Case | What It Verifies | Auto-Prepared Fixture |
+| ---: | --- | --- | --- |
+| 1 | `agentscope/a2a` | Standard A2A registration, AgentCard discovery, JSON-RPC/SSE call and deregistration | None |
+| 2 | `agentscope/a2a/streaming_provider` | Streaming A2A Provider and Consumer call with streaming Tool results | None |
+| 3 | `agentscope/a2a/console_consumer` | A2A Console Consumer non-interactive call path | None |
+| 4 | `agentscope/a2a/state_resume` | Two A2A turns resume the same `context_id` through a state file | None |
+| 5 | `agentscope/a2a-auto-discovery` | AI Agent catalog search, one-shot instance lookup by candidate ID and delegation | None |
+| 6 | `agentscope/a2a/skill` | A2A Agent answers `/skill-list` and `/skill <name>` with a Skill | Published Skill; mounted Skill preferred when `POLARIS_AGENT_SERVICE` is set |
+| 7 | `agentscope/a2a/dynamic_skill` | Dynamic Skill mount written after registration takes effect without restart | Published Skill |
+| 8 | `agentscope/mcp` | Discover MCP instances, resolve the `/mcp` endpoint and read the Service Contract | `POLARIS_MCP_SERVICE` |
+| 9 | `agentscope/mcp/agent` | Self-hosted MCP Server with Agent `tools/list` and `tools/call` | None |
+| 10 | `agentscope/runtime` | Runtime borrows the Context, wires Skill/A2A adapters and loads a Skill | Published Skill |
+| 11 | `agentscope/runtime/multi_agent` | One Runtime with multiple Agents sharing a Toolkit/Skill | Published Skill |
+| 12 | `agentscope/skill/published` | List and download a published Skill and verify content, cache and cleanup | Published Skill |
+| 13 | `agentscope/skill/mounted` | Load a mounted Skill from AI Agent service extended metadata | `POLARIS_AGENT_SERVICE` |
+| 14 | `agentscope/skill/console_agent` | Console Agent loads a Skill and answers `/skill-list` and `/skill <name>` | Published Skill |
+| 15 | `agentscope/agent_service` | Agent Service `/health`, multi-session `/chat` and deregistration | Published Skill |
+
+`agentscope/a2a/provider` and `agentscope/a2a/consumer` are subselectors of the
+`agentscope/a2a` group and are not duplicated as separate entries in the
+default 15-case list. Per-case documentation lives under
+`integration/cases/agentscope/<case>/test.md`.
+
 ## Results and Logs
 
 Each run is written below:

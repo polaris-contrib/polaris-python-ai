@@ -25,7 +25,8 @@
 Polaris gRPC 边界；真实验证连接配置的 Polaris 和 Pushgateway。
 `--retain` 只用于 A2A Provider，成功后保留独立进程并登记 PID，直到 cleanup。
 
-详细覆盖、环境变量和清理范围见 [`test.md`](test.md)。
+15 个默认用例的列表与摘要、详细覆盖、环境变量和清理范围见
+[`test.md`](test.md) 的“用例总览”。
 
 云端部署默认只运行 `agentscope/a2a-auto-discovery`，并同时打包本地
 `polaris-python-ai` feature wheel 和相邻 `polaris-python` feature wheel。
