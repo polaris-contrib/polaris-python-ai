@@ -27,6 +27,7 @@ import os
 import socket
 import subprocess
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -593,9 +594,12 @@ async def verify_auto_discovery(address, namespace, token, stub):
     """Search the AI Agent catalog and delegate to a downstream Agent."""
     if stub is not None:
         billing, order = "billing-refunds", "order-status"
+        discovery_message = "help me refund order 123"
     else:
-        billing = service_name("billing-refunds-auto")
-        order = service_name("order-status-auto")
+        run_tag = uuid.uuid4().hex[:12]
+        billing = service_name(f"billing-refunds-auto-{run_tag}")
+        order = service_name(f"order-status-auto-{run_tag}")
+        discovery_message = f"help me refund order 123 {run_tag}"
     host = registration_host(address, stub)
     args = sdk_arguments(address, namespace)
     ownership = {}
@@ -702,8 +706,8 @@ async def verify_auto_discovery(address, namespace, token, stub):
             ])
 
         instance_before = len(stub.discover_requests(1)) if stub is not None else 0
-        reply = await run_coordinator((), "help me refund order 123")
-        assert reply == f"completed: {billing}: help me refund order 123", reply
+        reply = await run_coordinator((), discovery_message)
+        assert reply == f"completed: {billing}: {discovery_message}", reply
         if stub is not None:
             assert stub.discover_requests(6)
             new_instances = stub.discover_requests(1)[instance_before:]

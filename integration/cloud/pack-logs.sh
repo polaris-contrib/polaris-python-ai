@@ -206,4 +206,5 @@ fi
 
 echo "Log archive: ${OUTPUT}"
 echo "Checksum:    ${OUTPUT}.sha256"
-echo "Transfer:    scp $(whoami 2>/dev/null || echo user)@<cloud-host>:${OUTPUT} ."
+echo "Transfer:    scp $(whoami 2>/dev/null || echo user)@<cloud-host>:${OUTPUT} ${OUTPUT}.sha256 ."
+echo "Verify:      sha256sum -c $(basename "$OUTPUT").sha256"

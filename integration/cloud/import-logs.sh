@@ -86,16 +86,21 @@ if sidecar.is_file():
         raise SystemExit(
             f"checksum mismatch for {archive}: expected {expected}, got {actual}"
         )
+else:
+    print(f"warning: checksum file not found: {sidecar}", file=sys.stderr)
 
-with tarfile.open(archive, "r:gz") as package:
-    members = package.getmembers()
-    for member in members:
-        target = (destination / member.name).resolve()
-        if not target.is_relative_to(destination):
-            raise SystemExit(f"unsafe archive path: {member.name}")
-        if member.issym() or member.islnk():
-            raise SystemExit(f"archive links are not accepted: {member.name}")
-    package.extractall(destination, filter="data")
+try:
+    with tarfile.open(archive, "r:gz") as package:
+        members = package.getmembers()
+        for member in members:
+            target = (destination / member.name).resolve()
+            if not target.is_relative_to(destination):
+                raise SystemExit(f"unsafe archive path: {member.name}")
+            if member.issym() or member.islnk():
+                raise SystemExit(f"archive links are not accepted: {member.name}")
+        package.extractall(destination, filter="data")
+except (EOFError, OSError, tarfile.TarError) as error:
+    raise SystemExit(f"invalid or truncated log archive: {archive}: {error}") from error
 PY
 
 entries=()

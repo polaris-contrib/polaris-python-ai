@@ -326,6 +326,24 @@ def test_rank_services_is_deterministic_and_bounded():
     assert other_ns == []
 
 
+def test_rank_services_prefers_current_run_tag_over_stale_services():
+    tag = "run9f3a1c2b4d5e"
+    current_billing = f"agentscope-billing-refunds-auto-{tag}-20261222110000000001"
+    current_order = f"agentscope-order-status-auto-{tag}-20261222110000000002"
+    services = normalize_catalog_services(snapshot(
+        ("agentscope-billing-refunds-auto-20261222101826796334", {}),
+        ("agentscope-order-status-auto-20261222101826796354", {}),
+        (current_billing, {}),
+        (current_order, {}),
+    ))
+
+    ranked = rank_services(
+        services, "ns", f"help me refund order 123 {tag}", 10,
+    )
+
+    assert [item.name for item in ranked[:2]] == [current_billing, current_order]
+
+
 def test_candidate_pool_new_search_invalidates_old_ids_and_fallback_once():
     pool = CandidatePool()
     first = pool.begin()

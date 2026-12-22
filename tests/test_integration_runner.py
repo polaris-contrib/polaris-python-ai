@@ -829,13 +829,24 @@ def test_capture_owned_service_identity_uses_the_paired_console(example_tree, mo
         "polaris-python-ai-integration",
         "agentscope-service",
     )
-    monkeypatch.setattr(support.urllib.request, "urlopen", lambda *args, **kwargs: Response())
+    requests = []
+
+    def open_request(request, *args, **kwargs):
+        del args, kwargs
+        requests.append(request.full_url)
+        return Response()
+
+    monkeypatch.setattr(support.urllib.request, "urlopen", open_request)
 
     support.capture_owned_service_identity(record)
 
     data = json.loads(record.read_text(encoding="utf-8"))
     assert data["service_id"] == "service-id"
     assert data["service_revision"] == "revision-1"
+    assert requests == [
+        "http://registry:8090/naming/v1/services?"
+        "namespace=polaris-python-ai-integration&name=agentscope-service"
+    ]
 
 
 def test_retained_provider_passes_token_only_through_child_environment(tmp_path, monkeypatch):

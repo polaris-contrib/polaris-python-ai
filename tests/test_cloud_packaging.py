@@ -332,6 +332,7 @@ def test_cloud_log_pack_and_local_import(tmp_path):
     assert packed.returncode == 0, packed.stderr
     assert archive.is_file()
     assert Path(f"{archive}.sha256").is_file()
+    assert ".tar.gz.sha256" in packed.stdout
     assert "1 passed, 1 failed" in (run / "analysis.txt").read_text(encoding="utf-8")
 
     imported = tmp_path / "imported"
@@ -348,6 +349,22 @@ def test_cloud_log_pack_and_local_import(tmp_path):
     assert "1 passed, 1 failed" in text
     assert "agentscope/a2a-auto-discovery" in text
     assert "agentscope/a2a" in text
+
+
+def test_cloud_import_rejects_truncated_log_archive(tmp_path):
+    archive = tmp_path / "truncated-logs.tar.gz"
+    archive.write_bytes(bytes.fromhex("1f8b0800000000000003"))
+    imported = tmp_path / "imported"
+
+    result = run_bash(
+        CLOUD / "import-logs.sh",
+        archive,
+        "--output-dir",
+        imported,
+    )
+
+    assert result.returncode != 0
+    assert "invalid or truncated log archive" in result.stderr
 
 
 def test_integration_entrypoint_prefers_bundled_runtime(tmp_path):

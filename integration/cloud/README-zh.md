@@ -184,8 +184,14 @@ cloud-runs/<run-id>-logs.tar.gz.sha256
 下载后在本机执行：
 
 ```bash
+scp <user>@<cloud-host>:~/cloud-runs/<run-id>-logs.tar.gz \
+    <user>@<cloud-host>:~/cloud-runs/<run-id>-logs.tar.gz.sha256 .
+sha256sum -c <run-id>-logs.tar.gz.sha256
 ./integration/cloud/import-logs.sh ./<run-id>-logs.tar.gz
 ```
+
+必须同时拷贝 `.tar.gz` 和 `.sha256` 并先校验；只拷贝 tar 文件时，传输中断会留下
+截断的 gzip，导入脚本会报告 `invalid or truncated log archive`。
 
 默认解压到：
 

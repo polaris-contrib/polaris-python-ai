@@ -88,8 +88,15 @@ cloud-runs/<run-id>/
 archive and import it locally:
 
 ```bash
+scp <user>@<cloud-host>:~/cloud-runs/<run-id>-logs.tar.gz \
+    <user>@<cloud-host>:~/cloud-runs/<run-id>-logs.tar.gz.sha256 .
+sha256sum -c <run-id>-logs.tar.gz.sha256
 ./integration/cloud/import-logs.sh ./<run-id>-logs.tar.gz
 ```
+
+Download both the `.tar.gz` and `.sha256` files and verify the checksum before
+importing. A transfer interrupted while copying only the tar file produces a
+truncated gzip, which the importer reports as `invalid or truncated log archive`.
 
 The importer verifies the checksum, rejects unsafe paths and links, and
 refreshes `analysis.txt`.
