@@ -216,21 +216,94 @@ cloud-runs/<run-id>-logs.tar.gz.sha256
 
 ## 清理
 
-场景会反注册 Provider 实例，但默认保留远端服务对象和运行产物。需要清理
-本次明确归属的资源时执行：
+### 清理本地 dist 目录
+
+本地打包会生成两个目录：
+
+```text
+integration/cloud/dist/    # 部署包 .tar.gz 和对应的 .sha256
+integration/cloud/.build/  # 临时构建目录、wheel、requirements 和 staging runtime
+```
+
+需要清空本地打包产物时，在仓库根目录执行：
+
+```bash
+./integration/cloud/build-package.sh --clean
+```
+
+该命令会直接删除 `integration/cloud/.build` 和 `integration/cloud/dist`，
+包括其中所有历史部署包和校验文件，且不会二次确认。确认已不再需要这些包、
+或已完成上传和本地备份后再执行；不要在打包任务运行期间执行。
+
+如果打包时自定义了输出目录或构建目录，`--clean` 需要带上相同的参数，
+否则不会清理自定义目录：
+
+```bash
+./integration/cloud/build-package.sh --clean \
+  --output-dir /tmp/polaris-ai-dist \
+  --build-root /tmp/polaris-ai-build
+```
+
+另外，使用默认包名成功构建新包时，会移除 `dist` 中同一版本和 commit 的旧
+时间戳包；指定 `--name` 或 `--keep-old` 构建时会保留旧包。
+
+### 清理远端 Polaris 资源
+
+验证场景会反注册自己启动的 Provider 实例，但默认保留远端服务对象；部署包
+里的远端清理只处理有本次运行归属记录的资源。执行前需要先指向本次验证的
+注册中心和 namespace，并进入运行该次 `run-e2e.sh` 的同一解压目录（清理脚本
+读取该目录下 `integration/cases/**/.runtime/resources` 中的归属记录）：
+
+```bash
+cd <运行验证时使用的部署包目录>
+export POLARIS_SERVER_ADDRESS=<polaris-host>:8091
+export POLARIS_E2E_NAMESPACE=polaris-python-integration
+
+# 管理端不是默认的 8090 时按需设置
+# export POLARIS_CONSOLE_ADDRESS=http://<polaris-host>:8090
+
+# 开启鉴权时使用与运行验证一致的服务 token
+# export POLARIS_SERVICE_TOKEN=<service-token>
+# export POLARIS_E2E_SERVICE_TOKEN=<e2e-service-token>  # 优先于 POLARIS_SERVICE_TOKEN
+```
+
+`run-e2e.sh` 只把 `POLARIS_SERVER_ADDRESS`、`POLARIS_E2E_NAMESPACE` 导出给
+验证子进程，不会修改新终端的全局环境；手工执行 `cleanup.sh` 时如果漏设
+这两个变量，或 `POLARIS_CONSOLE_ADDRESS` 与运行时不匹配，服务会因归属校验
+不通过而被跳过。
+
+先预览再执行：
 
 ```bash
 ./cleanup.sh --dry-run --delete-services
 ./cleanup.sh --force --delete-services
 ```
 
-只有带 `--delete-services` 时才会删除远端服务；脚本会重新核对注册中心、
-管理端、namespace、service ID 和实例归属。
+`cleanup.sh` 的行为边界：
+
+- 不带 `--delete-services` 时只停止有归属记录的本地进程并清理本地
+  `.logs`、`.runtime/processes`，远端服务和实例不会删除；加 `--keep-logs`
+  则只停止进程并保留日志。
+- 带 `--delete-services` 时，会重新核对每条记录中的注册中心、管理端、
+  namespace、service ID 和实例列表；任一身份不一致或发现未记录实例时跳过
+  该服务，并在输出中显示 `Skipped service: ...`，不会按名称前缀批量删除。
+- `--dry-run` 只打印将要处理的进程、目录和远端服务，不修改任何资源。
+  `--force` 只跳过交互确认，不会绕过归属校验。
+- 清理脚本不会删除 namespace，也不会删除外部预置的
+  `POLARIS_SKILL_NAME`、`POLARIS_AGENT_SERVICE`、`POLARIS_MCP_SERVICE`。
+
+如果服务仍未被删除，先检查 `./cleanup.sh --dry-run --delete-services` 的
+`Skipped service` 原因，确认命令使用的 `POLARIS_SERVER_ADDRESS`、
+`POLARIS_CONSOLE_ADDRESS`、`POLARIS_E2E_NAMESPACE` 和 token 与运行验证时
+一致，再重新执行；不要通过绕过归属校验的方式直接删除。
+
+### 清理 fixture 和云端运行产物
 
 `run-e2e.sh` 自动准备的 fixture（Skill、带挂载元数据的 AI Agent 服务、
-MCP 服务及其 Service Contract 与实例）不属于上面的通用服务清理范围，会在
-每次运行结束时按 `fixtures.json` 精确删除。如运行被强制中断，可使用该次
-运行的 `fixtures.json` 手工清理：
+MCP 服务及其 Service Contract 与实例）同样不属于
+`./cleanup.sh --delete-services` 的处理范围，它会在每次运行结束时按
+`fixtures.json` 精确删除。如运行被强制中断或自动清理失败，使用该次运行的
+`fixtures.json` 手工清理：
 
 ```bash
 ./fixtures.sh cleanup --state cloud-runs/<run-id>/fixtures.json
@@ -240,6 +313,21 @@ MCP 服务及其 Service Contract 与实例）不属于上面的通用服务清�
 `POLARIS_AGENT_SERVICE`、`POLARIS_MCP_SERVICE` 不会出现在
 `fixtures.json` 的 `created` 中，因此不会被删除。若删除失败，脚本返回非零
 并把错误写入 `fixtures.json` 的 `cleanup.errors`，重新执行同一命令即可重试。
+
+`./cleanup.sh` 和 `./fixtures.sh cleanup` 都不会删除部署包中的
+`cloud-runs/`、日志归档或解压目录。确认本次日志已下载并校验、远端资源已
+按要求清理后，可按具体 run 手工删除，避免误删其他运行记录：
+
+```bash
+rm -rf cloud-runs/<run-id>
+rm -f cloud-runs/<run-id>-logs.tar.gz cloud-runs/<run-id>-logs.tar.gz.sha256
+```
+
+如需删除整个解压后的部署包目录，先确认当前目录不在其中且没有待回传日志：
+
+```bash
+rm -rf <package-dir>
+```
 
 ## 日志回传与本地导入
 
