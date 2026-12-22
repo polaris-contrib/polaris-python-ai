@@ -504,8 +504,10 @@ class MCPTests(IsolatedAsyncioTestCase):
             wrapped = await client.get_tool("search")
             result = await wrapped.call(query="hello")
         self.assertEqual({"query": "hello"}, result)
-        self.assertEqual("search", reporter.calls[0]["method"])
+        self.assertEqual("tools/call", reporter.calls[0]["method"])
+        self.assertEqual("search", reporter.calls[0]["tool_name"])
         self.assertEqual("mcp", reporter.calls[0]["instance_type"])
+        self.assertEqual(0, reporter.calls[0]["ret_code"])
         self.assertTrue(reporter.calls[0]["success"])
 
     async def test_native_client_reports_streaming_tool_after_final_chunk(self):

@@ -256,8 +256,10 @@ Resolver 读取标准 MCP 实例 metadata、校验协议、构造 AgentScope `Ht
 返回稳定的逻辑客户端，Toolkit 只绑定一次；连接池通过 watch 感知副本变化，切换前比较
 Tool 名称、描述和 input/output Schema，保持同一组 Tool 并让在途调用继续使用原连接。
 `PolarisMCPClientPool` 仍可用于显式管理多个副本。
-MCP Tool 调用自动以原 Tool 名作为 method、`instance_type="mcp"` 上报；A2A 回复自动以
-`message/send` 和 `instance_type="a2a"` 上报，官方 A2A 超时异常会按 timeout 上报。
+MCP Tool 调用自动以 `tools/call` 和 `tool_name=<原 Tool 名>`、`instance_type="mcp"` 上报，
+`http_status` 取最后一次真实 `tools/call` POST 的状态；A2A 回复自动以 `SendMessage` /
+`SendStreamingMessage` 和 `instance_type="a2a"` 上报，官方 A2A 超时异常会按 timeout 上报。
+调用结果通过有界异步队列提交给 SDK，不阻塞业务调用。
 
 `build_agent_card()`、`build_agent_card_document()` 与 `PolarisAgentCardTemplate` 可构造
 原生 A2A 卡片和注册快照，支持协议、Skill、provider、安全声明、签名、流式能力和输入输出模式。

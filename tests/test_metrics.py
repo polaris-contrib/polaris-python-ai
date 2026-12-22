@@ -51,8 +51,13 @@ class MetricsTests(IsolatedAsyncioTestCase):
             success=False,
             timeout=True,
             ret_code=504,
+            tool_name="",
+            http_status=504,
+            completed_at=1700000000.0,
+            delay_ns=2_500_000,
         )
-        result = consumer.results[0]
+        reporter.close()
+        result = consumer.sync_results[0]
         self.assertEqual(RetStatus.RetTimeout, result.get_ret_status())
         self.assertEqual("message/send", result.get_method())
         self.assertEqual(InstanceType.A2A, result.instance_type)
@@ -61,6 +66,9 @@ class MetricsTests(IsolatedAsyncioTestCase):
         self.assertEqual("10.0.0.1", result.get_host())
         self.assertEqual("caller", result.caller_service.get_service())
         self.assertEqual("env=prod", result.labels)
+        self.assertEqual(504, result.get_http_status())
+        self.assertEqual(1700000000.0, result.get_completed_at())
+        self.assertEqual(2_500_000, result.get_delay_ns())
 
     async def test_report_sync_maps_framework_call_without_using_event_loop(self):
         consumer = FakeConsumer()
@@ -74,7 +82,12 @@ class MetricsTests(IsolatedAsyncioTestCase):
             started_at=0,
             success=True,
         )
+        reporter.close()
         result = consumer.sync_results[0]
         self.assertEqual(RetStatus.RetSuccess, result.get_ret_status())
         self.assertEqual("langgraph.invoke", result.get_method())
         self.assertEqual(InstanceType.LANGGRAPH, result.instance_type)
+        self.assertEqual("production", result.get_namespace())
+        self.assertEqual("graph-service", result.get_service())
+        self.assertEqual(0, result.get_http_status())
+        self.assertEqual("", result.get_tool_name())

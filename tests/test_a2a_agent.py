@@ -405,7 +405,7 @@ class PolarisA2AAgentTests(IsolatedAsyncioTestCase):
         await agent.reply("hello")
         await agent.aclose()
         self.assertEqual(1, len(reporter.calls))
-        self.assertEqual("message/send", reporter.calls[0]["method"])
+        self.assertEqual("SendMessage", reporter.calls[0]["method"])
         self.assertEqual("a2a", reporter.calls[0]["instance_type"])
         self.assertEqual("10.0.0.1", reporter.calls[0]["host"])
         self.assertEqual(1, reporter.calls[0]["port"])

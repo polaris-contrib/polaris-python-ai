@@ -22,14 +22,19 @@ import re
 import time
 import types
 from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
 
 from pydantic import PrivateAttr
 
 try:
+    import httpx2
     from agentscope.mcp import HttpMCPConfig, MCPClient
     from agentscope.message import ToolResultState
     from agentscope.tool import ToolBase
     from httpx2 import TimeoutException, TransportError
+    from mcp.client.sse import sse_client
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.shared import _httpx_utils as _mcp_httpx_utils
 except ImportError as error:
     raise ImportError(
         "Polaris MCP support requires pip install 'polaris-python-ai[mcp]'."
@@ -41,11 +46,28 @@ from polaris.pkg.model.contract import (
     ServiceFeatureStatus,
     ServiceFeatureType,
 )
-from polaris.pkg.model.service import GetHealthyInstancesRequest, GetInstancesRequest, InstanceType
+from polaris.pkg.model.service import (
+    GetHealthyInstancesRequest,
+    GetInstancesRequest,
+    InstanceType,
+    RetStatus,
+)
 
 from polaris_ai._async import await_completion, drain_task
+from polaris_ai.agentscope.mcp_observation import (
+    MCPCallObservation,
+    ToolCallObservingTransport,
+    bind_mcp_observation,
+    reset_mcp_observation,
+)
 from polaris_ai.log import get_ai_logger
 from polaris_ai.metrics import PolarisCallReporter, get_ai_metrics
+from polaris_ai.monitoring import ToolLabelLimiter, ret_code_for_status
+
+MCP_DEFAULT_TIMEOUT = getattr(_mcp_httpx_utils, "MCP_DEFAULT_TIMEOUT", 30.0)
+MCP_DEFAULT_SSE_READ_TIMEOUT = getattr(
+    _mcp_httpx_utils, "MCP_DEFAULT_SSE_READ_TIMEOUT", 300.0,
+)
 
 MCP_STREAMABLE_HTTP = "mcp-streamable-http"
 MCP_SSE = "mcp-sse"
@@ -113,14 +135,16 @@ def mcp_endpoint(instance, scheme: str = "") -> tuple[str, int, str]:
 class _ReportedStream:
     """Own one Tool stream reference from call return through explicit close."""
 
-    def __init__(self, source, report, release):
+    def __init__(self, source, report, release, observation=None):
         self._source = source
         self._report = report
         self._release = release
+        self._observation = observation
         self._iterator = None
         self._closed = False
         self._completed = False
         self._final_state = None
+        self._final_error = False
 
     def __aiter__(self):
         return self
@@ -129,6 +153,10 @@ class _ReportedStream:
         if getattr(chunk, "is_last", False):
             self._completed = True
             self._final_state = getattr(chunk, "state", None)
+            self._final_error = bool(
+                getattr(chunk, "is_error", False)
+                or getattr(chunk, "isError", False)
+            )
         return chunk
 
     async def _run(self, method, *args):
@@ -136,6 +164,8 @@ class _ReportedStream:
             raise StopAsyncIteration
         if self._iterator is None:
             self._iterator = self._source.__aiter__()
+        token = (bind_mcp_observation(self._observation)
+                 if self._observation is not None else None)
         try:
             chunk = await getattr(self._iterator, method)(*args)
         except StopAsyncIteration:
@@ -144,6 +174,9 @@ class _ReportedStream:
         except BaseException as error:
             await self._finish(error=error)
             raise
+        finally:
+            if token is not None:
+                reset_mcp_observation(token)
         return self._track(chunk)
 
     async def __anext__(self):
@@ -164,22 +197,30 @@ class _ReportedStream:
         self._closed = True
         try:
             if error is not None:
-                await self._report(
-                    success=False,
-                    timeout=_is_timeout(error),
-                )
+                if isinstance(error, asyncio.CancelledError):
+                    await self._report(success=False, ret_status=RetStatus.RetUnknown)
+                else:
+                    await self._report(
+                        success=False,
+                        timeout=_is_timeout(error),
+                        stream_error=True,
+                    )
             elif exhausted:
-                success = self._completed and self._final_state not in (
-                    ToolResultState.ERROR,
-                    ToolResultState.INTERRUPTED,
-                    ToolResultState.DENIED,
+                success = (
+                    self._completed
+                    and not self._final_error
+                    and self._final_state not in (
+                        ToolResultState.ERROR,
+                        ToolResultState.INTERRUPTED,
+                        ToolResultState.DENIED,
+                    )
                 )
                 await self._report(
                     success=success,
-                    ret_code=None if success else -1,
+                    ret_status=RetStatus.RetSuccess if success else RetStatus.RetFail,
                 )
             else:
-                await self._report(success=False, ret_code=-1)
+                await self._report(success=False, ret_status=RetStatus.RetUnknown)
         finally:
             try:
                 await await_completion(self._source.aclose())
@@ -197,6 +238,7 @@ class PolarisMCPClient(MCPClient):
     _polaris_instance_id = PrivateAttr(default="")
     _polaris_calls = PrivateAttr(default=0)
     _polaris_retired = PrivateAttr(default=False)
+    _polaris_tool_limiter = PrivateAttr(default=None)
 
     def __init__(
         self,
@@ -206,6 +248,7 @@ class PolarisMCPClient(MCPClient):
         host: str,
         port: int,
         instance_id: str = "",
+        tool_label_limiter=None,
         **data,
     ):
         super().__init__(**data)
@@ -214,6 +257,76 @@ class PolarisMCPClient(MCPClient):
         self._polaris_host = host
         self._polaris_port = port
         self._polaris_instance_id = instance_id
+        self._polaris_tool_limiter = tool_label_limiter
+
+    def _create_polaris_http_client(self, headers=None, timeout=None, auth=None):
+        from agentscope.mcp import _mcp_client as agentscope_mcp_client
+
+        factory = getattr(agentscope_mcp_client, "create_mcp_http_client", None)
+        if callable(factory):
+            kwargs = {"headers": headers, "timeout": timeout}
+            if auth is not None:
+                kwargs["auth"] = auth
+            client = factory(**kwargs)
+        else:  # pragma: no cover - agentscope always provides the factory
+            if timeout is None:
+                timeout = httpx2.Timeout(
+                    MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT,
+                )
+            kwargs = {"timeout": timeout}
+            if headers is not None:
+                kwargs["headers"] = headers
+            if auth is not None:
+                kwargs["auth"] = auth
+            client = httpx2.AsyncClient(**kwargs)
+        transport = getattr(client, "_transport", None)
+        if transport is not None and not isinstance(transport, ToolCallObservingTransport):
+            client._transport = ToolCallObservingTransport(transport)
+        return client
+
+    def _create_http_client(self):
+        """Create the HTTP transport with tools/call status observation."""
+        config = self.mcp_config
+        if self._is_sse:
+            return sse_client(
+                url=config.url,
+                headers=config.headers,
+                timeout=config.timeout,
+                httpx_client_factory=self._create_polaris_http_client,
+            )
+        return self._create_streamable_http_client()
+
+    @asynccontextmanager
+    async def _create_streamable_http_client(self):
+        config = self.mcp_config
+        client = self._create_polaris_http_client(
+            headers=config.headers,
+            timeout=(
+                httpx2.Timeout(config.timeout)
+                if config.timeout is not None else None
+            ),
+        )
+        self._static_headers = httpx2.Headers(client.headers)
+        client.headers.update(self._runtime_headers)
+        self._http_client = client
+        try:
+            async with client:
+                async with streamable_http_client(
+                    url=config.url,
+                    http_client=client,
+                ) as transport:
+                    yield transport
+        finally:
+            if self._http_client is client:
+                self._http_client = None
+
+    async def close(self, ignore_errors: bool = True) -> None:
+        try:
+            return await super().close(ignore_errors=ignore_errors)
+        finally:
+            close_reporter = getattr(self._polaris_reporter, "close", None)
+            if callable(close_reporter):
+                close_reporter()
 
     async def get_tool(self, name: str):
         tool = await super().get_tool(name)
@@ -221,47 +334,80 @@ class PolarisMCPClient(MCPClient):
         if reporter is None:
             return tool
         original = tool.call
+        limiter = self._polaris_tool_limiter
+        if limiter is None:
+            limiter = ToolLabelLimiter()
+            self._polaris_tool_limiter = limiter
+        tool_label = limiter.normalize(name)
 
-        async def report(*, started_at, success, timeout=False, ret_code=None):
+        async def report(*, started_at, started_ns, observation, success,
+                         timeout=False, ret_status=None):
+            if ret_status is None:
+                ret_status = RetStatus.RetSuccess if success else (
+                    RetStatus.RetTimeout if timeout else RetStatus.RetFail
+                )
+            http_status = observation.http_status if observation is not None else 0
             await reporter.report(
                 service=self._polaris_service,
                 host=self._polaris_host,
                 port=self._polaris_port,
-                method=name,
+                method="tools/call",
                 instance_type=InstanceType.MCP,
                 started_at=started_at,
-                success=success,
-                ret_code=ret_code,
-                timeout=timeout,
+                success=ret_status == RetStatus.RetSuccess,
+                ret_code=ret_code_for_status(ret_status, http_status),
+                timeout=ret_status == RetStatus.RetTimeout,
+                ret_status=ret_status,
+                tool_name=tool_label,
+                http_status=http_status,
+                completed_at=time.time(),
+                started_ns=started_ns,
             )
 
         async def reported_call(_tool, **kwargs):
             self._polaris_calls += 1
             started_at = time.monotonic()
+            observation = MCPCallObservation(name)
+            started_ns = observation.started_ns
+            token = bind_mcp_observation(observation)
             try:
                 result = await original(**kwargs)
             except BaseException as error:
+                reset_mcp_observation(token)
                 await report(
                     started_at=started_at,
+                    started_ns=started_ns,
+                    observation=observation,
                     success=False,
                     timeout=_is_timeout(error),
+                    ret_status=(RetStatus.RetUnknown
+                                if isinstance(error, asyncio.CancelledError) else None),
                 )
                 await self._polaris_release()
                 raise
+            reset_mcp_observation(token)
 
             if isinstance(result, AsyncGenerator):
-                async def report_stream(*, success, timeout=False, ret_code=None):
+                async def report_stream(*, success, timeout=False, ret_status=None,
+                                        stream_error=False):
+                    if stream_error:
+                        note = getattr(reporter, "note_stream_error", None)
+                        if callable(note):
+                            note()
                     await report(
                         started_at=started_at,
+                        started_ns=started_ns,
+                        observation=observation,
                         success=success,
                         timeout=timeout,
-                        ret_code=ret_code,
+                        ret_status=ret_status,
                     )
 
                 return _ReportedStream(
                     result,
                     report_stream,
                     self._polaris_release,
+                    observation,
                 )
 
             success = getattr(result, "state", None) not in (
@@ -269,10 +415,14 @@ class PolarisMCPClient(MCPClient):
                 ToolResultState.INTERRUPTED,
                 ToolResultState.DENIED,
             )
+            if getattr(result, "is_error", False) or getattr(result, "isError", False):
+                success = False
             await report(
                 started_at=started_at,
+                started_ns=started_ns,
+                observation=observation,
                 success=success,
-                ret_code=None if success else -1,
+                ret_status=RetStatus.RetSuccess if success else RetStatus.RetFail,
             )
             await self._polaris_release()
             return result
@@ -331,6 +481,7 @@ class PolarisMCPResolver:
         self.metrics_logger = (
             metrics_logger if metrics_logger is not None else get_ai_logger("metrics")
         )
+        self._tool_label_limiter = ToolLabelLimiter()
 
     async def async_candidates(self, service: str, *, protocol_version: str | None = None):
         if not isinstance(service, str) or not service.strip():
@@ -476,6 +627,7 @@ class PolarisMCPResolver:
             host=instance.get_host(),
             port=port,
             instance_id=instance.get_id(),
+            tool_label_limiter=self._tool_label_limiter,
         )
         try:
             if client.is_stateful:

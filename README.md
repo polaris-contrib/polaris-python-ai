@@ -288,9 +288,12 @@ logical client, so a Toolkit binds it once. The watched pool compares Tool names
 descriptions and input/output schemas before switching replicas, keeps the same
 Tool objects, and leaves in-flight calls on their original connection.
 `PolarisMCPClientPool` remains available for explicit multi-replica management.
-MCP Tool calls automatically report the original Tool name as method and
-`instance_type="mcp"`. A2A replies report `message/send` with
+MCP Tool calls report `tools/call` with `tool_name=<original name>` and
+`instance_type="mcp"`; `http_status` is the last actual `tools/call` POST status.
+A2A replies report `SendMessage` / `SendStreamingMessage` with
 `instance_type="a2a"`; native A2A timeout errors are reported as timeouts.
+Results are submitted to the SDK through a bounded asynchronous queue so
+business calls never block.
 
 `build_agent_card()`, `build_agent_card_document()` and `PolarisAgentCardTemplate`
 construct native A2A cards and registration snapshots with protocol, Skills,

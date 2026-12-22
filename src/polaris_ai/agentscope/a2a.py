@@ -17,13 +17,22 @@
 
 import asyncio
 import copy
+import inspect
 import time
 
 from a2a.client.interceptors import ClientCallInterceptor
-from polaris.pkg.model.service import InstanceType
+from polaris.pkg.model.service import InstanceType, RetStatus
 
 from polaris_ai._async import await_completion
 from polaris_ai.a2a.chain import CHAIN_HEADERS, get_chain_context
+from polaris_ai.a2a.observation import (
+    A2ACallObservation,
+    A2ACompletionInterceptor,
+    bind_a2a_observation,
+    classify_a2a_call,
+    create_observed_a2a_client,
+    reset_a2a_observation,
+)
 from polaris_ai.a2a.resolver import (
     AgentCardNotFoundError,
     ResolvedAgentCard,
@@ -31,6 +40,7 @@ from polaris_ai.a2a.resolver import (
 )
 from polaris_ai.log import get_ai_logger
 from polaris_ai.metrics import PolarisCallReporter, get_ai_metrics
+from polaris_ai.monitoring import ret_code_for_status
 
 
 class _ReplyResponse(ClientCallInterceptor):
@@ -134,6 +144,9 @@ class PolarisA2AAgent:
         self._agent = None
         self._response = _ReplyResponse()
         self._chain_holder = {"chain": None}
+        self._observation_interceptor = A2ACompletionInterceptor()
+        self._observation_interceptor_installed = False
+        self._observed_httpx_client = None
         self._resolved: ResolvedAgentCard | None = None
         self._resolved_at = 0.0
         self._lock = asyncio.Lock()
@@ -232,6 +245,17 @@ class PolarisA2AAgent:
         await self._switch(resolved)
         return self._agent
 
+    def _factory_accepts_client(self) -> bool:
+        try:
+            signature = inspect.signature(self._agent_factory)
+        except (TypeError, ValueError):
+            return False
+        for parameter in signature.parameters.values():
+            if parameter.name == "client" \
+                    or parameter.kind == inspect.Parameter.VAR_KEYWORD:
+                return True
+        return False
+
     async def _switch(self, resolved: ResolvedAgentCard):
         previous = self._resolved
         state = getattr(self._agent, "state", None) if self._agent is not None else None
@@ -243,55 +267,94 @@ class PolarisA2AAgent:
             self._agent_name, resolved.instance_id, resolved.endpoint,
             resolved.protocol_binding,
         )
-        agent = self._agent_factory(resolved.client_card())
-        if (
-            state is not None
-            and previous is not None
-            and previous.instance_id == resolved.instance_id
-            and previous.endpoint == resolved.endpoint
-            and previous.protocol_binding == resolved.protocol_binding
-            and previous.protocol_version == resolved.protocol_version
-            and previous.tenant == resolved.tenant
-            and hasattr(agent, "state")
-        ):
-            # Only the card changed; the remote session endpoint is the same,
-            # so keep context_id, the pending task and observed messages.
-            agent.state = state
+        agent = None
+        response = _ReplyResponse()
+        observed_httpx = None
+        interceptor_installed = False
         try:
-            # AgentScope owns the SDK client. Its interceptor sees protocol
-            # responses (e.g. a WORKING task) before AgentScope translates them.
-            response = _ReplyResponse()
-            add_interceptor = getattr(getattr(agent, "_client", None), "add_interceptor", None)
-            if callable(add_interceptor):
-                await add_interceptor(response)
-                await add_interceptor(_ChainHeadersInterceptor(self._chain_holder))
+            if self._factory_accepts_client():
+                client, observed_httpx = await create_observed_a2a_client(
+                    resolved.client_card(),
+                    [
+                        response,
+                        _ChainHeadersInterceptor(self._chain_holder),
+                        self._observation_interceptor,
+                    ],
+                )
+                agent = self._agent_factory(resolved.client_card(), client=client)
+                interceptor_installed = True
+            else:
+                agent = self._agent_factory(resolved.client_card())
+                add_interceptor = getattr(
+                    getattr(agent, "_client", None), "add_interceptor", None)
+                if callable(add_interceptor):
+                    # Interceptor sees protocol responses (e.g. a WORKING
+                    # task) before AgentScope translates them.
+                    await add_interceptor(response)
+                    await add_interceptor(_ChainHeadersInterceptor(self._chain_holder))
+                    await add_interceptor(self._observation_interceptor)
+                    interceptor_installed = True
+            if (
+                state is not None
+                and previous is not None
+                and previous.instance_id == resolved.instance_id
+                and previous.endpoint == resolved.endpoint
+                and previous.protocol_binding == resolved.protocol_binding
+                and previous.protocol_version == resolved.protocol_version
+                and previous.tenant == resolved.tenant
+                and hasattr(agent, "state")
+            ):
+                # Only the card changed; the remote session endpoint is the same,
+                # so keep context_id, the pending task and observed messages.
+                agent.state = state
             await agent.__aenter__()
         except BaseException:
-            try:
-                await await_completion(agent.aclose())
-            except Exception:
-                pass
+            if agent is not None:
+                try:
+                    await await_completion(agent.aclose())
+                except Exception:
+                    pass
+            if observed_httpx is not None:
+                try:
+                    await await_completion(observed_httpx.aclose())
+                except Exception:
+                    pass
             self._agent = None
+            self._observed_httpx_client = None
             self._resolved = None
             raise
         self._agent = agent
+        self._observed_httpx_client = observed_httpx
+        self._observation_interceptor_installed = interceptor_installed
         self._response = response
         self.logger.debug("Created A2A agent client: name=%s", self._agent_name)
 
     async def _close_agent(self):
         agent = self._agent
-        if agent is None:
-            return
+        observed_httpx = self._observed_httpx_client
         self._agent = None
+        self._observed_httpx_client = None
+        if agent is None and observed_httpx is None:
+            return
         self.logger.debug("Closing A2A agent client: name=%s", self._agent_name)
-        try:
-            await await_completion(agent.aclose())
-        except Exception as error:
-            self.logger.warning_throttled(
-                ("close-client", self._agent_name),
-                "Failed to close A2A agent client: name=%s error=%r",
-                self._agent_name, error,
-            )
+        if agent is not None:
+            try:
+                await await_completion(agent.aclose())
+            except Exception as error:
+                self.logger.warning_throttled(
+                    ("close-client", self._agent_name),
+                    "Failed to close A2A agent client: name=%s error=%r",
+                    self._agent_name, error,
+                )
+        if observed_httpx is not None:
+            try:
+                await await_completion(observed_httpx.aclose())
+            except Exception as error:
+                self.logger.warning_throttled(
+                    ("close-http-client", self._agent_name),
+                    "Failed to close A2A HTTP client: name=%s error=%r",
+                    self._agent_name, error,
+                )
 
     async def _invalidate_attempt(self, attempt: ResolvedAgentCard | None):
         self._resolver.invalidate(
@@ -363,6 +426,9 @@ class PolarisA2AAgent:
         observed = self._start_attempt(agent)
         attempt = self._resolved
         started_at = time.monotonic()
+        started_ns = time.monotonic_ns()
+        observation = A2ACallObservation()
+        token = bind_a2a_observation(observation)
         final_message = None
         saw_remote_event = False
         try:
@@ -373,14 +439,11 @@ class PolarisA2AAgent:
                     final_message = event
             if final_message is None:
                 raise RuntimeError("A2A agent did not produce a final message")
-            await self._report_call(attempt, started_at, success=True)
-            self.logger.debug("Completed non-streaming A2A request: name=%s",
-                              self._agent_name)
-            return final_message
         except BaseException as error:
+            reset_a2a_observation(token)
             await self._report_call(
-                attempt, started_at, success=False,
-                timeout=self._is_timeout(error),
+                attempt, started_at, started_ns,
+                observation=observation, error=error,
             )
             if self._response.received or saw_remote_event or not self._is_retryable(error):
                 self.logger.debug(
@@ -390,19 +453,35 @@ class PolarisA2AAgent:
                 raise
             await self._replace_agent(attempt, observed)
             retry_started = time.monotonic()
+            retry_started_ns = time.monotonic_ns()
             retry_attempt = self._resolved
+            retry_observation = A2ACallObservation()
+            retry_token = bind_a2a_observation(retry_observation)
             try:
                 self.logger.debug("Retrying A2A request: name=%s", self._agent_name)
                 reply = await self._agent.reply(inputs)
             except BaseException as retry_error:
+                reset_a2a_observation(retry_token)
                 await self._report_call(
-                    retry_attempt, retry_started, success=False,
-                    timeout=self._is_timeout(retry_error),
+                    retry_attempt, retry_started, retry_started_ns,
+                    observation=retry_observation, error=retry_error,
                 )
                 raise
-            await self._report_call(retry_attempt, retry_started, success=True)
+            reset_a2a_observation(retry_token)
+            await self._report_call(
+                retry_attempt, retry_started, retry_started_ns,
+                observation=retry_observation, error=None,
+            )
             self.logger.debug("Retried A2A request succeeded: name=%s", self._agent_name)
             return reply
+        reset_a2a_observation(token)
+        await self._report_call(
+            attempt, started_at, started_ns,
+            observation=observation, error=None,
+        )
+        self.logger.debug("Completed non-streaming A2A request: name=%s",
+                          self._agent_name)
+        return final_message
 
     async def _reply_stream_locked(self, inputs, *, yield_final_msg: bool = False):
         self.logger.debug("Sending streaming A2A request: name=%s", self._agent_name)
@@ -410,10 +489,15 @@ class PolarisA2AAgent:
         observed = self._start_attempt(agent)
         attempt = self._resolved
         started_at = time.monotonic()
+        started_ns = time.monotonic_ns()
+        observation = A2ACallObservation()
+        token = bind_a2a_observation(observation)
         yielded = False
         succeeded = False
         success_attempt = attempt
         success_started = started_at
+        success_started_ns = started_ns
+        success_observation = observation
         pending_local = []
         try:
             async for event in agent.reply_stream(inputs, yield_final_msg=yield_final_msg):
@@ -432,9 +516,15 @@ class PolarisA2AAgent:
             pending_local.clear()
             succeeded = True
         except BaseException as error:
+            reset_a2a_observation(token)
+            token = None
+            if not isinstance(error, (asyncio.CancelledError, GeneratorExit)):
+                note = getattr(self._reporter, "note_stream_error", None)
+                if callable(note):
+                    note()
             await self._report_call(
-                attempt, started_at, success=False,
-                timeout=self._is_timeout(error),
+                attempt, started_at, started_ns,
+                observation=observation, error=error,
             )
             if self._response.received or yielded or not self._is_retryable(error):
                 self.logger.debug(
@@ -445,45 +535,76 @@ class PolarisA2AAgent:
             await self._replace_agent(attempt, observed)
             retry_attempt = self._resolved
             retry_started = time.monotonic()
+            retry_started_ns = time.monotonic_ns()
+            retry_observation = A2ACallObservation()
+            retry_token = bind_a2a_observation(retry_observation)
             try:
                 async for event in self._agent.reply_stream(
                     inputs, yield_final_msg=yield_final_msg,
                 ):
                     yield event
             except BaseException as retry_error:
+                reset_a2a_observation(retry_token)
+                if not isinstance(retry_error, (asyncio.CancelledError, GeneratorExit)):
+                    note = getattr(self._reporter, "note_stream_error", None)
+                    if callable(note):
+                        note()
                 await self._report_call(
-                    retry_attempt, retry_started, success=False,
-                    timeout=self._is_timeout(retry_error),
+                    retry_attempt, retry_started, retry_started_ns,
+                    observation=retry_observation, error=retry_error,
                 )
                 raise
+            reset_a2a_observation(retry_token)
             succeeded = True
             success_attempt = retry_attempt
             success_started = retry_started
+            success_started_ns = retry_started_ns
+            success_observation = retry_observation
         finally:
             if succeeded:
-                await self._report_call(success_attempt, success_started, success=True)
+                await self._report_call(
+                    success_attempt, success_started, success_started_ns,
+                    observation=success_observation, error=None,
+                )
                 self.logger.debug("Completed streaming A2A request: name=%s",
                                   self._agent_name)
+            if token is not None:
+                reset_a2a_observation(token)
 
     async def _report_call(
         self,
         attempt: ResolvedAgentCard | None,
         started_at: float,
+        started_ns: int,
         *,
-        success: bool,
-        timeout: bool = False,
+        observation,
+        error=None,
     ):
         if self._reporter is None or attempt is None:
             return
+        status = classify_a2a_call(observation, error)
+        if (status == RetStatus.RetFail and error is None
+                and not self._observation_interceptor_installed):
+            # Custom agent factories without an official A2A client expose
+            # no result frames; trust the outer no-error completion instead.
+            status = RetStatus.RetSuccess
+        http_status = observation.http_status if observation is not None else 0
+        operation = (observation.operation if observation is not None else "") or "SendMessage"
         await self._reporter.report(
             service=self._agent_name,
             host=attempt.host,
             port=attempt.port,
-            method="message/send",
+            method=operation,
             instance_type=InstanceType.A2A,
             started_at=started_at,
-            success=success,
-            timeout=timeout,
+            success=status == RetStatus.RetSuccess,
+            timeout=status == RetStatus.RetTimeout,
+            ret_code=ret_code_for_status(status, http_status),
+            ret_status=status,
+            tool_name="",
+            http_status=http_status,
+            completed_at=time.time(),
+            started_ns=started_ns,
         )
 
     async def observe(self, msgs):
