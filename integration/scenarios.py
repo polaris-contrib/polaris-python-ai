@@ -21,11 +21,13 @@
 import argparse
 import asyncio
 import contextlib
+import importlib
 import json
 import os
 import socket
 import subprocess
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -41,8 +43,13 @@ from a2a.types import AgentCard
 from agentscope.agent import A2AAgent
 from agentscope.message import UserMsg
 from agentscope.tool import Toolkit
+from polaris import AgentDiscoveryAPI
 from polaris.api.consumer import ConsumerAPI
 from polaris.api.skill import SkillAPI
+from polaris.pkg.model.agent_discovery import (
+    DiscoverAgentInstancesRequest,
+    GetAgentServicesRequest,
+)
 from polaris.pkg.model.error import SDKError
 from polaris.pkg.model.service import GetAllInstancesRequest
 from polaris.pkg.model.skill import SkillListRequest
@@ -72,8 +79,17 @@ from integration.support import (
     update_service_skill_mounts,
     verification_directory,
 )
+from polaris_ai.a2a import PolarisAutoDiscovery, new_chain_context
 from polaris_ai.a2a._card import decode_card
+from polaris_ai.a2a.chain import A2AChainContext
 from polaris_ai.agentscope import PolarisSkillLoader
+
+auto_discovery_provider = importlib.import_module(
+    "examples.agentscope.a2a-auto-discovery.provider.main",
+)
+auto_discovery_coordinator = importlib.import_module(
+    "examples.agentscope.a2a-auto-discovery.coordinator.main",
+)
 
 RETAIN_ENV = "POLARIS_E2E_RETAIN"
 
@@ -570,6 +586,193 @@ async def verify_a2a(
         "registration_port": registration_port,
         "business_port": business_port,
         "reply": reply,
+        "deregistered": True,
+    }
+
+
+async def verify_auto_discovery(address, namespace, token, stub):
+    """Search the AI Agent catalog and delegate to a downstream Agent."""
+    if stub is not None:
+        billing, order = "billing-refunds", "order-status"
+        discovery_message = "help me refund order 123"
+    else:
+        run_tag = uuid.uuid4().hex[:12]
+        billing = service_name(f"billing-refunds-auto-{run_tag}")
+        order = service_name(f"order-status-auto-{run_tag}")
+        discovery_message = f"help me refund order 123 {run_tag}"
+    host = registration_host(address, stub)
+    args = sdk_arguments(address, namespace)
+    ownership = {}
+    if stub is not None:
+        public_token = ""
+    else:
+        public_token = token
+        ownership = {
+            billing: own_service(address, namespace, billing),
+            order: own_service(address, namespace, order),
+        }
+    providers = []
+    probe = None
+    reply = static_reply = fallback_reply = ""
+    try:
+        for service in (billing, order):
+            providers.append(asyncio.create_task(
+                auto_discovery_provider.main([
+                    *args,
+                    "--service", service,
+                    "--service-token", public_token,
+                    "--host", host,
+                    "--port", "0",
+                    "--ttl", "1",
+                ])
+            ))
+        probe = _common.context(
+            _common.parser("Auto discovery probe").parse_args(args),
+            component="auto-discovery-probe",
+        )
+        probe_api = AgentDiscoveryAPI(probe)
+
+        async def registered():
+            for task in providers:
+                if task.done():
+                    await task
+                    raise AssertionError("Auto discovery provider exited before readiness")
+            snapshot = await probe_api.async_get_agent_services(
+                GetAgentServicesRequest(namespace),
+            )
+            names = {item.name for item in snapshot.services}
+            return {billing, order} <= names
+
+        await eventually(registered, timeout=30)
+        if ownership:
+            for service in (billing, order):
+                instances = await probe_api.async_discover_agent_instances(
+                    DiscoverAgentInstancesRequest(namespace, service),
+                )
+                ids = [
+                    node.get_id()
+                    for node in instances.get_instances()
+                    if node.is_healthy() and not node.is_isolated()
+                ]
+                assert ids, f"no healthy instance found for {service}"
+                record_ownership(ownership[service], ids[0], token)
+
+        if stub is not None:
+            controller = PolarisAutoDiscovery(
+                probe_api,
+                namespace,
+                self_service="coordinator",
+                protocol_binding="JSONRPC",
+            )
+            try:
+                run = controller.new_run(
+                    "help me refund order 123",
+                    chain=new_chain_context("integration-chain"),
+                    credential="probe-credential",
+                )
+                found = await controller.discover(run, "billing refunds", 5)
+                assert found.candidates and found.candidates[0].service == billing
+                first_id = found.candidates[0].candidate_id
+                instance_before = len(stub.discover_requests(1))
+                second = await controller.discover(run, "billing refunds", 5)
+                assert second.candidates and second.candidates[0].candidate_id != first_id
+                stale = await controller.invoke(run, first_id, "refund order")
+                assert stale.status == "candidate_expired"
+                assert len(stub.discover_requests(1)) == instance_before
+                limited_run = controller.new_run(
+                    "help me refund order 123",
+                    chain=A2AChainContext("integration-chain-limit", 3, 3),
+                    credential="probe-credential",
+                )
+                limited_found = await controller.discover(
+                    limited_run, "billing refunds", 5,
+                )
+                assert limited_found.candidates
+                limited = await controller.invoke(
+                    limited_run, limited_found.candidates[0].candidate_id, "refund order",
+                )
+                assert limited.status == "hop_limit_exceeded"
+                assert len(stub.discover_requests(1)) == instance_before
+                controller.close_run(run)
+                controller.close_run(limited_run)
+            finally:
+                controller.close()
+        await asyncio.to_thread(probe.destroy)
+        probe = None
+
+        async def run_coordinator(extra, message):
+            return await auto_discovery_coordinator.main([
+                *args, "--message", message, *extra,
+            ])
+
+        instance_before = len(stub.discover_requests(1)) if stub is not None else 0
+        reply = await run_coordinator((), discovery_message)
+        assert reply == f"completed: {billing}: {discovery_message}", reply
+        if stub is not None:
+            assert stub.discover_requests(6)
+            new_instances = stub.discover_requests(1)[instance_before:]
+            assert len(new_instances) == 1
+            assert new_instances[0].service.name.value == billing
+            assert new_instances[0].service.revision.value == ""
+
+        catalog_before = len(stub.discover_requests(6)) if stub is not None else 0
+        instance_before = len(stub.discover_requests(1)) if stub is not None else 0
+        static_reply = await run_coordinator(
+            ("--static-service", "static"), "static refund routing",
+        )
+        assert static_reply == "static: static refund routing", static_reply
+        if stub is not None:
+            assert len(stub.discover_requests(6)) == catalog_before
+            assert len(stub.discover_requests(1)) == instance_before
+
+        if stub is not None:
+            for backup_root in (
+                Path(os.environ["POLARIS_DEMO_RUN_DIR"]) / "polaris" / "backup",
+                Path.cwd() / "polaris" / "backup",
+            ):
+                for backup in backup_root.rglob("*#agent_services.json"):
+                    backup.unlink(missing_ok=True)
+            instance_before = len(stub.discover_requests(1))
+            stub.fail_catalog = True
+            try:
+                fallback_reply = await run_coordinator(
+                    ("--fallback-service", billing), "fallback refund task",
+                )
+            finally:
+                stub.fail_catalog = False
+            assert fallback_reply == f"fallback: {billing}: fallback refund task", fallback_reply
+            new_instances = stub.discover_requests(1)[instance_before:]
+            assert len(new_instances) == 1
+            assert new_instances[0].service.name.value == billing
+
+            stub.hide_agent(billing)
+            try:
+                hidden_reply = await run_coordinator((), "help me refund order 123")
+            finally:
+                with stub.lock:
+                    stub.hidden_agents.discard(billing)
+                    stub.revision += 1
+            assert hidden_reply == f"completed: {order}: help me refund order 123", hidden_reply
+    finally:
+        for task in providers:
+            task.cancel()
+        for task in providers:
+            with contextlib.suppress(asyncio.CancelledError):
+                results = await asyncio.gather(task, return_exceptions=True)
+                for item in results:
+                    if isinstance(item, BaseException) and not isinstance(
+                        item, asyncio.CancelledError,
+                    ):
+                        raise item
+        if probe is not None:
+            await asyncio.to_thread(probe.destroy)
+    if stub is not None:
+        assert not stub.instances
+    return {
+        "services": [billing, order],
+        "reply": reply,
+        "static_reply": static_reply,
+        "fallback_reply": fallback_reply,
         "deregistered": True,
     }
 
@@ -1455,6 +1658,8 @@ async def verify(demo, real):
                     if demo == "skill-console"
                     else await verify_agent_service(address, namespace, stub)
                     if demo == "agent-service"
+                    else await verify_auto_discovery(address, namespace, token, stub)
+                    if demo == "auto-discovery"
                     else await verify_skills(demo, address, namespace, stub)
                 )
         finally:
@@ -1480,6 +1685,7 @@ async def verify(demo, real):
         "runtime-multi": ("base", "agentscope", "skill"),
         "skill-console": ("agentscope", "skill"),
         "agent-service": ("agentscope", "skill"),
+        "auto-discovery": ("base", "a2a"),
     }[demo]
     ai_logs = assert_ai_logs(*expected_ai_categories)
     result.update(
@@ -1510,6 +1716,7 @@ def main():
             "runtime-multi",
             "skill-console",
             "agent-service",
+            "auto-discovery",
         ),
         required=True,
     )

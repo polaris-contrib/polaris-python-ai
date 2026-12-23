@@ -15,6 +15,7 @@ dist/
 .runtime/
 .build/
 /polaris/
+/cloud-runs/
 examples/**/bin
 examples/**/x86-bin
 /.agents

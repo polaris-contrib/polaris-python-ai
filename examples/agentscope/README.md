@@ -22,6 +22,8 @@ through `PolarisAgentConfig` and `PolarisAgentRuntime`.
 Additional runnable demos:
 
 - `a2a/streaming_provider`: one Agent per A2A context with streamed Tool output.
+- `a2a-auto-discovery`: a coordinator searches the Polaris AI Agent catalog and
+  delegates to a downstream Agent.
 - `a2a/console_consumer`: Polaris discovery plus AgentScope `launch_console`.
 - `a2a/state_resume`: persist and resume `A2AAgentState`.
 - `mcp/agent`: self-contained MCP Server, Polaris registration and real Tool call.

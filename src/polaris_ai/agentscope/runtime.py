@@ -21,6 +21,16 @@ from polaris.api.log import LogOptions
 
 from polaris_ai._async import await_completion, drain_task
 from polaris_ai.a2a import PolarisA2ARegistrar, PolarisA2AResolver
+from polaris_ai.a2a.auto_discovery import (
+    DEFAULT_INVOCATION_TIMEOUT_SECONDS,
+    PolarisAutoDiscovery,
+)
+from polaris_ai.agentscope.auto_discovery import (
+    PolarisAutoDiscoveryMiddleware,
+    PolarisAutoDiscoveryTools,
+    build_auto_discovery_toolkit,
+    copy_toolkit,
+)
 from polaris_ai.agentscope.config import PolarisAgentConfig
 from polaris_ai.agentscope.context import PolarisAgentContext
 from polaris_ai.agentscope.middleware import (
@@ -52,6 +62,8 @@ class PolarisAgentRuntime:
         self.skill_loader: PolarisSkillLoader | None = None
         self.resolver: PolarisA2AResolver | None = None
         self.registrar: PolarisA2ARegistrar | None = None
+        self.auto_discovery: PolarisAutoDiscovery | None = None
+        self._auto_discovery_controllers: list[PolarisAutoDiscovery] = []
         self.mcp_resolver = None
         self._skill_toolkit = None
         self._mcp_clients = []
@@ -123,13 +135,16 @@ class PolarisAgentRuntime:
                     logger=self._category_logger("mcp"),
                     metrics_logger=self._category_logger("metrics"),
                 )
+            if config.a2a.enabled and config.a2a.auto_discovery.enabled:
+                self.auto_discovery = self.create_auto_discovery()
             if self.ai_logger is not None:
                 self.ai_logger.get_logger("base").info(
                     "Initialized Polaris AI runtime: namespace=%s skill=%s "
-                    "a2aRegistry=%s a2aDiscovery=%s mcp=%s",
+                    "a2aRegistry=%s a2aDiscovery=%s autoDiscovery=%s mcp=%s",
                     config.namespace, config.skill.enabled,
                     config.a2a.enabled and config.a2a.registry.enabled,
                     config.a2a.enabled and config.a2a.discovery.enabled,
+                    bool(config.a2a.enabled and config.a2a.auto_discovery.enabled),
                     config.mcp.enabled,
                 )
                 self.ai_logger.get_logger("base").debug(
@@ -203,23 +218,82 @@ class PolarisAgentRuntime:
                 return
         raise ValueError("Toolkit has no basic tool group")
 
+    def create_auto_discovery(self, *, static_target_matcher=None, static_fallback=None,
+                              protocol_binding: str = "", self_service: str = "",
+                              invocation_timeout: float = DEFAULT_INVOCATION_TIMEOUT_SECONDS,
+                              ) -> PolarisAutoDiscovery:
+        """Create one runtime-owned auto-discovery controller.
+
+        Static matching and fallback policies are supplied by the application;
+        the framework never invents them.
+        """
+        self._check_open()
+        config = self.config
+        if not (config.a2a.enabled and config.a2a.auto_discovery.enabled):
+            raise RuntimeError("A2A auto discovery is disabled for this PolarisAgentRuntime")
+        controller = PolarisAutoDiscovery(
+            self.context.agent_discovery,
+            config.namespace,
+            max_candidates=config.a2a.auto_discovery.max_candidates,
+            max_hops=config.a2a.auto_discovery.max_hops,
+            self_service=self_service,
+            protocol_binding=protocol_binding,
+            static_target_matcher=static_target_matcher,
+            static_fallback=static_fallback,
+            logger=self._category_logger("a2a"),
+            invocation_timeout=invocation_timeout,
+        )
+        self._auto_discovery_controllers.append(controller)
+        return controller
+
     def create_agent(self, *, name: str, system_prompt: str, model, toolkit=None,
-                     middlewares=(), **kwargs):
-        """Create a native Agent with the configured Polaris Skill attachment."""
+                     middlewares=(), auto_discovery=None, **kwargs):
+        """Create a native Agent with configured Polaris adapters attached."""
         self._check_open()
         from agentscope.agent import Agent
 
         selected_toolkit = toolkit
         selected_middlewares = list(middlewares)
-        if (self.config.skill.enabled and self.config.skill.attach_to_agent
-                and self.skill_loader is not None):
+        controller = None
+        if self.config.a2a.enabled and self.config.a2a.auto_discovery.enabled:
+            if auto_discovery is False:
+                controller = None
+            elif auto_discovery is None:
+                # The shared controller excludes each agent through its run binding.
+                controller = self.auto_discovery or self.create_auto_discovery()
+            elif isinstance(auto_discovery, PolarisAutoDiscovery):
+                controller = auto_discovery
+            else:
+                raise TypeError(
+                    "auto_discovery must be None, False or a PolarisAutoDiscovery controller",
+                )
+        elif auto_discovery not in (None, False):
+            raise RuntimeError("A2A auto discovery is disabled for this PolarisAgentRuntime")
+
+        skill_attach = (self.config.skill.enabled and self.config.skill.attach_to_agent
+                        and self.skill_loader is not None)
+        if skill_attach:
             if selected_toolkit is None:
                 selected_toolkit = self.skill_toolkit
+                if controller is not None:
+                    # Never mutate the runtime-shared skill Toolkit.
+                    selected_toolkit = copy_toolkit(selected_toolkit)
             else:
+                if controller is not None:
+                    selected_toolkit = copy_toolkit(selected_toolkit)
                 self._attach_skill_loader(selected_toolkit)
             selected_middlewares.append(PolarisDynamicSkillMiddleware(
                 self.skill_loader,
                 logger=self._category_logger("agentscope"),
+            ))
+        if controller is not None:
+            tools = PolarisAutoDiscoveryTools(controller, logger=self._category_logger("a2a"))
+            selected_toolkit = build_auto_discovery_toolkit(selected_toolkit, tools.tools)
+            selected_middlewares.append(PolarisAutoDiscoveryMiddleware(
+                controller,
+                tools=tools,
+                credential_provider=self.context.discovery_credential,
+                logger=self._category_logger("a2a"),
             ))
         return Agent(
             name=name,
@@ -324,6 +398,17 @@ class PolarisAgentRuntime:
             raise RuntimeError("PolarisAgentRuntime is closed")
 
     async def _close_adapters(self):
+        for controller in list(getattr(self, "_auto_discovery_controllers", ())):
+            try:
+                controller.close()
+            except Exception as error:
+                logger = self._category_logger("a2a")
+                if logger is not None:
+                    logger.warning_throttled(
+                        ("close-auto-discovery", self.config.namespace),
+                        "Failed to close auto discovery controller: %s", error,
+                    )
+        self._auto_discovery_controllers = []
         if self.registrar is not None:
             await self.registrar.async_close()
         if self.resolver is not None:

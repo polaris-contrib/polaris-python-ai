@@ -213,6 +213,7 @@ def capture_owned_service_identity(record, token=""):
     url = (
         f"{data['console']}/naming/v1/services?"
         f"namespace={urllib.parse.quote(data['namespace'])}"
+        f"&name={urllib.parse.quote(data['service'])}"
     )
     request = urllib.request.Request(url, headers={"X-Polaris-Token": token} if token else {})
     with urllib.request.urlopen(request, timeout=10) as response:

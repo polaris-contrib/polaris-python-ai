@@ -123,7 +123,7 @@ uv lock --check
 依赖 `polaris-python` 时使用兼容范围：
 
 ```toml
-dependencies = ["polaris-python>=0.0.1.dev0,<0.1"]
+dependencies = ["polaris-python>=0.2.0,<0.3"]
 ```
 
 修改依赖下限或上限时，需要同时更新 `pyproject.toml` 和 `uv.lock`。

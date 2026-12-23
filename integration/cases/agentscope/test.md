@@ -89,7 +89,9 @@ verification.log、console.log 和 SDK 分类日志。所有 Context 都验证�
 
 ## 进程与组件
 
-`--only agentscope` 与默认全量运行一样，按顺序运行 14 个 case。
+`--only agentscope` 与默认全量运行一样，按顺序运行 15 个 case。
+15 个默认 case 的完整列表、每个 case 的验证摘要和详细说明链接见
+[总说明的用例总览](../../test.md)。
 `runner.py` 每次只启动一个 `scenarios.py` 验证子进程；Provider、Consumer、
 Probe、Uvicorn 与本地 Agent 都在该子进程内。A2A、MCP Agent 和 Agent Service
 启动业务监听器，Skill/Runtime 不启动监听器。离线 Stub 也是进程内对象。
@@ -115,7 +117,10 @@ MCP Agent 另注册 `agentscope-mcp-agent-*` 的 1 个实例，使用本机源 I
 本机源 IP 与动态监听端口、protocol `http`，仅离线 Stub 使用 `127.0.0.1`。
 两者 version 均为 `1.0.0`、TTL 均为 `1`。
 
-因此默认全量成功时共 8 个自建服务、每个 1 个实例。纯 Skill/Runtime 不注册，
+A2A 自动搜索另注册 `billing-refunds-auto-*` 与 `order-status-auto-*` 两个服务，
+各 1 个实例；同样为本机源 IP、port `1`、空 protocol、version `1.0.0`、TTL `1`。
+
+因此默认全量成功时共 10 个自建服务、每个 1 个实例。纯 Skill/Runtime 不注册，
 MCP 解析只读 `POLARIS_MCP_SERVICE`，挂载 Skill 只读 `POLARIS_AGENT_SERVICE`
 及已发布资源。离线注册仅存在于各自 Stub。结束时反注册自建实例，但真实服务
 对象可能保留，外部资源不删除。
@@ -133,6 +138,9 @@ MCP 解析只读 `POLARIS_MCP_SERVICE`，挂载 Skill 只读 `POLARIS_AGENT_SERV
 - Dynamic Skill：mounted Provider 初始返回 `No skills` → 注册后给自建服务
   写入挂载 → 同一实例的 `/skill-list` 和 `/skill <name>` 热生效。
 - Runtime：共享本地组件，检查装配或两个 Agent 的 Skill 回复，不做远程 A2A 调用。
+- A2A 自动搜索：注册两个下游 Provider → Probe 通过 AgentDiscoveryAPI 等目录可见 →
+  协调者 `discover_agents` 搜索并按关键词排序 → `invoke_agent` 用候选 ID 只查选中服务
+  实例并发送一次 A2A 请求；离线还验证旧候选 ID 失效、跳数超限、静态优先、静态回退与隐藏。
 - Agent Service：根据 ready 文件直接 HTTP 调用 `/health` 和 `/chat`，校验
   两个 session；停服后才以 Polaris Probe 确认实例移除。
 

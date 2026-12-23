@@ -23,6 +23,7 @@ from a2a.client.interceptors import ClientCallInterceptor
 from polaris.pkg.model.service import InstanceType
 
 from polaris_ai._async import await_completion
+from polaris_ai.a2a.chain import CHAIN_HEADERS, get_chain_context
 from polaris_ai.a2a.resolver import (
     AgentCardNotFoundError,
     ResolvedAgentCard,
@@ -44,6 +45,38 @@ class _ReplyResponse(ClientCallInterceptor):
     async def after(self, args):
         if args.method in ("send_message", "send_message_streaming"):
             self.received = True
+
+
+class _ChainHeadersInterceptor(ClientCallInterceptor):
+    """Replace delegation-chain headers on managed static A2A calls."""
+
+    def __init__(self, holder):
+        self._holder = holder
+
+    async def before(self, args):
+        chain = self._holder.get("chain")
+        if chain is None:
+            return
+        from a2a.client import ClientCallContext
+
+        parameters = {}
+        context = getattr(args, "context", None)
+        if context is not None and context.service_parameters:
+            parameters.update(context.service_parameters)
+        for name in CHAIN_HEADERS:
+            for key in [key for key in list(parameters.keys())
+                        if str(key).lower() == name.lower()]:
+                del parameters[key]
+        for name, value in chain.headers().items():
+            parameters[name] = value
+        state = dict(context.state) if context is not None else {}
+        timeout = context.timeout if context is not None else None
+        args.context = ClientCallContext(
+            state=state, timeout=timeout, service_parameters=parameters,
+        )
+
+    async def after(self, args):
+        pass
 
 
 class PolarisA2AAgent:
@@ -100,6 +133,7 @@ class PolarisA2AAgent:
             )
         self._agent = None
         self._response = _ReplyResponse()
+        self._chain_holder = {"chain": None}
         self._resolved: ResolvedAgentCard | None = None
         self._resolved_at = 0.0
         self._lock = asyncio.Lock()
@@ -230,6 +264,7 @@ class PolarisA2AAgent:
             add_interceptor = getattr(getattr(agent, "_client", None), "add_interceptor", None)
             if callable(add_interceptor):
                 await add_interceptor(response)
+                await add_interceptor(_ChainHeadersInterceptor(self._chain_holder))
             await agent.__aenter__()
         except BaseException:
             try:
@@ -303,113 +338,132 @@ class PolarisA2AAgent:
 
     async def reply(self, inputs):
         async with self._lock:
-            self.logger.debug("Sending non-streaming A2A request: name=%s", self._agent_name)
-            agent = await self._ensure_agent()
-            observed = self._start_attempt(agent)
-            attempt = self._resolved
-            started_at = time.monotonic()
-            final_message = None
-            saw_remote_event = False
+            chain = get_chain_context()
+            self._chain_holder["chain"] = None if chain is None else chain.next_hop()
             try:
-                async for event in agent.reply_stream(inputs, yield_final_msg=True):
-                    if not _is_local_reply_start_event(event):
-                        saw_remote_event = True
-                    if isinstance(event, _message_type()):
-                        final_message = event
-                if final_message is None:
-                    raise RuntimeError("A2A agent did not produce a final message")
-                await self._report_call(attempt, started_at, success=True)
-                self.logger.debug("Completed non-streaming A2A request: name=%s",
-                                  self._agent_name)
-                return final_message
-            except BaseException as error:
-                await self._report_call(
-                    attempt, started_at, success=False,
-                    timeout=self._is_timeout(error),
-                )
-                if self._response.received or saw_remote_event or not self._is_retryable(error):
-                    self.logger.debug(
-                        "A2A request failed without retry: name=%s error=%r",
-                        self._agent_name, error,
-                    )
-                    raise
-                await self._replace_agent(attempt, observed)
-                retry_started = time.monotonic()
-                retry_attempt = self._resolved
-                try:
-                    self.logger.debug("Retrying A2A request: name=%s", self._agent_name)
-                    reply = await self._agent.reply(inputs)
-                except BaseException as retry_error:
-                    await self._report_call(
-                        retry_attempt, retry_started, success=False,
-                        timeout=self._is_timeout(retry_error),
-                    )
-                    raise
-                await self._report_call(retry_attempt, retry_started, success=True)
-                self.logger.debug("Retried A2A request succeeded: name=%s", self._agent_name)
-                return reply
+                return await self._reply_locked(inputs)
+            finally:
+                self._chain_holder["chain"] = None
 
     async def reply_stream(self, inputs, *, yield_final_msg: bool = False):
         async with self._lock:
-            self.logger.debug("Sending streaming A2A request: name=%s", self._agent_name)
-            agent = await self._ensure_agent()
-            observed = self._start_attempt(agent)
-            attempt = self._resolved
-            started_at = time.monotonic()
-            yielded = False
-            succeeded = False
-            success_attempt = attempt
-            success_started = started_at
-            pending_local = []
+            chain = get_chain_context()
+            self._chain_holder["chain"] = None if chain is None else chain.next_hop()
             try:
-                async for event in agent.reply_stream(inputs, yield_final_msg=yield_final_msg):
-                    if _is_local_reply_start_event(event):
-                        # AgentScope emits this before sending the request.
-                        # Buffer it so a retry can emit its own start event.
-                        pending_local.append(event)
-                        continue
-                    for item in pending_local:
-                        yield item
-                    pending_local.clear()
-                    yielded = True
+                async for event in self._reply_stream_locked(
+                    inputs, yield_final_msg=yield_final_msg,
+                ):
                     yield event
+            finally:
+                self._chain_holder["chain"] = None
+
+    async def _reply_locked(self, inputs):
+        self.logger.debug("Sending non-streaming A2A request: name=%s", self._agent_name)
+        agent = await self._ensure_agent()
+        observed = self._start_attempt(agent)
+        attempt = self._resolved
+        started_at = time.monotonic()
+        final_message = None
+        saw_remote_event = False
+        try:
+            async for event in agent.reply_stream(inputs, yield_final_msg=True):
+                if not _is_local_reply_start_event(event):
+                    saw_remote_event = True
+                if isinstance(event, _message_type()):
+                    final_message = event
+            if final_message is None:
+                raise RuntimeError("A2A agent did not produce a final message")
+            await self._report_call(attempt, started_at, success=True)
+            self.logger.debug("Completed non-streaming A2A request: name=%s",
+                              self._agent_name)
+            return final_message
+        except BaseException as error:
+            await self._report_call(
+                attempt, started_at, success=False,
+                timeout=self._is_timeout(error),
+            )
+            if self._response.received or saw_remote_event or not self._is_retryable(error):
+                self.logger.debug(
+                    "A2A request failed without retry: name=%s error=%r",
+                    self._agent_name, error,
+                )
+                raise
+            await self._replace_agent(attempt, observed)
+            retry_started = time.monotonic()
+            retry_attempt = self._resolved
+            try:
+                self.logger.debug("Retrying A2A request: name=%s", self._agent_name)
+                reply = await self._agent.reply(inputs)
+            except BaseException as retry_error:
+                await self._report_call(
+                    retry_attempt, retry_started, success=False,
+                    timeout=self._is_timeout(retry_error),
+                )
+                raise
+            await self._report_call(retry_attempt, retry_started, success=True)
+            self.logger.debug("Retried A2A request succeeded: name=%s", self._agent_name)
+            return reply
+
+    async def _reply_stream_locked(self, inputs, *, yield_final_msg: bool = False):
+        self.logger.debug("Sending streaming A2A request: name=%s", self._agent_name)
+        agent = await self._ensure_agent()
+        observed = self._start_attempt(agent)
+        attempt = self._resolved
+        started_at = time.monotonic()
+        yielded = False
+        succeeded = False
+        success_attempt = attempt
+        success_started = started_at
+        pending_local = []
+        try:
+            async for event in agent.reply_stream(inputs, yield_final_msg=yield_final_msg):
+                if _is_local_reply_start_event(event):
+                    # AgentScope emits this before sending the request.
+                    # Buffer it so a retry can emit its own start event.
+                    pending_local.append(event)
+                    continue
                 for item in pending_local:
                     yield item
                 pending_local.clear()
-                succeeded = True
-            except BaseException as error:
-                await self._report_call(
-                    attempt, started_at, success=False,
-                    timeout=self._is_timeout(error),
+                yielded = True
+                yield event
+            for item in pending_local:
+                yield item
+            pending_local.clear()
+            succeeded = True
+        except BaseException as error:
+            await self._report_call(
+                attempt, started_at, success=False,
+                timeout=self._is_timeout(error),
+            )
+            if self._response.received or yielded or not self._is_retryable(error):
+                self.logger.debug(
+                    "A2A stream failed without retry: name=%s yielded=%s error=%r",
+                    self._agent_name, yielded, error,
                 )
-                if self._response.received or yielded or not self._is_retryable(error):
-                    self.logger.debug(
-                        "A2A stream failed without retry: name=%s yielded=%s error=%r",
-                        self._agent_name, yielded, error,
-                    )
-                    raise
-                await self._replace_agent(attempt, observed)
-                retry_attempt = self._resolved
-                retry_started = time.monotonic()
-                try:
-                    async for event in self._agent.reply_stream(
-                        inputs, yield_final_msg=yield_final_msg,
-                    ):
-                        yield event
-                except BaseException as retry_error:
-                    await self._report_call(
-                        retry_attempt, retry_started, success=False,
-                        timeout=self._is_timeout(retry_error),
-                    )
-                    raise
-                succeeded = True
-                success_attempt = retry_attempt
-                success_started = retry_started
-            finally:
-                if succeeded:
-                    await self._report_call(success_attempt, success_started, success=True)
-                    self.logger.debug("Completed streaming A2A request: name=%s",
-                                      self._agent_name)
+                raise
+            await self._replace_agent(attempt, observed)
+            retry_attempt = self._resolved
+            retry_started = time.monotonic()
+            try:
+                async for event in self._agent.reply_stream(
+                    inputs, yield_final_msg=yield_final_msg,
+                ):
+                    yield event
+            except BaseException as retry_error:
+                await self._report_call(
+                    retry_attempt, retry_started, success=False,
+                    timeout=self._is_timeout(retry_error),
+                )
+                raise
+            succeeded = True
+            success_attempt = retry_attempt
+            success_started = retry_started
+        finally:
+            if succeeded:
+                await self._report_call(success_attempt, success_started, success=True)
+                self.logger.debug("Completed streaming A2A request: name=%s",
+                                  self._agent_name)
 
     async def _report_call(
         self,

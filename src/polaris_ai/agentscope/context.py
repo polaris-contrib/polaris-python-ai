@@ -18,12 +18,14 @@
 import asyncio
 from collections.abc import Iterable
 
+from polaris.api.agent_discovery import AgentDiscoveryAPI
 from polaris.api.config import init_context_by_config
 from polaris.api.consumer import ConsumerAPI
 from polaris.api.log import LogOptions
 from polaris.api.provider import ProviderAPI
 from polaris.api.skill import SkillAPI
 from polaris.pkg.config.api import Configuration
+from polaris.pkg.model.agent_discovery import agent_discovery_cache_scope
 
 from polaris_ai._async import await_completion
 
@@ -132,6 +134,7 @@ class PolarisAgentContext:
             self.provider = ProviderAPI(self._context)
             self.consumer = ConsumerAPI(self._context)
             self.skill = SkillAPI(self._context)
+            self.agent_discovery = AgentDiscoveryAPI(self._context)
         except BaseException:
             self.close()
             raise
@@ -174,8 +177,26 @@ class PolarisAgentContext:
         self.provider = None
         self.consumer = None
         self.skill = None
+        self.agent_discovery = None
         if self._owns_context and self._context is not None:
             self._context.destroy()
+
+    def discovery_credential(self) -> str:
+        """Return a stable fingerprint of the connector credential and backend."""
+        self._check_open()
+        config = getattr(self._context, "config", None)
+        if config is None:
+            getter = getattr(self._context, "get_config", None)
+            config = getter() if callable(getter) else None
+        if config is None:
+            return ""
+        try:
+            connector = config.get_global().get_server_connector()
+            return agent_discovery_cache_scope(
+                connector.get_token(), connector.get_protocol(), connector.get_addresses(),
+            )
+        except AttributeError:
+            return ""
 
     async def async_close(self):
         await await_completion(asyncio.to_thread(self.close))

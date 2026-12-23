@@ -16,6 +16,35 @@
 分组选择可以用逗号分隔。A2A provider 和 consumer 选择器都运行完整配对验证，
 不会要求手动启动另一个进程。所有场景各自启动子进程，失败后继续其他场景，最后汇总。
 
+## 用例总览
+
+以下 15 个 case 是 `runner.py` 中 `GROUPS[""]` 的默认全量顺序，也是云端
+`./run-e2e.sh --all` 实际执行的用例。每个 case 的详细断言和资源说明见
+“详细说明”列；`agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是
+`agentscope/a2a` 分组的子选择器，不在默认 15 项中单独重复执行。
+
+| 序号 | 用例与场景 | 验证内容 | 云端 `--all` 的 fixture 依赖 | 详细说明 |
+| ---: | --- | --- | --- | --- |
+| 1 | `agentscope/a2a`<br>`--demo a2a` | 标准 A2A Provider/Consumer 完整链路：注册、AgentCard 发现、JSON-RPC/SSE 调用、Echo/流式 Tool 与反注册 | 无（自包含） | [a2a/test.md](cases/agentscope/a2a/test.md) |
+| 2 | `agentscope/a2a/streaming_provider`<br>`--demo streaming-provider` | 流式 A2A Provider 与 Consumer/Toolkit 调用，校验流式 Tool 结果 | 无（自包含） | [streaming_provider/test.md](cases/agentscope/a2a/streaming_provider/test.md) |
+| 3 | `agentscope/a2a/console_consumer`<br>`--demo streaming-provider` | A2A Console Consumer 非交互路径调用 | 无（自包含） | [console_consumer/test.md](cases/agentscope/a2a/console_consumer/test.md) |
+| 4 | `agentscope/a2a/state_resume`<br>`--demo state-resume` | 两次 A2A 交互通过状态文件恢复同一个 `context_id` | 无（自包含） | [state_resume/test.md](cases/agentscope/a2a/state_resume/test.md) |
+| 5 | `agentscope/a2a-auto-discovery`<br>`--demo auto-discovery` | 协调者搜索 AI Agent 目录、按候选 ID 一次性查询实例并委派下游 Agent；离线还覆盖静态优先、静态回退和隐藏服务 | 无（自包含） | [a2a-auto-discovery/test.md](cases/agentscope/a2a-auto-discovery/test.md) |
+| 6 | `agentscope/a2a/skill`<br>`--demo skill-a2a` | A2A Agent 加载 Skill 并通过 `/skill-list`、`/skill <name>` 回答 | 已发布 Skill；设置 `POLARIS_AGENT_SERVICE` 时优先使用挂载 Skill | [a2a/skill/test.md](cases/agentscope/a2a/skill/test.md) |
+| 7 | `agentscope/a2a/dynamic_skill`<br>`--demo dynamic-skill-a2a` | Provider 注册后动态写入挂载元数据，同一实例无需重启即可加载 Skill | 已发布 Skill（动态写入本次自建服务的挂载） | [a2a/dynamic_skill/test.md](cases/agentscope/a2a/dynamic_skill/test.md) |
+| 8 | `agentscope/mcp`<br>`--demo mcp` | 发现健康 MCP 实例、解析 `/mcp` endpoint、读取 Service Contract 的禁用 Tool 列表 | `POLARIS_MCP_SERVICE`（MCP 服务、实例与 Service Contract） | [mcp/test.md](cases/agentscope/mcp/test.md) |
+| 9 | `agentscope/mcp/agent`<br>`--demo mcp-agent` | 自建 MCP HTTP Server，Agent 发现并实际执行 `tools/list`、`tools/call echo_text` | 无（自包含） | [mcp/agent/test.md](cases/agentscope/mcp/agent/test.md) |
+| 10 | `agentscope/runtime`<br>`--demo runtime` | `PolarisAgentRuntime` 借用 Context，装配 Skill/A2A 适配器并加载 Skill | 已发布 Skill | [runtime/test.md](cases/agentscope/runtime/test.md) |
+| 11 | `agentscope/runtime/multi_agent`<br>`--demo runtime-multi` | 单 Runtime 多 Agent 共享 Toolkit/Skill，并分别返回 Skill 名称和说明 | 已发布 Skill | [runtime/multi_agent/test.md](cases/agentscope/runtime/multi_agent/test.md) |
+| 12 | `agentscope/skill/published`<br>`--demo published` | 分页列出已发布 Skill、下载并读取 ZIP、校验缓存复用与临时目录清理 | 已发布 Skill | [skill/published/test.md](cases/agentscope/skill/published/test.md) |
+| 13 | `agentscope/skill/mounted`<br>`--demo mounted` | 从 `POLARIS_AGENT_SERVICE` 的服务扩展元数据加载挂载 Skill，不调用已发布列表 | `POLARIS_AGENT_SERVICE`（带 Skill 挂载元数据的 AI Agent 服务） | [skill/mounted/test.md](cases/agentscope/skill/mounted/test.md) |
+| 14 | `agentscope/skill/console_agent`<br>`--demo skill-console` | Console Agent 通过 Skill loader/Toolkit 处理 `/skill-list` 和 `/skill <name>` | 已发布 Skill | [skill/console_agent/test.md](cases/agentscope/skill/console_agent/test.md) |
+| 15 | `agentscope/agent_service`<br>`--demo agent-service` | 启动 Agent Service，HTTP `/health`、两次 `/chat` 校验 Skill/Echo 与 session，并验证停服后反注册 | 已发布 Skill | [agent_service/test.md](cases/agentscope/agent_service/test.md) |
+
+云端 `run-e2e.sh --all` 在运行验证前自动准备并校验已发布 Skill、带挂载
+元数据的 AI Agent 服务和可发现 MCP 服务，验证结束后按 `fixtures.json`
+清理本次创建的资源；预置的外部 fixture 不会修改或删除。
+
 ## 离线验证
 
 覆盖标准/流式 A2A、A2A 状态恢复、A2A 动态 Skill 挂载、MCP Tool 调用、已发布/挂载 Skill、
@@ -67,6 +96,37 @@ Skill 场景只给本次自建服务写入挂载元数据，不修改 Skill 资�
 POLARIS_EVENT_REPORTER_* 配置在示例公共入口应用，事件上报错误可从 event 日志查看；
 本验证不以独立事件服务存在作为断言前提。
 
+## 云端部署验证
+
+```bash
+./integration/cloud/build-package.sh
+```
+
+部署包同时构建本地 `polaris-python` 与 `polaris-python-ai` feature wheel，
+默认携带 Linux x86_64、Python 3.12 运行时。云端入口默认只选择
+`agentscope/a2a-auto-discovery`：
+
+```bash
+./run-e2e.sh --server <host>:8091
+
+./run-e2e.sh \
+  --server <polaris-host>:8091 \
+  --namespace polaris-python-integration \
+  --all
+```
+
+运行产物写入 `cloud-runs/<run-id>/`，包括 case 日志、运行记录、`summary.json`
+和 `analysis.txt`；结束后自动生成日志包。部署包不会部署 Polaris Server，目标
+测试环境必须支持 AI Agent 目录和一次性实例查询。完整流程见
+[`cloud/README-zh.md`](cloud/README-zh.md)。
+
+`--all` 或选择依赖 Skill/MCP 的场景时，`run-e2e.sh` 会先准备并校验已发布
+Skill、带 Skill 挂载元数据的 AI Agent 服务和带 Service Contract 的 MCP
+服务，并设置 `POLARIS_SKILL_NAME`、`POLARIS_AGENT_SERVICE`、
+`POLARIS_MCP_SERVICE`；运行结束后按 `fixtures.json` 自动清理本次创建的
+fixture。预置的同名环境变量会复用且不删除，`--no-prepare-fixtures` 可关闭
+自动准备。
+
 ## 执行产物与解读
 
 每次执行在对应场景目录创建 .logs/verify-时间-编号/ 或
@@ -87,7 +147,7 @@ verification.log、console.log 和 SDK 分类日志。所有 Context 都验证�
 
 ## 进程与组件
 
-入口脚本进入 `integration/runner.py`，默认按顺序运行 14 个 case。每个 case
+入口脚本进入 `integration/runner.py`，默认按顺序运行 15 个 case。每个 case
 另起一个 `python integration/scenarios.py --demo <场景>` 子进程，真实验证追加
 `--real`；任一时刻只运行一个 case。Provider、Consumer、Probe、Agent、
 Uvicorn 和 SDK 后台线程均在该子进程内，不是独立业务进程。
@@ -96,6 +156,8 @@ case 的 `.runtime/processes` 登记 PID、创建时间和命令，等待 cleanu
 
 - A2A：同进程启动 HTTP Provider、Consumer 和独立 SDK Probe；流式 Provider、
   Console Consumer 和 Dynamic Skill 用例各自重新启动一套组件。
+- A2A 自动搜索：同进程启动两个下游 Provider，协调者用固定输出模型执行
+  搜索、选择与委派，Probe 通过 AgentDiscoveryAPI 等待目录可见。
 - MCP：解析用例只启动客户端逻辑；Agent 用例在同进程启动 MCP HTTP Server
   和调用它的 Agent。
 - Skill / Runtime：运行 loader、Toolkit 或本地 Agent，不启动业务监听器。
@@ -109,7 +171,7 @@ case 的 `.runtime/processes` 登记 PID、创建时间和命令，等待 cleanu
 ## 注册服务与实例
 
 真实验证默认命名空间为 `polaris-python-ai-integration`。新建服务的时间戳为
-`YYYYMMDDhhmmssffffff`，共 20 位；默认全部 case 成功时有 8 次新建服务注册：
+`YYYYMMDDhhmmssffffff`，共 20 位；默认全部 case 成功时有 10 次新建服务注册：
 
 - 标准 A2A：`agentscope-a2a-<时间戳>`，1 个实例。
 - Streaming Provider / Console Consumer：各建一个
@@ -119,6 +181,8 @@ case 的 `.runtime/processes` 登记 PID、创建时间和命令，等待 cleanu
 - A2A Dynamic Skill：`agentscope-a2a-dynamic-skill-<时间戳>`，1 个实例。
 - MCP Agent：`agentscope-mcp-agent-<时间戳>`，1 个实例。
 - Agent Service：`agentscope-agent-service-<时间戳>`，1 个实例。
+- A2A 自动搜索：`billing-refunds-auto-<时间戳>`、`order-status-auto-<时间戳>`，
+  各 1 个实例。
 
 A2A 实例均为本机连接 Polaris 的源 IP、注册端口 `1`、空 protocol、
 version `1.0.0`、TTL `1`，三个 metadata 键为 `ai-agent-name`、`ai-agent-card`、

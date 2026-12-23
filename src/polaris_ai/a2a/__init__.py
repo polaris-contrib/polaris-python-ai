@@ -18,6 +18,41 @@
 from polaris_ai._version import __version__
 
 from ._card import A2A_VERSION_03, A2A_VERSION_10, SUPPORTED_A2A_VERSIONS
+from .auto_discovery import (
+    AgentCandidate,
+    AgentSkillSummary,
+    AutoDiscoveryRun,
+    CandidatePool,
+    DiscoverResult,
+    HttpClientA2AInvoker,
+    InvocationResult,
+    PolarisAutoDiscovery,
+    StaticAgentTarget,
+    catalog_error_reason,
+    credential_fingerprint,
+    rank_services,
+    resolve_top_k,
+    validate_query,
+    validate_task,
+)
+from .chain import (
+    CHAIN_ID_HEADER,
+    HOP_COUNT_HEADER,
+    MAX_HOPS_HEADER,
+    MAX_CHAIN_HOPS,
+    A2AChainContext,
+    A2AChainMiddleware,
+    ChainHeaderError,
+    ChainHopLimitError,
+    chain_context,
+    chain_headers,
+    get_chain_context,
+    install_chain_middleware,
+    new_chain_context,
+    parse_chain_headers,
+    set_chain_context,
+    set_chain_headers,
+)
 from .registry import A2ATransport, PolarisA2ARegistrar, RegisteredInstance
 from .resolver import (
     CONSUMER_BINDINGS,
@@ -28,7 +63,7 @@ from .resolver import (
     normalize_protocol_binding,
     select_interface,
 )
-from .server import PolarisA2AServerRegistration
+from .server import PolarisA2AServerRegistration, wrap_agent_asgi_app
 
 __all__ = [
     "A2ATransport",
@@ -43,7 +78,39 @@ __all__ = [
     "ResolvedAgentCard",
     "UnsupportedProtocolBindingError",
     "PolarisA2AServerRegistration",
+    "wrap_agent_asgi_app",
     "normalize_protocol_binding",
     "select_interface",
+    "AgentCandidate",
+    "AgentSkillSummary",
+    "AutoDiscoveryRun",
+    "CandidatePool",
+    "DiscoverResult",
+    "HttpClientA2AInvoker",
+    "InvocationResult",
+    "PolarisAutoDiscovery",
+    "StaticAgentTarget",
+    "catalog_error_reason",
+    "credential_fingerprint",
+    "rank_services",
+    "resolve_top_k",
+    "validate_query",
+    "validate_task",
+    "CHAIN_ID_HEADER",
+    "HOP_COUNT_HEADER",
+    "MAX_HOPS_HEADER",
+    "MAX_CHAIN_HOPS",
+    "A2AChainContext",
+    "A2AChainMiddleware",
+    "ChainHeaderError",
+    "ChainHopLimitError",
+    "chain_context",
+    "chain_headers",
+    "get_chain_context",
+    "install_chain_middleware",
+    "new_chain_context",
+    "parse_chain_headers",
+    "set_chain_context",
+    "set_chain_headers",
     "__version__",
 ]

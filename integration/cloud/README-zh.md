@@ -1,0 +1,397 @@
+# Polaris Python AI 云端部署与 A2A 自动搜索验证
+
+[English](README.md)
+
+这套脚本用于把 `feat/a2a-auto-discovery` 的本地 SDK、示例和集成验证打成
+自包含部署包，上传到测试环境后连接真实 Polaris 完成：
+
+1. 注册两个 A2A Agent。
+2. 从 AI Agent 目录搜索候选。
+3. 使用候选 ID 查询选中服务的实例。
+4. 从实例 AgentCard 发起真实 A2A 调用。
+5. 回收日志、结果摘要和资源归属记录。
+
+部署包不会部署 Polaris Server。测试环境的服务端必须已经支持 AI Agent
+目录查询、按 token 过滤可见服务，以及选中服务的一次性实例查询；否则场景会
+明确失败，不会回退到离线 Stub。
+
+## 本地打包
+
+在 `polaris-python-ai` 仓库根目录执行：
+
+```bash
+./integration/cloud/build-package.sh
+```
+
+默认输出：
+
+```text
+integration/cloud/dist/polaris-python-ai-cloud-<version>-<commit>[-dirty]-<time>.tar.gz
+integration/cloud/dist/polaris-python-ai-cloud-<version>-<commit>[-dirty]-<time>.tar.gz.sha256
+```
+
+默认包面向 **Linux x86_64、Python 3.12**，并携带第三方依赖运行时。打包机
+需要 `uv`、Python 3 和以下两个本地 feature checkout：
+
+```text
+../polaris-python
+../polaris-python-ai
+```
+
+脚本会分别构建两个 wheel，并校验 wheel 内确实包含：
+
+- `polaris.api.agent_discovery`、目录 flow 和模型。
+- `polaris_ai.a2a.auto_discovery`、链路上下文和 AgentScope 工具中间件。
+
+常用选项：
+
+```bash
+# 指定 polaris-python feature checkout
+./integration/cloud/build-package.sh \
+  --polaris-python-root /path/to/polaris-python
+
+# 云端使用 aarch64 Linux
+./integration/cloud/build-package.sh \
+  --python-platform aarch64-manylinux_2_28
+
+# 不携带依赖运行时；云端需要 uv 和依赖源
+./integration/cloud/build-package.sh --without-runtime
+
+# 指定输出目录和包名
+./integration/cloud/build-package.sh \
+  --output-dir /tmp/polaris-ai-dist \
+  --name polaris-python-ai-cloud-test
+
+# 清理本地打包产物
+./integration/cloud/build-package.sh --clean
+```
+
+`manifest.json` 记录两个仓库的版本、分支、commit、dirty 状态、目标 Python、
+目标平台、wheel 文件名和构建时间。包内不含 token、`.env`、`.git`、历史
+`.logs` 或 `.runtime`。
+
+## 上传与解压
+
+```bash
+scp integration/cloud/dist/<package>.tar.gz \
+    integration/cloud/dist/<package>.tar.gz.sha256 \
+    <user>@<cloud-host>:~/
+```
+
+云端：
+
+```bash
+sha256sum -c <package>.tar.gz.sha256
+tar xzf <package>.tar.gz
+cd <package>
+```
+
+macOS 没有 `sha256sum` 时可在云端使用 `shasum -a 256 -c`。
+
+## 云端运行
+
+默认只运行 A2A 自动搜索场景：
+
+```bash
+POLARIS_SERVICE_TOKEN=<optional-service-token> \
+POLARIS_TOKEN=<optional-sdk-token> \
+./run-e2e.sh --server <polaris-host>:8091
+```
+
+指定其他场景或运行全部场景：
+
+```bash
+./run-e2e.sh \
+  --server <polaris-host>:8091 \
+  --only agentscope/a2a,agentscope/a2a-auto-discovery \
+  --timeout 600
+
+./run-e2e.sh \
+  --server <polaris-host>:8091 \
+  --namespace polaris-python-integration \
+  --all
+```
+
+默认只选择 `agentscope/a2a-auto-discovery`，不会创建任何 fixture。使用
+`--all` 或选择依赖 Skill/MCP 的 case（例如 `agentscope/mcp`、
+`agentscope/skill`、`agentscope/runtime`、`agentscope/agent_service`）时，
+脚本会先调用 `integration/cloud/fixtures.py` 在目标 namespace 准备并校验：
+
+1. 一个已发布、可通过 SDK 读取和下载 ZIP 的多文件 Skill。
+2. 一个带 `EXTENDED_METADATA_SKILL` 挂载元数据和健康实例的 `AI_AGENT` 服务，
+   并把服务名导出为 `POLARIS_AGENT_SERVICE`。
+3. 一个带健康 MCP 实例和 Service Contract 的 `MCP_SERVER` 服务，并把服务名
+   导出为 `POLARIS_MCP_SERVICE`；契约包含一个启用 Tool 和一个禁用 Tool。
+
+创建的 Skill 名称写入 `POLARIS_SKILL_NAME`，版本写入
+`POLARIS_SKILL_VERSION`。fixture 名称带 UTC 时间和随机后缀，服务/技能记录
+`polaris.python.ai.e2e.owner` 与 `fixture_id` 归属元数据。`run-e2e.sh` 把
+创建的资源记录在 `cloud-runs/<run-id>/fixtures.json`，验证结束后（包括验证
+失败）自动删除；准备阶段失败时不会启动验证，并会清理已创建的部分资源。
+
+已有的外部资源不会被覆盖或删除：
+
+| 变量 | 行为 |
+| --- | --- |
+| `POLARIS_SKILL_NAME` | 复用该已发布 Skill；挂载场景会读取其 active version 或 `POLARIS_SKILL_VERSION` |
+| `POLARIS_AGENT_SERVICE` | 复用已有挂载 Skill 的 AI Agent 服务，不创建也不删除 |
+| `POLARIS_MCP_SERVICE` | 复用已有 MCP 服务，不创建也不删除 |
+
+`--no-prepare-fixtures` 关闭自动准备；`--prepare-fixtures` 强制准备。
+`--fixture-timeout` 设置单个 fixture 的可见/可下载/可发现等待时间，默认
+`60` 秒。验证未上线功能时仍建议保留默认的自动发现场景。
+
+也可以在运行 `verify_e2e.sh` 前单独准备 fixture：
+
+```bash
+./fixtures.sh prepare \
+  --server <polaris-host>:8091 \
+  --namespace polaris-python-integration \
+  --state /tmp/polaris-fixtures.json \
+  --env-file /tmp/polaris-fixtures.env
+set -a; source /tmp/polaris-fixtures.env; set +a
+POLARIS_SERVER_ADDRESS=<polaris-host>:8091 \
+POLARIS_E2E_NAMESPACE=polaris-python-integration \
+  ./integration/verify_e2e.sh
+./fixtures.sh cleanup --state /tmp/polaris-fixtures.json
+```
+
+以上 `./fixtures.sh` 命令在解压后的部署包根目录执行，会使用包内 Python
+运行时；在仓库 checkout 中可执行
+`./integration/cloud/fixtures.sh ...` 或
+`.venv/bin/python integration/cloud/fixtures.py ...`。
+
+常用环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `POLARIS_E2E_NAMESPACE` | 默认 `polaris-python-ai-integration`，不能使用 `default` |
+| `POLARIS_TOKEN` | SDK 连接层鉴权 |
+| `POLARIS_SERVICE_TOKEN` | 注册、心跳和反注册的服务级 token |
+| `POLARIS_E2E_SERVICE_TOKEN` | E2E service token，优先于 `POLARIS_SERVICE_TOKEN` |
+| `POLARIS_CONSOLE_ADDRESS` | 管理端地址；默认使用注册中心 host 的 `8090` |
+| `POLARIS_SKILL_SERVER_ADDRESS` | Skill gRPC 地址；fixture 准备与示例默认使用同主机 `8094` |
+| `POLARIS_E2E_CONFIG` | 可选 `polaris.yaml` 绝对路径 |
+| `CLOUD_PYTHON` | 指定包运行时使用的 Python |
+
+脚本只在 `environment.txt` 中记录 token 是否设置，不记录 token 内容。
+
+## 用例总览
+
+`./run-e2e.sh --all` 按以下顺序运行 15 个真实 Polaris 用例；每个用例都在
+独立子进程中执行，并追加 `--real`。用例的完整断言与资源说明见
+[总说明的用例总览](../test.md) 及每个用例链接的 `test.md`。
+
+| 顺序 | 用例 | 验证内容 | 自动准备的 fixture |
+| ---: | --- | --- | --- |
+| 1 | `agentscope/a2a` | 标准 A2A 注册、AgentCard 发现、JSON-RPC/SSE 调用与反注册 | 无 |
+| 2 | `agentscope/a2a/streaming_provider` | 流式 A2A Provider 与 Consumer 调用，校验流式 Tool 结果 | 无 |
+| 3 | `agentscope/a2a/console_consumer` | A2A Console Consumer 非交互调用路径 | 无 |
+| 4 | `agentscope/a2a/state_resume` | 两次 A2A 交互通过状态文件延续 `context_id` | 无 |
+| 5 | `agentscope/a2a-auto-discovery` | AI Agent 目录搜索、候选 ID 一次性实例查询与委派调用 | 无 |
+| 6 | `agentscope/a2a/skill` | A2A Agent 使用 Skill 回答 `/skill-list`、`/skill <name>` | 已发布 Skill；有 `POLARIS_AGENT_SERVICE` 时优先挂载 |
+| 7 | `agentscope/a2a/dynamic_skill` | Provider 注册后动态写入挂载元数据并验证热生效 | 已发布 Skill |
+| 8 | `agentscope/mcp` | 发现 MCP 实例、解析 `/mcp` endpoint 并读取 Service Contract | `POLARIS_MCP_SERVICE` |
+| 9 | `agentscope/mcp/agent` | 自建 MCP Server，Agent 实际执行 `tools/list`、`tools/call` | 无 |
+| 10 | `agentscope/runtime` | Runtime 借用 Context、装配 Skill/A2A 适配器并加载 Skill | 已发布 Skill |
+| 11 | `agentscope/runtime/multi_agent` | 单 Runtime 多 Agent 共享 Toolkit/Skill | 已发布 Skill |
+| 12 | `agentscope/skill/published` | 列出并下载已发布 Skill，校验内容、缓存和临时目录清理 | 已发布 Skill |
+| 13 | `agentscope/skill/mounted` | 从 AI Agent 服务挂载元数据加载 Skill | `POLARIS_AGENT_SERVICE` |
+| 14 | `agentscope/skill/console_agent` | Console Agent 加载 Skill 并回答 `/skill-list`、`/skill <name>` | 已发布 Skill |
+| 15 | `agentscope/agent_service` | Agent Service `/health`、多 session `/chat` 与反注册验证 | 已发布 Skill |
+
+`agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是 `agentscope/a2a`
+分组的子选择器，不在默认 15 项中单独重复执行。各用例的详细文档位于
+`integration/cases/agentscope/<case>/test.md`。
+
+## 运行产物
+
+每次运行创建：
+
+```text
+cloud-runs/<run-id>/
+├── manifest.json
+├── environment.txt
+├── run.log
+├── summary.json
+├── analysis.txt
+├── fixtures.json
+├── fixtures.env
+├── fixtures-prepare.log
+├── fixtures-cleanup.log
+├── fixtures-sdk/
+├── logs/
+│   └── agentscope/a2a-auto-discovery/verify-e2e-.../
+└── runtime-records/
+```
+
+`summary.json` 汇总每个 case 的退出码、超时和中断状态。建议排查顺序：
+
+1. `analysis.txt`
+2. `summary.json`
+3. case 下的 `result.json`
+4. `verification.log`
+5. `console.log`
+6. `polaris/log/ai/a2a/`
+7. `polaris/backup/`
+
+`run-e2e.sh` 结束后默认自动生成：
+
+```text
+cloud-runs/<run-id>-logs.tar.gz
+cloud-runs/<run-id>-logs.tar.gz.sha256
+```
+
+## 清理
+
+### 清理本地 dist 目录
+
+本地打包会生成两个目录：
+
+```text
+integration/cloud/dist/    # 部署包 .tar.gz 和对应的 .sha256
+integration/cloud/.build/  # 临时构建目录、wheel、requirements 和 staging runtime
+```
+
+需要清空本地打包产物时，在仓库根目录执行：
+
+```bash
+./integration/cloud/build-package.sh --clean
+```
+
+该命令会直接删除 `integration/cloud/.build` 和 `integration/cloud/dist`，
+包括其中所有历史部署包和校验文件，且不会二次确认。确认已不再需要这些包、
+或已完成上传和本地备份后再执行；不要在打包任务运行期间执行。
+
+如果打包时自定义了输出目录或构建目录，`--clean` 需要带上相同的参数，
+否则不会清理自定义目录：
+
+```bash
+./integration/cloud/build-package.sh --clean \
+  --output-dir /tmp/polaris-ai-dist \
+  --build-root /tmp/polaris-ai-build
+```
+
+另外，使用默认包名成功构建新包时，会移除 `dist` 中同一版本和 commit 的旧
+时间戳包；指定 `--name` 或 `--keep-old` 构建时会保留旧包。
+
+### 清理远端 Polaris 资源
+
+验证场景会反注册自己启动的 Provider 实例，但默认保留远端服务对象；部署包
+里的远端清理只处理有本次运行归属记录的资源。执行前需要先指向本次验证的
+注册中心和 namespace，并进入运行该次 `run-e2e.sh` 的同一解压目录（清理脚本
+读取该目录下 `integration/cases/**/.runtime/resources` 中的归属记录）：
+
+```bash
+cd <运行验证时使用的部署包目录>
+export POLARIS_SERVER_ADDRESS=<polaris-host>:8091
+export POLARIS_E2E_NAMESPACE=polaris-python-integration
+
+# 管理端不是默认的 8090 时按需设置
+# export POLARIS_CONSOLE_ADDRESS=http://<polaris-host>:8090
+
+# 开启鉴权时使用与运行验证一致的服务 token
+# export POLARIS_SERVICE_TOKEN=<service-token>
+# export POLARIS_E2E_SERVICE_TOKEN=<e2e-service-token>  # 优先于 POLARIS_SERVICE_TOKEN
+```
+
+`run-e2e.sh` 只把 `POLARIS_SERVER_ADDRESS`、`POLARIS_E2E_NAMESPACE` 导出给
+验证子进程，不会修改新终端的全局环境；手工执行 `cleanup.sh` 时如果漏设
+这两个变量，或 `POLARIS_CONSOLE_ADDRESS` 与运行时不匹配，服务会因归属校验
+不通过而被跳过。
+
+先预览再执行：
+
+```bash
+./cleanup.sh --dry-run --delete-services
+./cleanup.sh --force --delete-services
+```
+
+`cleanup.sh` 的行为边界：
+
+- 不带 `--delete-services` 时只停止有归属记录的本地进程并清理本地
+  `.logs`、`.runtime/processes`，远端服务和实例不会删除；加 `--keep-logs`
+  则只停止进程并保留日志。
+- 带 `--delete-services` 时，会重新核对每条记录中的注册中心、管理端、
+  namespace、service ID 和实例列表；任一身份不一致或发现未记录实例时跳过
+  该服务，并在输出中显示 `Skipped service: ...`，不会按名称前缀批量删除。
+- `--dry-run` 只打印将要处理的进程、目录和远端服务，不修改任何资源。
+  `--force` 只跳过交互确认，不会绕过归属校验。
+- 清理脚本不会删除 namespace，也不会删除外部预置的
+  `POLARIS_SKILL_NAME`、`POLARIS_AGENT_SERVICE`、`POLARIS_MCP_SERVICE`。
+
+如果服务仍未被删除，先检查 `./cleanup.sh --dry-run --delete-services` 的
+`Skipped service` 原因，确认命令使用的 `POLARIS_SERVER_ADDRESS`、
+`POLARIS_CONSOLE_ADDRESS`、`POLARIS_E2E_NAMESPACE` 和 token 与运行验证时
+一致，再重新执行；不要通过绕过归属校验的方式直接删除。
+
+### 清理 fixture 和云端运行产物
+
+`run-e2e.sh` 自动准备的 fixture（Skill、带挂载元数据的 AI Agent 服务、
+MCP 服务及其 Service Contract 与实例）同样不属于
+`./cleanup.sh --delete-services` 的处理范围，它会在每次运行结束时按
+`fixtures.json` 精确删除。如运行被强制中断或自动清理失败，使用该次运行的
+`fixtures.json` 手工清理：
+
+```bash
+./fixtures.sh cleanup --state cloud-runs/<run-id>/fixtures.json
+```
+
+清理前会再次核对资源归属；外部传入的 `POLARIS_SKILL_NAME`、
+`POLARIS_AGENT_SERVICE`、`POLARIS_MCP_SERVICE` 不会出现在
+`fixtures.json` 的 `created` 中，因此不会被删除。若删除失败，脚本返回非零
+并把错误写入 `fixtures.json` 的 `cleanup.errors`，重新执行同一命令即可重试。
+
+`./cleanup.sh` 和 `./fixtures.sh cleanup` 都不会删除部署包中的
+`cloud-runs/`、日志归档或解压目录。确认本次日志已下载并校验、远端资源已
+按要求清理后，可按具体 run 手工删除，避免误删其他运行记录：
+
+```bash
+rm -rf cloud-runs/<run-id>
+rm -f cloud-runs/<run-id>-logs.tar.gz cloud-runs/<run-id>-logs.tar.gz.sha256
+```
+
+如需删除整个解压后的部署包目录，先确认当前目录不在其中且没有待回传日志：
+
+```bash
+rm -rf <package-dir>
+```
+
+## 日志回传与本地导入
+
+云端手动打包：
+
+```bash
+./pack-logs.sh --run-dir cloud-runs/<run-id>
+./pack-logs.sh --all
+```
+
+下载后在本机执行：
+
+```bash
+scp <user>@<cloud-host>:~/cloud-runs/<run-id>-logs.tar.gz \
+    <user>@<cloud-host>:~/cloud-runs/<run-id>-logs.tar.gz.sha256 .
+sha256sum -c <run-id>-logs.tar.gz.sha256
+./integration/cloud/import-logs.sh ./<run-id>-logs.tar.gz
+```
+
+必须同时拷贝 `.tar.gz` 和 `.sha256` 并先校验；只拷贝 tar 文件时，传输中断会留下
+截断的 gzip，导入脚本会报告 `invalid or truncated log archive`。
+
+默认解压到：
+
+```text
+integration/.logs/imported/<archive-name>/
+```
+
+导入脚本会校验相邻 `.sha256`，拒绝绝对路径、`..` 路径和链接，并刷新
+`analysis.txt`。
+
+## 源码包模式
+
+`--without-runtime` 只携带源码、两个本地 wheel 和锁定的第三方依赖清单。
+云端首次运行时，`run-e2e.sh` 会用 `uv` 创建 `.venv`，安装第三方依赖，再以
+`--no-deps` 安装两个本地 wheel。这样可以保留 feature 分支 SDK，而不依赖
+已发布的 `polaris-python` 版本约束。
+
+运行时包不需要云端访问 PyPI；源码包模式需要 `uv` 和依赖源。

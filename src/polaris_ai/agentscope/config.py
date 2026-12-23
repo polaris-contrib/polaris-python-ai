@@ -119,10 +119,37 @@ class PolarisA2ADiscoveryConfig:
 
 
 @dataclass(frozen=True)
+class PolarisA2AAutoDiscoveryConfig:
+    """Options for AgentScope A2A auto discovery tools and delegation."""
+
+    enabled: bool = False
+    namespaces: tuple[str, ...] = ()
+    max_candidates: int = 10
+    max_hops: int = 3
+
+    def __post_init__(self):
+        if not isinstance(self.enabled, bool):
+            raise ValueError("auto_discovery.enabled must be a boolean")
+        namespaces = self.namespaces
+        if isinstance(namespaces, str):
+            raise ValueError("auto_discovery.namespaces must be a tuple of strings")
+        if not isinstance(namespaces, tuple) or any(
+                not isinstance(item, str) for item in namespaces):
+            raise ValueError("auto_discovery.namespaces must be a tuple of strings")
+        if type(self.max_candidates) is not int or not 1 <= self.max_candidates <= 10:
+            raise ValueError("max_candidates must be an integer in 1..10")
+        if type(self.max_hops) is not int or not 1 <= self.max_hops <= 5:
+            raise ValueError("max_hops must be an integer in 1..5")
+
+
+@dataclass(frozen=True)
 class PolarisA2AConfig:
     enabled: bool = True
     registry: PolarisA2ARegistryConfig = field(default_factory=PolarisA2ARegistryConfig)
     discovery: PolarisA2ADiscoveryConfig = field(default_factory=PolarisA2ADiscoveryConfig)
+    auto_discovery: PolarisA2AAutoDiscoveryConfig = field(
+        default_factory=PolarisA2AAutoDiscoveryConfig,
+    )
 
 
 @dataclass(frozen=True)
@@ -154,6 +181,19 @@ class PolarisAgentConfig:
     skill: PolarisSkillConfig = field(default_factory=PolarisSkillConfig)
     a2a: PolarisA2AConfig = field(default_factory=PolarisA2AConfig)
     mcp: PolarisMCPConfig = field(default_factory=PolarisMCPConfig)
+
+    def __post_init__(self):
+        if not self.a2a.enabled and self.a2a.auto_discovery.enabled:
+            raise ValueError("a2a must be enabled when auto_discovery is enabled")
+        if self.a2a.auto_discovery.enabled:
+            namespace = (self.namespace or "").strip() or "default"
+            for item in self.a2a.auto_discovery.namespaces:
+                if item.strip() != namespace:
+                    raise ValueError(
+                        "auto_discovery.namespaces must be empty or only contain the current namespace",
+                    )
+            if any(not item.strip() for item in self.a2a.auto_discovery.namespaces):
+                raise ValueError("auto_discovery.namespaces must not contain empty values")
 
     @classmethod
     def from_env(
@@ -250,6 +290,22 @@ class PolarisAgentConfig:
                     value("POLARIS_AI_A2A_MAX_CALLERS"),
                     "POLARIS_AI_A2A_MAX_CALLERS",
                     1024,
+                ),
+            ),
+            auto_discovery=PolarisA2AAutoDiscoveryConfig(
+                enabled=_bool_env(
+                    env.get("POLARIS_AI_A2A_AUTO_DISCOVERY_ENABLED", ""), default=False
+                ),
+                namespaces=_list_env(value("POLARIS_AI_A2A_AUTO_DISCOVERY_NAMESPACES")),
+                max_candidates=_int_env(
+                    value("POLARIS_AI_A2A_AUTO_DISCOVERY_MAX_CANDIDATES"),
+                    "POLARIS_AI_A2A_AUTO_DISCOVERY_MAX_CANDIDATES",
+                    10,
+                ),
+                max_hops=_int_env(
+                    value("POLARIS_AI_A2A_AUTO_DISCOVERY_MAX_HOPS"),
+                    "POLARIS_AI_A2A_AUTO_DISCOVERY_MAX_HOPS",
+                    3,
                 ),
             ),
         )
