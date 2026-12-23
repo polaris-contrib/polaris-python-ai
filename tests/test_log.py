@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 
 from polaris_ai.log import (
+    DEFAULT_WARNING_STATE_LIMIT,
     LOG_CATEGORIES,
     PolarisAILogOptions,
     configure_ai_logging,
@@ -264,3 +265,20 @@ def test_repeated_warnings_are_throttled_and_report_suppressed_count(tmp_path):
     ).read_text(encoding="utf-8")
     assert content.count("contract unavailable") == 2
     assert "[suppressed 2 similar warnings]" in content
+
+
+def test_warning_throttle_state_is_bounded(tmp_path):
+    manager = configure_ai_logging(
+        "bound",
+        PolarisAILogOptions(
+            log_dir=tmp_path,
+            max_age_days=0,
+            warning_throttle_seconds=30,
+        ),
+    )
+    logger = manager.get_logger("mcp")
+    with patch("polaris_ai.log.time.monotonic", side_effect=[10 + index for index in range(2000)]):
+        for index in range(2000):
+            logger.warning_throttled(("key", index), "warning %d", index)
+    assert len(logger._warning_state) <= DEFAULT_WARNING_STATE_LIMIT
+    manager.close()

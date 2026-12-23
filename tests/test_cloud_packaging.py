@@ -49,6 +49,30 @@ def run_bash(*arguments, cwd=REPO, env=None, timeout=120):
     )
 
 
+def test_build_package_clean_refuses_to_remove_the_repository():
+    result = run_bash(CLOUD / "build-package.sh", "--build-root", REPO, "--clean")
+    assert result.returncode != 0
+    assert "refuses to remove" in result.stderr
+    assert (REPO / "pyproject.toml").exists()
+
+
+def test_build_package_clean_removes_the_given_directories(tmp_path):
+    build = tmp_path / "build"
+    output = tmp_path / "dist"
+    build.mkdir()
+    output.mkdir()
+    (build / "stale.txt").write_text("x", encoding="utf-8")
+    result = run_bash(
+        CLOUD / "build-package.sh",
+        "--build-root", build,
+        "--output-dir", output,
+        "--clean",
+    )
+    assert result.returncode == 0, result.stderr
+    assert not build.exists()
+    assert not output.exists()
+
+
 def write_wheel(path: Path, *, name: str, version: str, files: dict[str, str]):
     with zipfile.ZipFile(path, "w") as package:
         for relative, content in files.items():

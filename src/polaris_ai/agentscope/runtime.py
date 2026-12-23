@@ -259,7 +259,8 @@ class PolarisAgentRuntime:
             if auto_discovery is False:
                 controller = None
             elif auto_discovery is None:
-                controller = self.auto_discovery or self.create_auto_discovery(self_service=name)
+                # The shared controller excludes each agent through its run binding.
+                controller = self.auto_discovery or self.create_auto_discovery()
             elif isinstance(auto_discovery, PolarisAutoDiscovery):
                 controller = auto_discovery
             else:

@@ -47,6 +47,26 @@ die() {
     exit 1
 }
 
+clean_dir() {
+    local dir="$1" option="$2" resolved
+    [[ -n "$dir" ]] || die "--clean refuses to remove an empty ${option} path"
+    [[ -d "$dir" ]] || return 0
+    resolved="$(cd -- "$dir" && pwd -P)"
+    case "$resolved" in
+        /|"${HOME:-}"|"${REPO_ROOT}"|"${SCRIPT_DIR}")
+            die "--clean refuses to remove ${resolved}"
+            ;;
+    esac
+    # Never remove a directory that holds the repository or this script.
+    case "${REPO_ROOT}/" in
+        "${resolved}/"*) die "--clean refuses to remove ${resolved}: it contains the repository" ;;
+    esac
+    case "${SCRIPT_DIR}/" in
+        "${resolved}/"*) die "--clean refuses to remove ${resolved}: it contains this script" ;;
+    esac
+    rm -rf -- "$resolved"
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --output-dir)
@@ -104,7 +124,8 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --clean)
-            rm -rf -- "$BUILD_ROOT" "$OUTPUT_DIR"
+            clean_dir "$BUILD_ROOT" "--build-root"
+            clean_dir "$OUTPUT_DIR" "--output-dir"
             echo "Removed ${BUILD_ROOT} and ${OUTPUT_DIR}"
             exit 0
             ;;

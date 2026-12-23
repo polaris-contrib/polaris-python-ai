@@ -227,6 +227,11 @@ def test_chain_round_trip_and_validation():
         A2AChainContext("chain-1", 3, 3).next_hop()
     assert chain.tightened(2).max_hops == 2
     assert chain.tightened(5).max_hops == 3
+    # Tightening below the current hop clamps the chain instead of raising.
+    clamped = A2AChainContext("chain-1", 3, 3).tightened(2)
+    assert (clamped.hop_count, clamped.max_hops) == (2, 2)
+    with pytest.raises(ChainHopLimitError):
+        clamped.next_hop()
     with pytest.raises(ValueError):
         A2AChainContext(" chain", 0, 3).validate()
     with pytest.raises(ValueError):
@@ -578,6 +583,60 @@ async def test_invoke_maps_instance_errors_and_filters_unusable_instances():
     result = await ctrl.invoke(run, candidate_id, "task")
     assert result.status == STATUS_CANDIDATE_UNAVAILABLE
     assert ctrl.invoker.sent == []
+
+
+class RecordingMetrics:
+    def __init__(self):
+        self.calls = []
+
+    def inc(self, name, **labels):
+        self.calls.append((name, labels))
+
+
+@async_test
+async def test_invoke_counts_one_invocation_metric_per_call():
+    api = FakeDiscoveryAPI([snapshot(("billing-refunds", {}))])
+    metrics = RecordingMetrics()
+    ctrl, _, _ = controller(api=api, metrics=metrics)
+    run = run_for(ctrl)
+    candidate_id = (await ctrl.discover(run, "billing")).candidates[0].candidate_id
+    api.instances = [instances_response(instances=[])]
+    result = await ctrl.invoke(run, candidate_id, "task")
+    assert result.status == STATUS_CANDIDATE_UNAVAILABLE
+    counted = [labels for name, labels in metrics.calls
+               if name == "a2a_auto_discovery_invocation_total"]
+    assert counted == [{"namespace": "ns", "status": STATUS_CANDIDATE_UNAVAILABLE}]
+
+
+@async_test
+async def test_upstream_chain_at_its_limit_reports_hop_limit_instead_of_raising():
+    api = FakeDiscoveryAPI([snapshot(("billing-refunds", {}))])
+    ctrl, _, _ = controller(api=api, max_hops=2)
+    run = run_for(ctrl)
+    candidate_id = (await ctrl.discover(run, "billing")).candidates[0].candidate_id
+    upstream = run_for(ctrl, hop_count=3, max_hops=3)
+    upstream.pool = run.pool
+    result = await ctrl.invoke(upstream, candidate_id, "task")
+    assert result.status == STATUS_HOP_LIMIT_EXCEEDED
+    assert [call[0] for call in api.calls] == ["catalog"]
+
+
+@async_test
+async def test_run_self_service_excludes_the_coordinator():
+    api = FakeDiscoveryAPI([snapshot(("coordinator", {}), ("billing-refunds", {}))])
+    ctrl, _, _ = controller(api=api)
+    chain = A2AChainContext("root-task", hop_count=0, max_hops=ctrl.max_hops)
+    run = ctrl.new_run("refund order", chain=chain, self_service="coordinator")
+    found = await ctrl.discover(run, "coordinator billing")
+    assert [item.service for item in found.candidates] == ["billing-refunds"]
+
+
+def test_short_service_name_needs_a_whole_word_in_the_query():
+    from polaris_ai.a2a.auto_discovery import _CatalogService, _query_features, _score_candidate
+
+    short = _CatalogService(namespace="ns", name="ai", description="")
+    assert _score_candidate(_query_features("please send an email to the customer"), short) == 0
+    assert _score_candidate(_query_features("please use ai for this"), short) == 500
 
 
 @async_test

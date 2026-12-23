@@ -126,6 +126,11 @@ def get_auto_discovery_binding() -> _RunBinding | None:
     return _current_binding.get()
 
 
+def _agent_name(agent) -> str:
+    """Return the Agent name so a run never discovers its own coordinator."""
+    return str(getattr(agent, "name", "") or "")
+
+
 class PolarisAutoDiscoveryTools:
     """Own the two fixed FunctionTools bound to one auto-discovery controller."""
 
@@ -382,7 +387,7 @@ class PolarisAutoDiscoveryMiddleware(MiddlewareBase):
         task = "\n".join(chunks).strip()
         return task or None
 
-    def _new_run_from_pending(self, pending: _PendingRun) -> AutoDiscoveryRun | None:
+    def _new_run_from_pending(self, pending: _PendingRun, agent) -> AutoDiscoveryRun | None:
         credential = self._provider_value(self.credential_provider)
         principal = self._provider_value(self.principal_provider)
         tenant = self._provider_value(self.tenant_provider)
@@ -400,6 +405,7 @@ class PolarisAutoDiscoveryMiddleware(MiddlewareBase):
             caller_key=pending.caller_key,
             deadline=pending.deadline,
             static_matched=pending.static_matched,
+            self_service=_agent_name(agent),
         )
         # Fallback is once per root reply, including across HITL resumption.
         run.pool._fallback_attempted = pending.fallback_attempted
@@ -409,7 +415,7 @@ class PolarisAutoDiscoveryMiddleware(MiddlewareBase):
         if self._is_resume_input(inputs):
             reply_id = getattr(inputs, "reply_id", "")
             pending = self._take_pending(agent, reply_id)
-            run = None if pending is None else self._new_run_from_pending(pending)
+            run = None if pending is None else self._new_run_from_pending(pending, agent)
             return _RunBinding(self.controller, run, agent)
         root_task = self._extract_root_task(inputs)
         if root_task is None:
@@ -427,6 +433,7 @@ class PolarisAutoDiscoveryMiddleware(MiddlewareBase):
             principal=self._provider_value(self.principal_provider),
             tenant=self._provider_value(self.tenant_provider),
             deadline=deadline,
+            self_service=_agent_name(agent),
         )
         return _RunBinding(self.controller, run, agent)
 

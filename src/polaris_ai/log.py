@@ -42,6 +42,7 @@ from polaris_ai._async import await_completion
 LOG_CATEGORIES = ("base", "agentscope", "skill", "a2a", "mcp", "langgraph", "metrics")
 DEFAULT_AI_LOG_DIR = "./polaris/log/ai"
 DEFAULT_WARNING_THROTTLE_SECONDS = 30.0
+DEFAULT_WARNING_STATE_LIMIT = 1024
 
 _LEVELS = {
     "debug": logging.DEBUG,
@@ -332,6 +333,7 @@ class _CategoryLogger:
         manager: PolarisAILogger | None,
         category: str,
         warning_throttle_seconds: float = DEFAULT_WARNING_THROTTLE_SECONDS,
+        warning_state_limit: int = DEFAULT_WARNING_STATE_LIMIT,
     ):
         _validate_category(category)
         self._manager = manager
@@ -339,6 +341,7 @@ class _CategoryLogger:
         self._warning_interval = warning_throttle_seconds
         self._warning_lock = RLock()
         self._warning_state: dict[object, tuple[float, int]] = {}
+        self._warning_state_limit = warning_state_limit
 
     def _target(self):
         manager = self._manager
@@ -377,9 +380,22 @@ class _CategoryLogger:
                 self._warning_state[key] = (last, suppressed + 1)
                 return
             self._warning_state[key] = (now, 0)
+            if len(self._warning_state) > self._warning_state_limit:
+                self._evict_warning_state(now)
         if suppressed:
             msg = f"{msg} [suppressed {suppressed} similar warnings]"
         self._target().warning(msg, *args, **kwargs)
+
+    def _evict_warning_state(self, now: float):
+        """Drop expired throttle entries, then the oldest ones above the limit."""
+        expired = [item for item, (last, _count) in self._warning_state.items()
+                   if now - last >= self._warning_interval]
+        for item in expired:
+            self._warning_state.pop(item, None)
+        while len(self._warning_state) > self._warning_state_limit:
+            oldest = min(self._warning_state,
+                         key=lambda item: self._warning_state[item][0])
+            self._warning_state.pop(oldest, None)
 
     def error(self, msg, *args, **kwargs):
         self._target().error(msg, *args, **kwargs)

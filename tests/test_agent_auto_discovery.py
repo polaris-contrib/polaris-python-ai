@@ -281,6 +281,7 @@ async def test_middleware_filters_tools_and_runs_discovery_and_invocation():
 
     async def next_handler():
         yield ReplyStartEvent(session_id="s", reply_id="r1", name="coordinator")
+        captured["self_service"] = get_auto_discovery_binding().run.self_service
 
         async def model_next(**kwargs):
             return kwargs.get("tools", schemas)
@@ -346,6 +347,7 @@ async def test_middleware_filters_tools_and_runs_discovery_and_invocation():
     # Only the real invocations touched instances and sent A2A requests.
     assert [call[0] for call in api.calls].count("instances") == 2
     assert len(invoker.sent) == 2
+    assert captured["self_service"] == "coordinator"
     assert get_auto_discovery_binding() is None
 
 

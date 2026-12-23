@@ -88,10 +88,13 @@ class A2AChainContext:
         """Apply a stricter local limit; downstream may only tighten the budget."""
         if type(max_allowed) is not int or not 1 <= max_allowed <= MAX_CHAIN_HOPS:
             raise ValueError(f"agent chain max hops must be in 1..{MAX_CHAIN_HOPS}")
+        max_hops = min(self.max_hops, max_allowed)
         chain = A2AChainContext(
             chain_id=self.chain_id,
-            hop_count=self.hop_count,
-            max_hops=min(self.max_hops, max_allowed),
+            # An upstream chain may already sit at its own limit. Clamp instead of
+            # raising so the caller reports hop_limit_exceeded instead of failing.
+            hop_count=min(self.hop_count, max_hops),
+            max_hops=max_hops,
         )
         chain.validate()
         return chain

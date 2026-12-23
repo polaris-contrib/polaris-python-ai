@@ -329,6 +329,7 @@ class AutoDiscoveryRun:
         caller_key: str = "",
         deadline: float | None = None,
         static_matched: bool = False,
+        self_service: str = "",
     ):
         self.run_id = str(uuid.uuid4())
         self.namespace = namespace
@@ -340,6 +341,7 @@ class AutoDiscoveryRun:
         self.caller_key = caller_key or self.run_id
         self.deadline = deadline
         self.static_matched = static_matched
+        self.self_service = self_service
         self.pool = CandidatePool()
         self.active = True
         self.closed = False
@@ -407,6 +409,32 @@ def _is_han(char: str) -> bool:
             or 0xF900 <= code <= 0xFAFF or 0x20000 <= code <= 0x2FA1F)
 
 
+MIN_NAME_IN_QUERY_CHARS = 2
+
+
+def _is_ascii_word_char(char: str) -> bool:
+    return char.isascii() and (char.isalnum() or char == "_")
+
+
+def _name_in_query(name: str, query: str) -> bool:
+    """Report whether the whole name appears in the query outside an ASCII word.
+
+    A plain ``name in query`` test lets a short name such as ``ai`` match
+    ``email`` and outrank every token match. Requiring word boundaries keeps
+    short names from dominating, while Chinese names still match inside a
+    sentence because Han characters are not ASCII word characters.
+    """
+    start = query.find(name)
+    while start != -1:
+        before = query[start - 1] if start > 0 else ""
+        end = start + len(name)
+        after = query[end] if end < len(query) else ""
+        if not _is_ascii_word_char(before) and not _is_ascii_word_char(after):
+            return True
+        start = query.find(name, start + 1)
+    return False
+
+
 def _query_features(query: str) -> _QueryFeatures:
     normalized = _normalize_text(query).strip()
     if not normalized:
@@ -452,7 +480,7 @@ def _score_candidate(features: _QueryFeatures, service: _CatalogService) -> int:
     exact_targets = (name,) + skill_names + tags
     if query == name or query in skill_names or query in tags:
         return 1000
-    if query in name or name in query:
+    if query in name or (len(name) >= MIN_NAME_IN_QUERY_CHARS and _name_in_query(name, query)):
         return 500
     score = 0
     for token in features.tokens:
@@ -808,7 +836,7 @@ class HttpClientA2AInvoker:
                     message="remote Agent endpoint rejected the request credentials",
                 )
             self.logger.warning_throttled(
-                ("auto-discovery-send", candidate_id),
+                ("auto-discovery-send", candidate.namespace, candidate.service),
                 "Polaris A2A auto discovery invocation failed: candidate=%s error=%r",
                 candidate_id, error,
             )
@@ -1015,6 +1043,7 @@ class PolarisAutoDiscovery:
         caller_key: str = "",
         deadline: float | None = None,
         static_matched: bool | None = None,
+        self_service: str = "",
     ) -> AutoDiscoveryRun:
         self._check_open()
         if static_matched is None:
@@ -1030,6 +1059,7 @@ class PolarisAutoDiscovery:
             caller_key=caller_key,
             deadline=deadline,
             static_matched=static_matched,
+            self_service=self_service,
         )
         with self._lock:
             self._runs.add(run)
@@ -1071,7 +1101,7 @@ class PolarisAutoDiscovery:
                 else:
                     ranked = rank_services(
                         services, self.namespace, query, limit,
-                        self_service=self.self_service,
+                        self_service=run.self_service or self.self_service,
                     )
                     if ranked:
                         candidates = [
@@ -1141,33 +1171,32 @@ class PolarisAutoDiscovery:
         self._check_run(run)
         candidate, search = run.pool.lookup(candidate_id)
         if candidate is None:
-            return self._candidate_expired(candidate_id)
-        if search.credential != run.credential_key():
-            self.metrics.inc("a2a_auto_discovery_invocation_total",
-                             namespace=self.namespace, status=STATUS_CANDIDATE_UNAUTHORIZED)
-            return InvocationResult(
+            result = self._candidate_expired(candidate_id)
+        elif search.credential != run.credential_key():
+            result = InvocationResult(
                 candidate_id=candidate_id, status=STATUS_CANDIDATE_UNAUTHORIZED,
                 message="catalog credentials changed, run discover_agents again",
             )
-        if run.chain.hop_count >= run.chain.max_hops:
-            self.metrics.inc("a2a_auto_discovery_hop_limit_total", namespace=self.namespace)
-            self.metrics.inc("a2a_auto_discovery_invocation_total",
-                             namespace=self.namespace, status=STATUS_HOP_LIMIT_EXCEEDED)
-            return InvocationResult(
+        elif run.chain.hop_count >= run.chain.max_hops:
+            # Every delegation is a sibling branch of the inbound chain, so depth
+            # comes from the inbound hop count, not from earlier invokes in this run.
+            result = InvocationResult(
                 candidate_id=candidate_id, status=STATUS_HOP_LIMIT_EXCEEDED,
                 message="remote Agent hop limit reached",
             )
-        result = await self._invoke_candidate(run, candidate, task, search)
-        if result.status == STATUS_COMPLETED and search is not None:
-            run.pool.mark_hit(search)
-            self.metrics.inc("a2a_auto_discovery_hit_total", namespace=self.namespace)
+        else:
+            result = await self._invoke_candidate(run, candidate, task, search)
+            if result.status == STATUS_COMPLETED and search is not None:
+                run.pool.mark_hit(search)
+                self.metrics.inc("a2a_auto_discovery_hit_total", namespace=self.namespace)
+        # Count exactly one invocation per call, whatever path produced the result.
         self.metrics.inc("a2a_auto_discovery_invocation_total",
                          namespace=self.namespace, status=result.status)
         if result.status == STATUS_HOP_LIMIT_EXCEEDED:
             self.metrics.inc("a2a_auto_discovery_hop_limit_total", namespace=self.namespace)
         self.logger.info(
             "Polaris auto discovery invocation: namespace=%s service=%s status=%s hop=%d max=%d",
-            self.namespace, candidate.service, result.status,
+            self.namespace, candidate.service if candidate is not None else "", result.status,
             run.chain.hop_count, run.chain.max_hops,
         )
         return result
@@ -1211,7 +1240,7 @@ class PolarisAutoDiscovery:
             return None
         if (not target.namespace or target.namespace != self.namespace
                 or not _valid_candidate_name(target.service)
-                or target.service == self.self_service):
+                or target.service in (self.self_service, run.self_service)):
             self.logger.warning(
                 "Polaris auto discovery ignored an invalid static fallback for namespace %s",
                 self.namespace,
@@ -1223,13 +1252,13 @@ class PolarisAutoDiscovery:
             candidate_id="", namespace=target.namespace, service=target.service,
         )
         result = await self._invoke_candidate(run, candidate, root_task, None)
+        self.metrics.inc("a2a_auto_discovery_invocation_total",
+                         namespace=self.namespace, status=result.status)
         if result.status == STATUS_CANDIDATE_EXPIRED:
             return None
         return replace(result, reason=internal_reason)
 
     def _candidate_expired(self, candidate_id: str) -> InvocationResult:
-        self.metrics.inc("a2a_auto_discovery_invocation_total",
-                         namespace=self.namespace, status=STATUS_CANDIDATE_EXPIRED)
         return InvocationResult(
             candidate_id=candidate_id, status=STATUS_CANDIDATE_EXPIRED,
             message="candidate is no longer current, run discover_agents again",
@@ -1269,16 +1298,15 @@ class PolarisAutoDiscovery:
         instances = [] if response is None else response.get_instances()
         resolved = self._select_instance(candidate, instances, run)
         if resolved is None:
-            self.metrics.inc("a2a_auto_discovery_invocation_total",
-                             namespace=self.namespace, status=STATUS_CANDIDATE_UNAVAILABLE)
             return InvocationResult(
                 candidate_id=candidate_id, status=STATUS_CANDIDATE_UNAVAILABLE,
                 message="candidate has no usable instance",
             )
         try:
+            # The outbound chain only feeds this request's headers; run.chain keeps
+            # the inbound depth, so parallel delegations in one run do not stack.
             outbound = run.chain.next_hop()
         except ChainHopLimitError:
-            self.metrics.inc("a2a_auto_discovery_hop_limit_total", namespace=self.namespace)
             return InvocationResult(
                 candidate_id=candidate_id, status=STATUS_HOP_LIMIT_EXCEEDED,
                 message="remote Agent hop limit reached",
