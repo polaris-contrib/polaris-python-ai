@@ -102,9 +102,17 @@ def summarize(root: Path) -> tuple[int, str]:
         f"- Started: {manifest.get('started_at', '<unknown>')}",
         f"- Finished: {manifest.get('finished_at', '<unknown>')}",
         f"- Runner exit code: {manifest.get('exit_code', '<unknown>')}",
-        "",
-        f"Result: {passed} passed, {failed} failed",
     ]
+    if "metrics_verified" in summary:
+        lines.append(f"- Metrics verified: {summary.get('metrics_verified')}")
+    if "series" in summary or "samples" in summary:
+        lines.append(
+            f"- Series / samples: {summary.get('series', 0)} / "
+            f"{summary.get('samples', 0)}"
+        )
+    lines.extend(["", f"Result: {passed} passed, {failed} failed"])
+    if summary.get("error"):
+        lines.extend(["", f"Error: {summary['error']}"])
     if not results:
         lines.extend([
             "",
@@ -137,7 +145,8 @@ def summarize(root: Path) -> tuple[int, str]:
     lines.extend([
         "",
         "Inspect order: summary.json -> case result.json -> verification.log -> "
-        "console.log -> polaris/log/ai/a2a -> polaris/backup/.",
+        "console.log -> polaris/log/ai/a2a -> polaris/backup/ "
+        "(monitoring runs: run.log -> push-receipts or pull.metrics).",
     ])
     runner_failed = manifest.get("exit_code") not in (None, 0)
     return (1 if failed or runner_failed else 0), "\n".join(lines) + "\n"
@@ -164,11 +173,13 @@ def main() -> int:
     args = parser.parse_args()
     root = args.run_directory.resolve()
     if args.collect:
-        summary = collect_results(root)
-        (root / "summary.json").write_text(
-            json.dumps(summary, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        existing = load_json(root / "summary.json")
+        collected = collect_results(root)
+        if collected["results"] or not existing.get("results"):
+            (root / "summary.json").write_text(
+                json.dumps(collected, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
     result, text = summarize(root)
     output = args.output or root / "analysis.txt"
     output.parent.mkdir(parents=True, exist_ok=True)

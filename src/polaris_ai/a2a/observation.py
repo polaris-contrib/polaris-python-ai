@@ -23,8 +23,8 @@ import json
 
 import httpx
 from a2a.client.interceptors import ClientCallInterceptor
-
 from polaris.pkg.model.service import RetStatus
+
 from polaris_ai.monitoring import is_timeout_error
 
 _a2a_observation = contextvars.ContextVar(

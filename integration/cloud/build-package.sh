@@ -6,7 +6,11 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 BUILD_ROOT="${SCRIPT_DIR}/.build"
 OUTPUT_DIR="${SCRIPT_DIR}/dist"
-POLARIS_PYTHON_ROOT="${POLARIS_PYTHON_ROOT:-${REPO_ROOT}/../polaris-python}"
+DEFAULT_POLARIS_ROOT="${REPO_ROOT}/../polaris-python-agent-mcp-monitoring"
+if [[ ! -d "$DEFAULT_POLARIS_ROOT" ]]; then
+    DEFAULT_POLARIS_ROOT="${REPO_ROOT}/../polaris-python"
+fi
+POLARIS_PYTHON_ROOT="${POLARIS_PYTHON_ROOT:-${DEFAULT_POLARIS_ROOT}}"
 PACKAGE_NAME=""
 PACKAGE_NAME_EXPLICIT=false
 PYTHON_VERSION="3.12"
@@ -152,6 +156,18 @@ done
     die "A2A auto-discovery coordinator example is missing"
 [[ -f "${REPO_ROOT}/integration/cases/agentscope/a2a-auto-discovery/test.md" ]] ||
     die "A2A auto-discovery integration case is missing"
+for relative in \
+    src/polaris_ai/monitoring.py \
+    src/polaris_ai/metrics.py \
+    src/polaris_ai/a2a/observation.py \
+    src/polaris_ai/agentscope/mcp_observation.py \
+    examples/agentscope/monitoring/provider.py \
+    examples/agentscope/monitoring/caller.py \
+    integration/monitoring/run.py \
+    integration/monitoring/run-cloud-push.sh; do
+    [[ -f "${REPO_ROOT}/${relative}" ]] ||
+        die "polaris-python-ai monitoring source is missing: ${relative}"
+done
 command -v python3 >/dev/null 2>&1 || die "python3 is required to build the deployment package"
 
 if [[ -n "$REQUIREMENTS_OVERRIDE" ]]; then
@@ -252,7 +268,10 @@ if [[ "$POLARIS_ROOT_AVAILABLE" == true && -z "$POLARIS_WHEEL_OVERRIDE" ]]; then
     for relative in \
         src/polaris/api/agent_discovery.py \
         src/polaris/pkg/flow/agent_discovery_flow.py \
-        src/polaris/pkg/model/agent_discovery.py; do
+        src/polaris/pkg/model/agent_discovery.py \
+        src/polaris/plugin/stat_reporter/v2.py \
+        src/polaris/plugin/stat_reporter/prometheus.py \
+        src/polaris/pkg/config/stat_reporter.py; do
         [[ -f "${POLARIS_PYTHON_ROOT}/${relative}" ]] ||
             die "polaris-python feature source is missing: ${relative}"
     done
@@ -311,7 +330,9 @@ find "$STAGE_DIR" -type f \
 rm -rf -- "$STAGE_DIR/integration/cloud/dist" "$STAGE_DIR/integration/cloud/.build"
 
 install -m 0755 "${SCRIPT_DIR}/run-e2e.sh" "${STAGE_DIR}/run-e2e.sh"
+install -m 0755 "${SCRIPT_DIR}/run-monitoring-e2e.sh" "${STAGE_DIR}/run-monitoring-e2e.sh"
 install -m 0755 "${SCRIPT_DIR}/cleanup.sh" "${STAGE_DIR}/cleanup.sh"
+install -m 0755 "${SCRIPT_DIR}/cleanup-monitoring.sh" "${STAGE_DIR}/cleanup-monitoring.sh"
 install -m 0755 "${SCRIPT_DIR}/fixtures.sh" "${STAGE_DIR}/fixtures.sh"
 install -m 0755 "${SCRIPT_DIR}/pack-logs.sh" "${STAGE_DIR}/pack-logs.sh"
 install -m 0755 "${SCRIPT_DIR}/import-logs.sh" "${STAGE_DIR}/import-logs.sh"
@@ -352,11 +373,18 @@ required = {
         "polaris/api/agent_discovery.py",
         "polaris/pkg/flow/agent_discovery_flow.py",
         "polaris/pkg/model/agent_discovery.py",
+        "polaris/pkg/config/stat_reporter.py",
+        "polaris/plugin/stat_reporter/prometheus.py",
+        "polaris/plugin/stat_reporter/v2.py",
     },
     pathlib.Path(sys.argv[2]): {
         "polaris_ai/a2a/auto_discovery.py",
         "polaris_ai/a2a/chain.py",
+        "polaris_ai/a2a/observation.py",
         "polaris_ai/agentscope/auto_discovery.py",
+        "polaris_ai/agentscope/mcp_observation.py",
+        "polaris_ai/metrics.py",
+        "polaris_ai/monitoring.py",
     },
 }
 missing = []
@@ -379,7 +407,7 @@ else
     uv export \
         --project "$REPO_ROOT" \
         --locked \
-        --extra agentscope \
+        --extra mcp \
         --group dev \
         --no-emit-project \
         --no-editable \
@@ -464,8 +492,15 @@ if [[ "$BUNDLE_RUNTIME" == true ]]; then
         polaris/api/agent_discovery.py \
         polaris/pkg/flow/agent_discovery_flow.py \
         polaris/pkg/model/agent_discovery.py \
+        polaris/pkg/config/stat_reporter.py \
+        polaris/plugin/stat_reporter/prometheus.py \
+        polaris/plugin/stat_reporter/v2.py \
         polaris_ai/a2a/auto_discovery.py \
-        polaris_ai/agentscope/auto_discovery.py; do
+        polaris_ai/a2a/observation.py \
+        polaris_ai/agentscope/auto_discovery.py \
+        polaris_ai/agentscope/mcp_observation.py \
+        polaris_ai/metrics.py \
+        polaris_ai/monitoring.py; do
         [[ -f "${STAGE_DIR}/runtime/${relative}" ]] ||
             die "bundled runtime is missing ${relative}"
     done
@@ -494,9 +529,16 @@ manifest = {
     "target_platform": os.environ["PYTHON_PLATFORM"],
     "runtime_bundled": os.environ["RUNTIME_BUNDLED"] == "true",
     "default_only": "agentscope/a2a-auto-discovery",
+    "suites": [
+        "agentscope/a2a-auto-discovery",
+        "agentscope/monitoring",
+    ],
+    "monitoring_entrypoint": "run-monitoring-e2e.sh",
     "entrypoints": [
         "run-e2e.sh",
+        "run-monitoring-e2e.sh",
         "cleanup.sh",
+        "cleanup-monitoring.sh",
         "pack-logs.sh",
         "import-logs.sh",
     ],
@@ -569,4 +611,6 @@ On the cloud host:
   tar xzf $(basename "$ARCHIVE")
   cd ${PACKAGE_NAME}
   ./run-e2e.sh --server <polaris-host>:8091
+  ./run-monitoring-e2e.sh --server <polaris-host>:8091 \\
+      --pushgateway-address http://<pushgateway>:9091
 EOF

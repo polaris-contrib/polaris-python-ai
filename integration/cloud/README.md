@@ -1,11 +1,18 @@
-# Polaris Python AI Cloud Deployment and A2A Auto Discovery
+# Polaris Python AI Cloud Deployment, Auto Discovery, and Call Monitoring
 
 [中文](README-zh.md)
 
-These scripts package the local `feat/a2a-auto-discovery` SDK, examples, and
-integration verification into a self-contained bundle for a cloud test host.
-The default run registers two A2A Agents, searches the AI Agent catalog, resolves
-the selected service instances, and performs a real A2A invocation.
+These scripts package the local SDK, examples, and integration verification into
+a self-contained bundle for a cloud test host. The bundle supports two
+independent suites:
+
+- `run-e2e.sh`: A2A auto discovery registers two A2A Agents, searches the AI
+  Agent catalog, resolves selected service instances, and performs a real A2A
+  invocation.
+- `run-monitoring-e2e.sh`: A2A/MCP v2 call monitoring in Push mode registers
+  deterministic Agent and MCP endpoints, forwards batches through a loopback
+  relay to the Pushgateway, and verifies durable receipts plus all seven
+  metrics.
 
 The package does not deploy Polaris Server. The target test environment must
 already support AI Agent catalog queries, token-filtered visibility, and
@@ -23,12 +30,15 @@ third-party runtime. The build machine needs `uv`, Python 3, and both local
 feature checkouts:
 
 ```text
-../polaris-python
+../polaris-python (or ../polaris-python-agent-mcp-monitoring)
 ../polaris-python-ai
 ```
 
+The builder prefers `../polaris-python-agent-mcp-monitoring` and falls back to
+`../polaris-python` when the monitoring worktree is absent.
+
 The script builds and validates both local wheels. It fails when either wheel
-does not contain the A2A auto-discovery modules.
+does not contain the auto-discovery or monitoring modules.
 
 Useful options:
 
@@ -108,6 +118,52 @@ directly with `./fixtures.sh prepare ...` and
 
 Credentials are read only from environment variables. The runner records only
 whether each token was set.
+
+## Cloud Push Monitoring Verification
+
+Auto-discovery and monitoring use separate entrypoints. The monitoring entrypoint
+supports Push only:
+
+```bash
+POLARIS_SERVICE_TOKEN=<optional-service-token> \
+POLARIS_TOKEN=<optional-sdk-token> \
+./run-monitoring-e2e.sh \
+  --server <polaris-host>:8091 \
+  --pushgateway-address http://<pushgateway>:9091
+```
+
+Useful options:
+
+```bash
+# success: 4 series / 28 samples
+./run-monitoring-e2e.sh \
+  --server <polaris-host>:8091 \
+  --pushgateway-address http://<pushgateway>:9091 \
+  --scenario success
+
+# Custom namespace, timeout, and run directory
+./run-monitoring-e2e.sh \
+  --server <polaris-host>:8091 \
+  --pushgateway-address http://<pushgateway>:9091 \
+  --namespace polaris-python-ai-integration \
+  --timeout 120 --runs-root /data/monitoring-runs
+```
+
+- `mixed` is the default and yields 8 series / 56 samples, covering Agent
+  `SendMessage`, `SendStreamingMessage`, MCP `search`/`lookup`, HTTP 403/503,
+  and an HTTP 200 Tool Error.
+- `--mode pull` is rejected; local Pull verification uses
+  `integration/monitoring/run-local.sh` and defaults to Pull.
+- The SDK sends v2 batches to a loopback relay that forwards to the configured
+  Pushgateway. The batch succeeds only when the gateway returns HTTP 200/202
+  with a matching `X-Polaris-Metrics-Accepted-Batch-ID`.
+- The runner creates and deletes run-owned `AI_AGENT` and `MCP_SERVER` services
+  plus the MCP Service Contract. With `--keep-remote`, use
+  `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` to remove only owned
+  resources.
+- Artifacts include `provider.log`, `caller.log`, `push-relay.log`,
+  `push-agent.accepted.json`, `push-mcp.accepted.json`, `push-receipts/`,
+  `push.agent.metrics`, `push.mcp.metrics`, `summary.json`, and `analysis.txt`.
 
 ## Test Cases
 
@@ -307,7 +363,7 @@ rm -rf <package-dir>
 ## Source-Only Mode
 
 `--without-runtime` ships source, both local wheels, and locked third-party
-requirements. On first run, `run-e2e.sh` creates a `uv` environment, installs
-the third-party dependencies, and installs both local wheels with `--no-deps`.
-This preserves the feature-branch SDK without relying on the published
-`polaris-python` version constraint.
+requirements. On first run, `run-e2e.sh` or `run-monitoring-e2e.sh` creates a
+`uv` environment, installs the third-party dependencies, and installs both
+local wheels with `--no-deps`. This preserves the feature-branch SDK without
+relying on the published `polaris-python` version constraint.

@@ -99,3 +99,7 @@ These cover pagination, cache versions, mount parsing, ZIP assets, failure retry
 partial registration rollback, sticky discovery, invalid cards, cancellation,
 borrowed context lifetime and native AgentScope invocation. A live Polaris
 registry and published Skill packages are needed for the preceding examples.
+
+`agentscope/monitoring` provides deterministic, model-free A2A/MCP calls for
+verifying the Core SDK's seven v2 call-monitoring metrics; see
+[`monitoring/README.md`](monitoring/README.md).

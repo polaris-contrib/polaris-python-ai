@@ -111,6 +111,9 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
             "polaris/api/agent_discovery.py": "",
             "polaris/pkg/flow/agent_discovery_flow.py": "",
             "polaris/pkg/model/agent_discovery.py": "",
+            "polaris/pkg/config/stat_reporter.py": "",
+            "polaris/plugin/stat_reporter/prometheus.py": "",
+            "polaris/plugin/stat_reporter/v2.py": "",
         },
     )
     write_wheel(
@@ -120,7 +123,11 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
         files={
             "polaris_ai/a2a/auto_discovery.py": "",
             "polaris_ai/a2a/chain.py": "",
+            "polaris_ai/a2a/observation.py": "",
             "polaris_ai/agentscope/auto_discovery.py": "",
+            "polaris_ai/agentscope/mcp_observation.py": "",
+            "polaris_ai/metrics.py": "",
+            "polaris_ai/monitoring.py": "",
         },
     )
     requirements = tmp_path / "requirements.txt"
@@ -171,7 +178,9 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
 
     required = {
         "polaris-python-ai-cloud-test/run-e2e.sh",
+        "polaris-python-ai-cloud-test/run-monitoring-e2e.sh",
         "polaris-python-ai-cloud-test/cleanup.sh",
+        "polaris-python-ai-cloud-test/cleanup-monitoring.sh",
         "polaris-python-ai-cloud-test/fixtures.sh",
         "polaris-python-ai-cloud-test/pack-logs.sh",
         "polaris-python-ai-cloud-test/import-logs.sh",
@@ -181,12 +190,17 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
         "polaris-python-ai-cloud-test/integration/cloud/fixtures.py",
         "polaris-python-ai-cloud-test/integration/cloud/fixtures.sh",
         "polaris-python-ai-cloud-test/examples/agentscope/a2a-auto-discovery/coordinator/main.py",
+        "polaris-python-ai-cloud-test/examples/agentscope/monitoring/provider.py",
+        "polaris-python-ai-cloud-test/integration/monitoring/run.py",
+        "polaris-python-ai-cloud-test/integration/monitoring/run-cloud-push.sh",
         "polaris-python-ai-cloud-test/wheels/polaris_python-0.1.0-py3-none-any.whl",
         "polaris-python-ai-cloud-test/wheels/polaris_python_ai-0.0.1.dev0-py3-none-any.whl",
     }
     assert required.issubset(names)
     assert manifest["runtime_bundled"] is False
     assert manifest["default_only"] == "agentscope/a2a-auto-discovery"
+    assert manifest["monitoring_entrypoint"] == "run-monitoring-e2e.sh"
+    assert "agentscope/monitoring" in manifest["suites"]
     assert manifest["polaris_python_ai"]["git_branch"]
     assert manifest["polaris_python_ai"]["git_commit"] != "unknown"
     assert manifest["polaris_python"]["version"] == "0.1.0"
@@ -212,11 +226,21 @@ def staged_runtime(root: Path):
         "polaris/__init__.py",
         "polaris/api/__init__.py",
         "polaris/api/agent_discovery.py",
+        "polaris/pkg/__init__.py",
+        "polaris/pkg/config/__init__.py",
+        "polaris/pkg/config/stat_reporter.py",
+        "polaris/plugin/__init__.py",
+        "polaris/plugin/stat_reporter/__init__.py",
+        "polaris/plugin/stat_reporter/v2.py",
         "polaris_ai/__init__.py",
         "polaris_ai/a2a/__init__.py",
         "polaris_ai/a2a/auto_discovery.py",
+        "polaris_ai/a2a/observation.py",
         "polaris_ai/agentscope/__init__.py",
         "polaris_ai/agentscope/auto_discovery.py",
+        "polaris_ai/agentscope/mcp_observation.py",
+        "polaris_ai/metrics.py",
+        "polaris_ai/monitoring.py",
     ):
         path = runtime / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -680,11 +704,21 @@ def test_source_only_runtime_installs_requirements_then_local_wheels(tmp_path):
         "polaris/__init__.py",
         "polaris/api/__init__.py",
         "polaris/api/agent_discovery.py",
+        "polaris/pkg/__init__.py",
+        "polaris/pkg/config/__init__.py",
+        "polaris/pkg/config/stat_reporter.py",
+        "polaris/plugin/__init__.py",
+        "polaris/plugin/stat_reporter/__init__.py",
+        "polaris/plugin/stat_reporter/v2.py",
         "polaris_ai/__init__.py",
         "polaris_ai/a2a/__init__.py",
         "polaris_ai/a2a/auto_discovery.py",
+        "polaris_ai/a2a/observation.py",
         "polaris_ai/agentscope/__init__.py",
         "polaris_ai/agentscope/auto_discovery.py",
+        "polaris_ai/agentscope/mcp_observation.py",
+        "polaris_ai/metrics.py",
+        "polaris_ai/monitoring.py",
     ):
         path = root / "src" / relative
         path.parent.mkdir(parents=True, exist_ok=True)

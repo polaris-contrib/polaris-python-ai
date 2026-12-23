@@ -1,15 +1,17 @@
-# Polaris Python AI 云端部署与 A2A 自动搜索验证
+# Polaris Python AI 云端部署、自动搜索与调用监控验证
 
 [English](README.md)
 
-这套脚本用于把 `feat/a2a-auto-discovery` 的本地 SDK、示例和集成验证打成
-自包含部署包，上传到测试环境后连接真实 Polaris 完成：
+这套脚本把本地 SDK、示例和集成验证打成自包含部署包，上传到测试环境后连接
+真实 Polaris 完成两套云端验证：
 
-1. 注册两个 A2A Agent。
-2. 从 AI Agent 目录搜索候选。
-3. 使用候选 ID 查询选中服务的实例。
-4. 从实例 AgentCard 发起真实 A2A 调用。
-5. 回收日志、结果摘要和资源归属记录。
+- `run-e2e.sh`：A2A 自动发现。注册两个 A2A Agent，搜索 AI Agent 目录，
+  用候选 ID 查询实例并发起真实 A2A 调用。
+- `run-monitoring-e2e.sh`：A2A/MCP v2 调用监控 Push 验证。注册确定性的
+  Agent 与 MCP Provider，经回环中继把批次推送到真实 Pushgateway，核对批次回执
+  与七项指标。
+
+两种入口都会回收日志、结果摘要和资源归属记录。
 
 部署包不会部署 Polaris Server。测试环境的服务端必须已经支持 AI Agent
 目录查询、按 token 过滤可见服务，以及选中服务的一次性实例查询；否则场景会
@@ -31,10 +33,11 @@ integration/cloud/dist/polaris-python-ai-cloud-<version>-<commit>[-dirty]-<time>
 ```
 
 默认包面向 **Linux x86_64、Python 3.12**，并携带第三方依赖运行时。打包机
-需要 `uv`、Python 3 和以下两个本地 feature checkout：
+需要 `uv`、Python 3 和两个本地 checkout；核心仓库优先查找
+`../polaris-python-agent-mcp-monitoring`，不存在时回退到 `../polaris-python`：
 
 ```text
-../polaris-python
+../polaris-python（或 ../polaris-python-agent-mcp-monitoring）
 ../polaris-python-ai
 ```
 
@@ -42,6 +45,8 @@ integration/cloud/dist/polaris-python-ai-cloud-<version>-<commit>[-dirty]-<time>
 
 - `polaris.api.agent_discovery`、目录 flow 和模型。
 - `polaris_ai.a2a.auto_discovery`、链路上下文和 AgentScope 工具中间件。
+- Core v2 监控 reporter、Prometheus 插件和配置。
+- `polaris_ai.monitoring`、`metrics`、A2A/MCP observation。
 
 常用选项：
 
@@ -87,6 +92,50 @@ cd <package>
 ```
 
 macOS 没有 `sha256sum` 时可在云端使用 `shasum -a 256 -c`。
+
+## 监控调用云端 Push 验证
+
+自动搜索和监控验证使用独立入口，互不影响。监控入口只支持 Push：
+
+```bash
+POLARIS_SERVICE_TOKEN=<optional-service-token> \
+POLARIS_TOKEN=<optional-sdk-token> \
+./run-monitoring-e2e.sh \
+  --server <polaris-host>:8091 \
+  --pushgateway-address http://<pushgateway>:9091
+```
+
+常用选项：
+
+```bash
+# success：4 组序列 / 28 个样本
+./run-monitoring-e2e.sh \
+  --server <polaris-host>:8091 \
+  --pushgateway-address http://<pushgateway>:9091 \
+  --scenario success
+
+# 自定义命名空间、超时和输出目录
+./run-monitoring-e2e.sh \
+  --server <polaris-host>:8091 \
+  --pushgateway-address http://<pushgateway>:9091 \
+  --namespace polaris-python-ai-integration \
+  --timeout 120 --runs-root /data/monitoring-runs
+```
+
+- 默认场景为 `mixed`，产生 8 组序列 / 56 个样本，覆盖 Agent
+  `SendMessage`、`SendStreamingMessage`、MCP `search`/`lookup`、HTTP 403/503
+  和 HTTP 200 Tool Error。
+- 传入 `--mode pull` 会被拒绝；Pull 验证在本地通过
+`integration/monitoring/run-local.sh` 执行，默认即 Pull。
+- SDK 的 v2 批次先发到本机回环中继，再由中继转发到
+  `--pushgateway-address`。只有 Pushgateway 返回 HTTP 200/202 且
+  `X-Polaris-Metrics-Accepted-Batch-ID` 与批次号一致时才算成功。
+- 脚本会创建并清理本次运行独占的 `AI_AGENT`、`MCP_SERVER` 服务和
+  Service Contract；失败时同样自动清理。`--keep-remote` 保留资源后，可用
+  `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` 精确删除。
+- 运行产物包括 `provider.log`、`caller.log`、`push-relay.log`、
+  `push-agent.accepted.json`、`push-mcp.accepted.json`、`push-receipts/`、
+  `push.agent.metrics`、`push.mcp.metrics`、`summary.json` 和 `analysis.txt`。
 
 ## 云端运行
 
@@ -390,8 +439,8 @@ integration/.logs/imported/<archive-name>/
 ## 源码包模式
 
 `--without-runtime` 只携带源码、两个本地 wheel 和锁定的第三方依赖清单。
-云端首次运行时，`run-e2e.sh` 会用 `uv` 创建 `.venv`，安装第三方依赖，再以
-`--no-deps` 安装两个本地 wheel。这样可以保留 feature 分支 SDK，而不依赖
-已发布的 `polaris-python` 版本约束。
+云端首次运行时，`run-e2e.sh` 或 `run-monitoring-e2e.sh` 会用 `uv` 创建
+`.venv`，安装第三方依赖，再以 `--no-deps` 安装两个本地 wheel。这样可以保留
+feature 分支 SDK，而不依赖已发布的 `polaris-python` 版本约束。
 
 运行时包不需要云端访问 PyPI；源码包模式需要 `uv` 和依赖源。

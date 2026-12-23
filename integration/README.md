@@ -32,9 +32,18 @@ keeps the recorded Provider process running until cleanup.
 See [`test.md`](test.md) for the 15-case overview, case coverage, environment
 variables, artifacts and cleanup scope.
 
-Cloud deployment defaults to `agentscope/a2a-auto-discovery` and bundles both
-the local `polaris-python-ai` feature wheel and the sibling `polaris-python`
-feature wheel. See [`cloud/README.md`](cloud/README.md) for packaging, upload,
-execution, cleanup and log transfer.
+Cloud packages support both `run-e2e.sh` (default
+`agentscope/a2a-auto-discovery`) and `run-monitoring-e2e.sh` (Push-only A2A/MCP
+v2 monitoring), bundling both the local `polaris-python-ai` feature wheel and
+the sibling `polaris-python` feature wheel. See
+[`cloud/README.md`](cloud/README.md) for packaging, upload, execution, cleanup
+and log transfer.
 
 Verification, log and cleanup automation runs exclusively from `integration/`.
+
+## Call Monitoring And Cloud Verification
+
+- [`monitoring/`](monitoring/README.md): real-Polaris A2A/MCP v2 monitoring
+  verification; local default is Pull, with optional Push.
+- [`cloud/`](cloud/README.md): packages both monitoring branches for cloud
+  Push-only verification, log collection, and owned-resource cleanup.

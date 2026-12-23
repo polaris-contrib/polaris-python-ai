@@ -97,8 +97,13 @@ cloud_verify_feature_imports() {
 import importlib
 
 importlib.import_module("polaris.api.agent_discovery")
+importlib.import_module("polaris.pkg.config.stat_reporter")
+importlib.import_module("polaris.plugin.stat_reporter.v2")
 importlib.import_module("polaris_ai.a2a.auto_discovery")
+importlib.import_module("polaris_ai.a2a.observation")
 importlib.import_module("polaris_ai.agentscope.auto_discovery")
+importlib.import_module("polaris_ai.agentscope.mcp_observation")
+importlib.import_module("polaris_ai.monitoring")
 PY
 }
 
@@ -118,7 +123,7 @@ cloud_prepare_runtime() {
         export PYTHONPATH="${runtime_dir}:${root}${PYTHONPATH:+:${PYTHONPATH}}"
         if [[ "$verify_features" == true ]]; then
             cloud_verify_feature_imports "$python_bin" ||
-                cloud_die "bundled runtime does not contain the A2A auto-discovery feature"
+                cloud_die "bundled runtime does not contain the required auto-discovery and monitoring features"
         fi
         return 0
     fi
@@ -149,6 +154,6 @@ cloud_prepare_runtime() {
     export PYTHONPATH="${root}/src:${root}${PYTHONPATH:+:${PYTHONPATH}}"
     if [[ "$verify_features" == true ]]; then
         cloud_verify_feature_imports "$venv_python" ||
-            cloud_die "source-only runtime does not contain the A2A auto-discovery feature"
+            cloud_die "source-only runtime does not contain the required auto-discovery and monitoring features"
     fi
 }
