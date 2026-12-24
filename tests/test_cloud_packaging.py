@@ -198,7 +198,8 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
     }
     assert required.issubset(names)
     assert manifest["runtime_bundled"] is False
-    assert manifest["default_only"] == "agentscope/a2a-auto-discovery"
+    assert manifest["default_selection"] == "all"
+    assert manifest["monitoring_default_mode"] == "push"
     assert manifest["monitoring_entrypoint"] == "run-monitoring-e2e.sh"
     assert "agentscope/monitoring" in manifest["suites"]
     assert manifest["polaris_python_ai"]["git_branch"]
@@ -277,16 +278,60 @@ def write_staged_package(root: Path):
         "mkdir -p \"${run_dir}\" \"${case_dir}/.runtime/resources\"\n"
         "printf 'fake verification\\n' > \"${run_dir}/console.log\"\n"
         "printf 'verified\\n' > \"${run_dir}/verification.log\"\n"
-        "cat > \"${run_dir}/result.json\" <<'JSON'\n"
-        "{\"entry\": \"integration/scenarios.py\", \"exit_code\": 0, "
+        "exit_code=\"${FAKE_EXIT_CODE:-0}\"\n"
+        "cat > \"${run_dir}/result.json\" <<JSON\n"
+        "{\"entry\": \"integration/scenarios.py\", \"exit_code\": ${exit_code}, "
         "\"timed_out\": false, \"interrupted\": null, \"action\": \"verify-e2e\"}\n"
         "JSON\n"
         "printf '{\"service\":\"owned\"}\\n' > "
         "\"${case_dir}/.runtime/resources/owned.json\"\n"
-        "exit \"${FAKE_EXIT_CODE:-0}\"\n",
+        "exit \"$exit_code\"\n",
         encoding="utf-8",
     )
     verify.chmod(0o755)
+    monitoring = cloud / "run-monitoring-e2e.sh"
+    monitoring.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "if [[ -n \"${FAKE_MONITORING_ARGS_FILE:-}\" ]]; then\n"
+        "  printf '%s\\n' \"$@\" > \"${FAKE_MONITORING_ARGS_FILE}\"\n"
+        "fi\n"
+        "runs_root=\"\"\n"
+        "run_id=\"\"\n"
+        "previous=\"\"\n"
+        "for argument in \"$@\"; do\n"
+        "  if [[ \"$previous\" == \"--runs-root\" ]]; then runs_root=\"$argument\"; fi\n"
+        "  if [[ \"$previous\" == \"--run-id\" ]]; then run_id=\"$argument\"; fi\n"
+        "  previous=\"$argument\"\n"
+        "done\n"
+        "[[ -n \"$runs_root\" && -n \"$run_id\" ]]\n"
+        "run_dir=\"${runs_root}/${run_id}\"\n"
+        "mkdir -p \"$run_dir\"\n"
+        "exit_code=\"${FAKE_MONITORING_EXIT_CODE:-0}\"\n"
+        "if [[ \"$exit_code\" -eq 0 ]]; then\n"
+        "  cat > \"${run_dir}/summary.json\" <<'JSON'\n"
+        "{\"mode\": \"push\", \"scenario\": \"mixed\", \"metrics_verified\": true, "
+        "\"series\": 8, \"samples\": 56, \"passed\": 1, \"failed\": 0, \"results\": "
+        "[{\"scenario\": \"agentscope/monitoring\", \"run\": \"monitoring\", "
+        "\"path\": \"summary.json\", \"entry\": \"monitoring\", \"code\": 0, "
+        "\"timed_out\": false, \"interrupted\": null, \"invalid\": false, "
+        "\"status\": \"passed\"}]}\n"
+        "JSON\n"
+        "else\n"
+        "  cat > \"${run_dir}/summary.json\" <<'JSON'\n"
+        "{\"mode\": \"push\", \"scenario\": \"mixed\", \"metrics_verified\": false, "
+        "\"series\": 0, \"samples\": 0, \"passed\": 0, \"failed\": 1, \"results\": "
+        "[{\"scenario\": \"agentscope/monitoring\", \"run\": \"monitoring\", "
+        "\"path\": \"summary.json\", \"entry\": \"monitoring\", \"code\": 1, "
+        "\"timed_out\": false, \"interrupted\": null, \"invalid\": false, "
+        "\"status\": \"failed\"}]}\n"
+        "JSON\n"
+        "fi\n"
+        "printf 'fake monitoring\\n' > \"${run_dir}/console.log\"\n"
+        "exit \"$exit_code\"\n",
+        encoding="utf-8",
+    )
+    monitoring.chmod(0o755)
     return root
 
 
@@ -335,11 +380,16 @@ def write_fake_fixtures(root: Path):
     )
 
 
-def test_cloud_runner_defaults_to_auto_discovery_and_collects_case_artifacts(tmp_path):
+def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
     root = write_staged_package(tmp_path / "package")
+    write_fake_fixtures(root)
     arguments = tmp_path / "arguments.txt"
+    monitoring_arguments = tmp_path / "monitoring-arguments.txt"
+    calls = tmp_path / "fixture-calls.txt"
     env = os.environ.copy()
     env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FAKE_MONITORING_ARGS_FILE"] = str(monitoring_arguments)
+    env["FIXTURE_CALLS_FILE"] = str(calls)
     env["FAKE_EXIT_CODE"] = "0"
 
     result = run_bash(
@@ -357,16 +407,39 @@ def test_cloud_runner_defaults_to_auto_discovery_and_collects_case_artifacts(tmp
         env=env,
     )
     assert result.returncode == 0, result.stderr
-    assert "--only agentscope/a2a-auto-discovery" in arguments.read_text(encoding="utf-8")
+    verified = arguments.read_text(encoding="utf-8")
+    assert "--only" not in verified
+    assert calls.read_text(encoding="utf-8").splitlines() == ["prepare", "cleanup"]
 
     run = root / "cloud-runs" / "run-test"
+    monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
+    assert monitored == [
+        "--server", "registry:8091",
+        "--namespace", "polaris-python-ai-integration",
+        "--pushgateway-address", "http://registry:9091",
+        "--mode", "push",
+        "--python", sys.executable,
+        "--runs-root", str(run),
+        "--run-id", "monitoring",
+        "--no-archive",
+    ]
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert manifest["exit_code"] == 0
-    assert manifest["only"] == "agentscope/a2a-auto-discovery"
-    assert summary["passed"] == 1
+    assert manifest["only"] == ""
+    assert manifest["pushgateway"] == "http://registry:9091"
+    assert manifest["run_e2e"] is True
+    assert manifest["monitoring"] is True
+    assert manifest["prepare_fixtures"] is True
+    assert summary["passed"] == 2
     assert summary["failed"] == 0
-    assert summary["results"][0]["scenario"] == "agentscope/a2a-auto-discovery"
+    assert {item["scenario"] for item in summary["results"]} == {
+        "agentscope/a2a-auto-discovery",
+        "agentscope/monitoring",
+    }
+    assert summary["metrics_verified"] is True
+    assert summary["series"] == 8
+    assert summary["samples"] == 56
     assert (
         run
         / "logs"
@@ -384,7 +457,139 @@ def test_cloud_runner_defaults_to_auto_discovery_and_collects_case_artifacts(tmp
         / "resources"
         / "owned.json"
     ).is_file()
-    assert "1 passed, 0 failed" in (run / "analysis.txt").read_text(encoding="utf-8")
+    assert (run / "monitoring" / "summary.json").is_file()
+    analysis = (run / "analysis.txt").read_text(encoding="utf-8")
+    assert "2 passed, 0 failed" in analysis
+    assert "agentscope/monitoring" in analysis
+    assert "Metrics verified: True" in analysis
+    assert "8 / 56" in analysis
+
+
+def test_cloud_runner_only_monitoring_defaults_to_push_and_no_fixtures(tmp_path):
+    root = write_staged_package(tmp_path / "package")
+    arguments = tmp_path / "arguments.txt"
+    monitoring_arguments = tmp_path / "monitoring-arguments.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FAKE_MONITORING_ARGS_FILE"] = str(monitoring_arguments)
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "10.0.0.7:8091",
+        "--only",
+        "agentscope/monitoring",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-monitoring",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not arguments.exists()
+    run = root / "cloud-runs" / "run-monitoring"
+    monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
+    assert monitored[monitored.index("--pushgateway-address") + 1] == "http://10.0.0.7:9091"
+    assert monitored[monitored.index("--mode") + 1] == "push"
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["only"] == "agentscope/monitoring"
+    assert manifest["prepare_fixtures"] is False
+    assert manifest["run_e2e"] is False
+    assert manifest["monitoring"] is True
+    summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    assert summary["passed"] == 1
+    assert summary["failed"] == 0
+    assert summary["results"][0]["scenario"] == "agentscope/monitoring"
+    assert summary["metrics_verified"] is True
+    assert not (run / "fixtures.json").exists()
+
+
+def test_cloud_runner_mixed_selection_and_pushgateway_override(tmp_path):
+    root = write_staged_package(tmp_path / "package")
+    arguments = tmp_path / "arguments.txt"
+    monitoring_arguments = tmp_path / "monitoring-arguments.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FAKE_MONITORING_ARGS_FILE"] = str(monitoring_arguments)
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--only",
+        "agentscope/a2a-auto-discovery,agentscope/monitoring",
+        "--pushgateway-address",
+        "http://gateway.internal:19091",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-mixed",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--only agentscope/a2a-auto-discovery" in arguments.read_text(encoding="utf-8")
+    monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
+    assert monitored[monitored.index("--pushgateway-address") + 1] == (
+        "http://gateway.internal:19091"
+    )
+    run = root / "cloud-runs" / "run-mixed"
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["only"] == "agentscope/a2a-auto-discovery,agentscope/monitoring"
+    assert manifest["pushgateway"] == "http://gateway.internal:19091"
+    summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    assert summary["passed"] == 2
+    assert {item["scenario"] for item in summary["results"]} == {
+        "agentscope/a2a-auto-discovery",
+        "agentscope/monitoring",
+    }
+
+
+def test_cloud_runner_runs_monitoring_when_e2e_cases_fail(tmp_path):
+    root = write_staged_package(tmp_path / "package")
+    arguments = tmp_path / "arguments.txt"
+    monitoring_arguments = tmp_path / "monitoring-arguments.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FAKE_MONITORING_ARGS_FILE"] = str(monitoring_arguments)
+    env["FAKE_EXIT_CODE"] = "5"
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--only",
+        "agentscope/a2a-auto-discovery,agentscope/monitoring",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-partial",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 5
+    assert monitoring_arguments.is_file()
+    run = root / "cloud-runs" / "run-partial"
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["exit_code"] == 5
+    summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    assert summary["passed"] == 1
+    assert summary["failed"] == 1
+    statuses = {item["scenario"]: item["status"] for item in summary["results"]}
+    assert statuses == {
+        "agentscope/a2a-auto-discovery": "failed",
+        "agentscope/monitoring": "passed",
+    }
 
 
 def test_cloud_runner_all_prepares_and_cleans_up_fixtures(tmp_path):

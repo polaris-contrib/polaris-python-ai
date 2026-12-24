@@ -17,8 +17,9 @@ source "${ROOT}/integration/cloud/lib.sh"
 
 SERVER="${POLARIS_SERVER_ADDRESS:-}"
 NAMESPACE="${POLARIS_E2E_NAMESPACE:-polaris-python-ai-integration}"
-ONLY="agentscope/a2a-auto-discovery"
-ALL=false
+ONLY=""
+ALL=true
+PUSHGATEWAY="${POLARIS_PUSHGATEWAY_ADDRESS:-}"
 PREPARE_FIXTURES=""
 FIXTURE_TIMEOUT="60"
 TIMEOUT=""
@@ -32,17 +33,25 @@ usage() {
     cat <<EOF
 Usage: $0 --server HOST:8091 [options] [-- extra verify_e2e args]
 
+By default, run all registered AgentScope E2E cases and
+agentscope/monitoring in cloud Push mode.
+
 Options:
   --server ADDRESS       Polaris registry address; default: POLARIS_SERVER_ADDRESS
   --namespace NS         E2E namespace; default: ${NAMESPACE}
-  --only LIST            Comma-separated E2E cases
-                         default: agentscope/a2a-auto-discovery
-  --all                  Run every registered E2E case and prepare fixtures
+  --only LIST            Comma-separated cases or groups (examples:
+                         agentscope/a2a-auto-discovery, agentscope/monitoring)
+                         default: all registered cases
+  --all                  Run every registered case and prepare fixtures (default)
+  --pushgateway-address URL
+                         Pushgateway base URL for monitoring Push; default:
+                         POLARIS_PUSHGATEWAY_ADDRESS or http://<server-host>:9091
   --prepare-fixtures     Create and verify missing Skill, mounted AI Agent and
                          MCP fixtures before verification
   --no-prepare-fixtures  Never create fixtures; use existing resources or env
   --fixture-timeout SEC  Visibility timeout per fixture; default: ${FIXTURE_TIMEOUT}
-  --timeout SECONDS      Per-case timeout passed to verify_e2e.sh
+  --timeout SECONDS      Per-case timeout passed to verify_e2e.sh; also the
+                         monitoring verification timeout when specified
   --python PATH          Python executable used by the package runtime
   --run-id ID            Stable run directory name
   --runs-root DIR        Output root; default: ${RUNS_ROOT}
@@ -82,6 +91,11 @@ while [[ $# -gt 0 ]]; do
             ALL=true
             ONLY=""
             shift
+            ;;
+        --pushgateway-address)
+            [[ $# -ge 2 ]] || cloud_die "$1 requires a value"
+            PUSHGATEWAY="$2"
+            shift 2
             ;;
         --prepare-fixtures)
             PREPARE_FIXTURES=true
@@ -142,6 +156,44 @@ if [[ -n "$RUN_ID" && ! "$RUN_ID" =~ ^[A-Za-z0-9_.-]+$ ]]; then
 fi
 [[ "$FIXTURE_TIMEOUT" =~ ^[1-9][0-9]*$ ]] ||
     cloud_die "--fixture-timeout must be a positive integer number of seconds"
+if [[ -n "$PUSHGATEWAY" &&
+    "$PUSHGATEWAY" != http://* && "$PUSHGATEWAY" != https://* ]]; then
+    cloud_die "Pushgateway address must start with http:// or https://"
+fi
+
+E2E_ONLY=""
+RUN_E2E=true
+RUN_MONITORING=true
+if [[ "$ALL" == false ]]; then
+    RUN_E2E=false
+    RUN_MONITORING=false
+    e2e_items=()
+    IFS=',' read -r -a selection_items <<< "$ONLY"
+    for item in "${selection_items[@]}"; do
+        token="${item#"${item%%[![:space:]]*}"}"
+        token="${token%"${token##*[![:space:]]}"}"
+        [[ -n "$token" ]] || continue
+        case "$token" in
+            agentscope/monitoring)
+                RUN_MONITORING=true
+                ;;
+            agentscope)
+                RUN_MONITORING=true
+                e2e_items+=("$token")
+                ;;
+            *)
+                e2e_items+=("$token")
+                ;;
+        esac
+    done
+    if [[ ${#e2e_items[@]} -gt 0 ]]; then
+        RUN_E2E=true
+        E2E_ONLY="$(IFS=,; printf '%s' "${e2e_items[*]}")"
+    fi
+    if [[ "$RUN_E2E" == false && "$RUN_MONITORING" == false ]]; then
+        cloud_die "--only must select at least one case"
+    fi
+fi
 
 selection_needs_fixtures() {
     local selection="$1"
@@ -175,6 +227,11 @@ PYTHON_BIN="$(cloud_find_python "$PYTHON_REQUEST" "$TARGET_PYTHON" "$BUNDLED")" 
     cloud_die "Python >=3.12 is required"
 }
 cloud_prepare_runtime "$ROOT" "$PYTHON_BIN" "$TARGET_PYTHON"
+
+if [[ "$RUN_MONITORING" == true && -z "$PUSHGATEWAY" ]]; then
+    PUSHGATEWAY="$(cloud_derive_pushgateway_address "$SERVER" "$PYTHON_BIN")" ||
+        cloud_die "cannot derive Pushgateway address from server ${SERVER}"
+fi
 
 RUN_ID="${RUN_ID:-run-$(date '+%Y%m%d_%H%M%S')-$$}"
 mkdir -p "$RUNS_ROOT"
@@ -231,6 +288,10 @@ log "Root: ${ROOT}"
 log "Server: ${SERVER}"
 log "Namespace: ${NAMESPACE}"
 log "Selected cases: $([[ "$ALL" == true ]] && echo all || echo "$ONLY")"
+if [[ "$RUN_MONITORING" == true ]]; then
+    log "Monitoring mode: push"
+    log "Pushgateway: ${PUSHGATEWAY}"
+fi
 log "Prepare fixtures: ${PREPARE_FIXTURES}"
 log "Python: $("$PYTHON_BIN" --version 2>&1)"
 log "Runtime: $([[ "$BUNDLED" == true ]] && echo bundled || echo cloud-install)"
@@ -286,6 +347,9 @@ fi
     echo "server=${SERVER}"
     echo "namespace=${NAMESPACE}"
     echo "only=$([[ "$ALL" == true ]] && echo all || echo "$ONLY")"
+    echo "pushgateway=${PUSHGATEWAY}"
+    echo "run_e2e=${RUN_E2E}"
+    echo "run_monitoring=${RUN_MONITORING}"
     echo "timeout=${TIMEOUT}"
     echo "runtime_bundled=${BUNDLED}"
     echo "prepare_fixtures=${PREPARE_FIXTURES}"
@@ -302,7 +366,7 @@ fi
 
 PACKAGE_NAME="$(basename "$ROOT")"
 export RUN_DIR RUN_ID SERVER NAMESPACE ONLY TIMEOUT PACKAGE_NAME STARTED_AT ROOT
-export PREPARE_FIXTURES FIXTURE_TIMEOUT
+export PREPARE_FIXTURES FIXTURE_TIMEOUT PUSHGATEWAY RUN_E2E RUN_MONITORING
 "$PYTHON_BIN" - "$RUN_DIR" <<'PY'
 import json
 import os
@@ -336,6 +400,9 @@ manifest = {
     "server": os.environ["SERVER"],
     "namespace": os.environ["NAMESPACE"],
     "only": os.environ["ONLY"],
+    "pushgateway": os.environ["PUSHGATEWAY"],
+    "run_e2e": os.environ["RUN_E2E"] == "true",
+    "monitoring": os.environ["RUN_MONITORING"] == "true",
     "timeout": os.environ["TIMEOUT"],
     "started_at": os.environ["STARTED_AT"],
     "prepare_fixtures": os.environ["PREPARE_FIXTURES"] == "true",
@@ -355,19 +422,49 @@ fi
 if [[ "$PREPARE_OK" == true ]]; then
     export POLARIS_SERVER_ADDRESS="$SERVER"
     export POLARIS_E2E_NAMESPACE="$NAMESPACE"
-    COMMAND=("${ROOT}/integration/verify_e2e.sh")
-    if [[ "$ALL" == false ]]; then
-        COMMAND+=(--only "$ONLY")
-    fi
-    [[ -n "$TIMEOUT" ]] && COMMAND+=(--timeout "$TIMEOUT")
-    if [[ -n "${EXTRA_ARGS[0]+x}" ]]; then
-        COMMAND+=("${EXTRA_ARGS[@]}")
-    fi
+    if [[ "$RUN_E2E" == true ]]; then
+        COMMAND=("${ROOT}/integration/verify_e2e.sh")
+        if [[ "$ALL" == false ]]; then
+            COMMAND+=(--only "$E2E_ONLY")
+        fi
+        if [[ -n "$TIMEOUT" ]]; then
+            COMMAND+=(--timeout "$TIMEOUT")
+        fi
+        if [[ -n "${EXTRA_ARGS[0]+x}" ]]; then
+            COMMAND+=("${EXTRA_ARGS[@]}")
+        fi
 
-    set +e
-    "${COMMAND[@]}" 2>&1 | tee -a "$RUN_LOG"
-    EXIT_CODE=${PIPESTATUS[0]}
-    set -e
+        set +e
+        "${COMMAND[@]}" 2>&1 | tee -a "$RUN_LOG"
+        E2E_EXIT_CODE=${PIPESTATUS[0]}
+        set -e
+        if [[ "$E2E_EXIT_CODE" -ne 0 ]]; then
+            EXIT_CODE="$E2E_EXIT_CODE"
+        fi
+    fi
+    if [[ "$RUN_MONITORING" == true ]]; then
+        MONITORING_COMMAND=(
+            "${ROOT}/integration/cloud/run-monitoring-e2e.sh"
+            --server "$SERVER"
+            --namespace "$NAMESPACE"
+            --pushgateway-address "$PUSHGATEWAY"
+            --mode push
+            --python "$PYTHON_BIN"
+            --runs-root "$RUN_DIR"
+            --run-id monitoring
+            --no-archive
+        )
+        if [[ -n "$TIMEOUT" ]]; then
+            MONITORING_COMMAND+=(--timeout "$TIMEOUT")
+        fi
+        set +e
+        "${MONITORING_COMMAND[@]}" 2>&1 | tee -a "$RUN_LOG"
+        MONITORING_EXIT_CODE=${PIPESTATUS[0]}
+        set -e
+        if [[ "$MONITORING_EXIT_CODE" -ne 0 && "$EXIT_CODE" -eq 0 ]]; then
+            EXIT_CODE="$MONITORING_EXIT_CODE"
+        fi
+    fi
 else
     log "Skipping verification because fixture preparation failed."
 fi

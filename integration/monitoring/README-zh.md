@@ -4,6 +4,7 @@
 
 本目录使用真实 Polaris 注册发现与真实 Python SDK v2 监控插件验证 A2A 和
 MCP 调用指标。本地支持 Pull 与 Push，默认 **Pull**；云端包只允许 **Push**。
+云端 `run-e2e.sh` 默认包含本监控用例，并以 Push 模式执行。
 
 ## 本地运行
 

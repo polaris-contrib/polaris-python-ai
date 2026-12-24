@@ -812,12 +812,16 @@ class CloudWrapperTests(TestCase):
         )
         self.assertIn("--only", auto_discovery_help.stdout)
         self.assertIn("agentscope/a2a-auto-discovery", auto_discovery_help.stdout)
+        self.assertIn("agentscope/monitoring", auto_discovery_help.stdout)
+        self.assertIn("--pushgateway-address", auto_discovery_help.stdout)
+        self.assertIn("default: all registered cases", auto_discovery_help.stdout)
 
         monitoring_help = self._run(
             ["bash", "integration/cloud/run-monitoring-e2e.sh", "--help"],
         )
         self.assertEqual(0, monitoring_help.returncode, monitoring_help.stderr)
         self.assertIn("--pushgateway-address", monitoring_help.stdout)
+        self.assertIn("http://<server-host>:9091", monitoring_help.stdout)
         self.assertIn("only support push", monitoring_help.stdout)
 
         rejected = self._run([

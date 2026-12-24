@@ -6,9 +6,8 @@ These scripts package the local SDK, examples, and integration verification into
 a self-contained bundle for a cloud test host. The bundle supports two
 independent suites:
 
-- `run-e2e.sh`: A2A auto discovery registers two A2A Agents, searches the AI
-  Agent catalog, resolves selected service instances, and performs a real A2A
-  invocation.
+- `run-e2e.sh`: unified cloud entrypoint. By default it runs every AgentScope
+  E2E case plus `agentscope/monitoring` in cloud Push mode.
 - `run-monitoring-e2e.sh`: A2A/MCP v2 call monitoring in Push mode registers
   deterministic Agent and MCP endpoints, forwards batches through a loopback
   relay to the Pushgateway, and verifies HTTP 200/202 acceptance plus all seven
@@ -72,21 +71,37 @@ POLARIS_TOKEN=<optional-sdk-token> \
 ./run-e2e.sh --server <polaris-host>:8091
 ```
 
-The default selection is `agentscope/a2a-auto-discovery` and creates no extra
-resources. Use `--only` for a comma-separated list or `--all` for every
-registered case:
+The default selection is every registered case: all 15 AgentScope E2E cases
+plus `agentscope/monitoring` in Push mode. Monitoring uses
+`http://<polaris-host>:9091` by default; override it with
+`--pushgateway-address` or `POLARIS_PUSHGATEWAY_ADDRESS`. Use `--only` for a
+comma-separated list or `--all` for the same full selection:
 
 ```bash
+# Specific E2E cases or groups
+./run-e2e.sh \
+  --server <polaris-host>:8091 \
+  --only agentscope/a2a,agentscope/a2a-auto-discovery
+
+# Monitoring only (Push mode, default mixed scenario)
+./run-e2e.sh \
+  --server <polaris-host>:8091 \
+  --only agentscope/monitoring \
+  --pushgateway-address http://<pushgateway>:9091
+
+# Explicit --all is equivalent to the default full run
 ./run-e2e.sh \
   --server <polaris-host>:8091 \
   --namespace polaris-python-integration \
   --all
 ```
 
-When `--all` is used, or `--only` selects a case that needs Skill or MCP
-resources (`agentscope/mcp`, `agentscope/skill`, `agentscope/runtime`,
-`agentscope/agent_service`, mounted Skill cases, and their parent groups),
-`run-e2e.sh` calls `integration/cloud/fixtures.py` first. It creates and
+The default full run, `--all`, or `--only` selecting a case that needs Skill or
+MCP resources (`agentscope/mcp`, `agentscope/skill`, `agentscope/runtime`,
+`agentscope/agent_service`, mounted Skill cases, and their parent groups)
+calls `integration/cloud/fixtures.py` first. Selections that do not need those
+resources (for example `agentscope/a2a-auto-discovery` or
+`agentscope/monitoring`) create no fixtures. Fixture preparation creates and
 verifies in the target namespace:
 
 1. A published, downloadable multi-file Skill.
@@ -121,15 +136,16 @@ whether each token was set.
 
 ## Cloud Push Monitoring Verification
 
-Auto-discovery and monitoring use separate entrypoints. The monitoring entrypoint
-supports Push only:
+`run-e2e.sh` includes the monitoring case by default, while
+`run-monitoring-e2e.sh` remains available for monitoring-only runs. Cloud
+monitoring supports Push only and defaults its gateway to
+`http://<polaris-host>:9091`:
 
 ```bash
 POLARIS_SERVICE_TOKEN=<optional-service-token> \
 POLARIS_TOKEN=<optional-sdk-token> \
 ./run-monitoring-e2e.sh \
-  --server <polaris-host>:8091 \
-  --pushgateway-address http://<pushgateway>:9091
+  --server <polaris-host>:8091
 ```
 
 Useful options:
@@ -167,10 +183,11 @@ Useful options:
 
 ## Test Cases
 
-`./run-e2e.sh --all` runs the following 15 real Polaris cases in order. Each
-case runs in its own subprocess with `--real`. See the case overview in
-[integration/test.md](../test.md) and the linked `test.md` for full assertions
-and resource details.
+By default, `./run-e2e.sh` (and explicit `--all`) runs the following 15 real
+Polaris E2E cases in order, followed by the `agentscope/monitoring` Push case.
+Each E2E case runs in its own subprocess with `--real`. See the case overview
+in [integration/test.md](../test.md) and the linked `test.md` for full
+assertions and resource details.
 
 | Order | Case | What It Verifies | Auto-Prepared Fixture |
 | ---: | --- | --- | --- |
@@ -189,10 +206,11 @@ and resource details.
 | 13 | `agentscope/skill/mounted` | Load a mounted Skill from AI Agent service extended metadata | `POLARIS_AGENT_SERVICE` |
 | 14 | `agentscope/skill/console_agent` | Console Agent loads a Skill and answers `/skill-list` and `/skill <name>` | Published Skill |
 | 15 | `agentscope/agent_service` | Agent Service `/health`, multi-session `/chat` and deregistration | Published Skill |
+| 16 | `agentscope/monitoring` | A2A/MCP v2 seven-metric cloud Push verification (default `mixed`, 8 series / 56 samples) | None |
 
 `agentscope/a2a/provider` and `agentscope/a2a/consumer` are subselectors of the
 `agentscope/a2a` group and are not duplicated as separate entries in the
-default 15-case list. Per-case documentation lives under
+default 16-case list. Per-case documentation lives under
 `integration/cases/agentscope/<case>/test.md`.
 
 ## Results and Logs
@@ -212,6 +230,19 @@ cloud-runs/<run-id>/
 ├── fixtures-cleanup.log
 ├── fixtures-sdk/
 ├── logs/
+│   └── agentscope/a2a-auto-discovery/verify-e2e-.../
+├── monitoring/
+│   ├── manifest.json
+│   ├── summary.json
+│   ├── analysis.txt
+│   ├── console.log
+│   ├── run.log
+│   ├── push-relay.log
+│   ├── push-receipts/
+│   ├── push-agent.accepted.json
+│   ├── push-mcp.accepted.json
+│   ├── push.agent.metrics
+│   └── push.mcp.metrics
 └── runtime-records/
 ```
 

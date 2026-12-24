@@ -528,7 +528,8 @@ manifest = {
     "target_python": os.environ["PYTHON_VERSION"],
     "target_platform": os.environ["PYTHON_PLATFORM"],
     "runtime_bundled": os.environ["RUNTIME_BUNDLED"] == "true",
-    "default_only": "agentscope/a2a-auto-discovery",
+    "default_selection": "all",
+    "monitoring_default_mode": "push",
     "suites": [
         "agentscope/a2a-auto-discovery",
         "agentscope/monitoring",
@@ -610,7 +611,8 @@ Upload:
 On the cloud host:
   tar xzf $(basename "$ARCHIVE")
   cd ${PACKAGE_NAME}
+  # Default: all AgentScope E2E cases + agentscope/monitoring in Push mode.
   ./run-e2e.sh --server <polaris-host>:8091
-  ./run-monitoring-e2e.sh --server <polaris-host>:8091 \\
-      --pushgateway-address http://<pushgateway>:9091
+  # Monitoring-only run (Push gateways default to http://<polaris-host>:9091):
+  ./run-monitoring-e2e.sh --server <polaris-host>:8091
 EOF

@@ -5,8 +5,8 @@
 这套脚本把本地 SDK、示例和集成验证打成自包含部署包，上传到测试环境后连接
 真实 Polaris 完成两套云端验证：
 
-- `run-e2e.sh`：A2A 自动发现。注册两个 A2A Agent，搜索 AI Agent 目录，
-  用候选 ID 查询实例并发起真实 A2A 调用。
+- `run-e2e.sh`：统一云端入口。默认运行全部 AgentScope E2E 用例，并包含
+  `agentscope/monitoring` 监控验证；监控在云端默认使用 Push 模式。
 - `run-monitoring-e2e.sh`：A2A/MCP v2 调用监控 Push 验证。注册确定性的
   Agent 与 MCP Provider，经回环中继把批次推送到真实 Pushgateway，校验批次接收结果
   与七项指标。
@@ -95,14 +95,15 @@ macOS 没有 `sha256sum` 时可在云端使用 `shasum -a 256 -c`。
 
 ## 监控调用云端 Push 验证
 
-自动搜索和监控验证使用独立入口，互不影响。监控入口只支持 Push：
+`run-e2e.sh` 默认会包含监控用例；`run-monitoring-e2e.sh` 仍可单独运行监控
+验证。监控入口只支持 Push，未指定 Pushgateway 时默认使用
+`http://<polaris-host>:9091`：
 
 ```bash
 POLARIS_SERVICE_TOKEN=<optional-service-token> \
 POLARIS_TOKEN=<optional-sdk-token> \
 ./run-monitoring-e2e.sh \
-  --server <polaris-host>:8091 \
-  --pushgateway-address http://<pushgateway>:9091
+  --server <polaris-host>:8091
 ```
 
 常用选项：
@@ -139,7 +140,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
 
 ## 云端运行
 
-默认只运行 A2A 自动搜索场景：
+默认运行全部用例（15 个 AgentScope E2E 用例 + `agentscope/monitoring` 监控
+Push 验证）：
 
 ```bash
 POLARIS_SERVICE_TOKEN=<optional-service-token> \
@@ -147,24 +149,37 @@ POLARIS_TOKEN=<optional-sdk-token> \
 ./run-e2e.sh --server <polaris-host>:8091
 ```
 
-指定其他场景或运行全部场景：
+监控在云端默认使用 Push 模式，Pushgateway 地址默认取
+`http://<polaris-host>:9091`，可通过 `--pushgateway-address` 或
+`POLARIS_PUSHGATEWAY_ADDRESS` 覆盖。`--only` 可手动指定部分用例或分组，
+也支持单独选择 `agentscope/monitoring`：
 
 ```bash
+# 只运行指定 E2E 用例或分组
 ./run-e2e.sh \
   --server <polaris-host>:8091 \
   --only agentscope/a2a,agentscope/a2a-auto-discovery \
   --timeout 600
 
+# 只运行监控（云端固定 Push，默认 mixed 场景）
+./run-e2e.sh \
+  --server <polaris-host>:8091 \
+  --only agentscope/monitoring \
+  --pushgateway-address http://<pushgateway>:9091
+
+# 显式指定 --all 与默认行为相同：运行全部 E2E 用例和监控 Push 验证
 ./run-e2e.sh \
   --server <polaris-host>:8091 \
   --namespace polaris-python-integration \
   --all
 ```
 
-默认只选择 `agentscope/a2a-auto-discovery`，不会创建任何 fixture。使用
-`--all` 或选择依赖 Skill/MCP 的 case（例如 `agentscope/mcp`、
-`agentscope/skill`、`agentscope/runtime`、`agentscope/agent_service`）时，
-脚本会先调用 `integration/cloud/fixtures.py` 在目标 namespace 准备并校验：
+默认全量或 `--all` 会先调用 `integration/cloud/fixtures.py` 在目标
+namespace 准备并校验；`--only` 选择依赖 Skill/MCP 的 case（例如
+`agentscope/mcp`、`agentscope/skill`、`agentscope/runtime`、
+`agentscope/agent_service`）时同样会准备。只选择不依赖这些资源的 case
+（例如 `agentscope/a2a-auto-discovery`、`agentscope/monitoring`）时不会创建
+fixture。自动准备的内容包括：
 
 1. 一个已发布、可通过 SDK 读取和下载 ZIP 的多文件 Skill。
 2. 一个带 `EXTENDED_METADATA_SKILL` 挂载元数据和健康实例的 `AI_AGENT` 服务，
@@ -188,7 +203,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
 
 `--no-prepare-fixtures` 关闭自动准备；`--prepare-fixtures` 强制准备。
 `--fixture-timeout` 设置单个 fixture 的可见/可下载/可发现等待时间，默认
-`60` 秒。验证未上线功能时仍建议保留默认的自动发现场景。
+`60` 秒。验证未上线功能时可使用 `--only agentscope/a2a-auto-discovery`
+避免创建 fixture。
 
 也可以在运行 `verify_e2e.sh` 前单独准备 fixture：
 
@@ -220,6 +236,7 @@ POLARIS_E2E_NAMESPACE=polaris-python-integration \
 | `POLARIS_E2E_SERVICE_TOKEN` | E2E service token，优先于 `POLARIS_SERVICE_TOKEN` |
 | `POLARIS_CONSOLE_ADDRESS` | 管理端地址；默认使用注册中心 host 的 `8090` |
 | `POLARIS_SKILL_SERVER_ADDRESS` | Skill gRPC 地址；fixture 准备与示例默认使用同主机 `8094` |
+| `POLARIS_PUSHGATEWAY_ADDRESS` | 云端监控 Push 的 Pushgateway 地址；默认使用注册中心 host 的 `9091` |
 | `POLARIS_E2E_CONFIG` | 可选 `polaris.yaml` 绝对路径 |
 | `CLOUD_PYTHON` | 指定包运行时使用的 Python |
 
@@ -227,9 +244,10 @@ POLARIS_E2E_NAMESPACE=polaris-python-integration \
 
 ## 用例总览
 
-`./run-e2e.sh --all` 按以下顺序运行 15 个真实 Polaris 用例；每个用例都在
-独立子进程中执行，并追加 `--real`。用例的完整断言与资源说明见
-[总说明的用例总览](../test.md) 及每个用例链接的 `test.md`。
+`./run-e2e.sh` 默认（以及显式 `--all`）按以下顺序运行 15 个真实 Polaris
+E2E 用例和 1 个云端 Push 监控用例；E2E 用例在独立子进程中执行并追加
+`--real`。用例的完整断言与资源说明见 [总说明的用例总览](../test.md)
+及每个用例链接的 `test.md`。
 
 | 顺序 | 用例 | 验证内容 | 自动准备的 fixture |
 | ---: | --- | --- | --- |
@@ -248,9 +266,10 @@ POLARIS_E2E_NAMESPACE=polaris-python-integration \
 | 13 | `agentscope/skill/mounted` | 从 AI Agent 服务挂载元数据加载 Skill | `POLARIS_AGENT_SERVICE` |
 | 14 | `agentscope/skill/console_agent` | Console Agent 加载 Skill 并回答 `/skill-list`、`/skill <name>` | 已发布 Skill |
 | 15 | `agentscope/agent_service` | Agent Service `/health`、多 session `/chat` 与反注册验证 | 已发布 Skill |
+| 16 | `agentscope/monitoring` | A2A/MCP v2 七项调用指标云端 Push 验证（默认 `mixed`，8 组/56 样本） | 无 |
 
 `agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是 `agentscope/a2a`
-分组的子选择器，不在默认 15 项中单独重复执行。各用例的详细文档位于
+分组的子选择器，不在默认 16 项中单独重复执行。各 E2E 用例的详细文档位于
 `integration/cases/agentscope/<case>/test.md`。
 
 ## 运行产物
@@ -271,10 +290,23 @@ cloud-runs/<run-id>/
 ├── fixtures-sdk/
 ├── logs/
 │   └── agentscope/a2a-auto-discovery/verify-e2e-.../
+├── monitoring/
+│   ├── manifest.json
+│   ├── summary.json
+│   ├── analysis.txt
+│   ├── console.log
+│   ├── run.log
+│   ├── push-relay.log
+│   ├── push-receipts/
+│   ├── push-agent.accepted.json
+│   ├── push-mcp.accepted.json
+│   ├── push.agent.metrics
+│   └── push.mcp.metrics
 └── runtime-records/
 ```
 
-`summary.json` 汇总每个 case 的退出码、超时和中断状态。建议排查顺序：
+`summary.json` 汇总每个 case 的退出码、超时和中断状态，并在监控选中时包含
+`metrics_verified`、`series`、`samples` 汇总。建议排查顺序：
 
 1. `analysis.txt`
 2. `summary.json`

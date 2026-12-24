@@ -75,6 +75,28 @@ raise SystemExit(0 if sys.version_info[:2] >= (3, 12) else 1)
     return 1
 }
 
+cloud_derive_pushgateway_address() {
+    local server="$1"
+    local python_bin="$2"
+    "$python_bin" - "$server" <<'PY'
+import sys
+from urllib.parse import urlsplit
+
+value = sys.argv[1].strip().split(",", 1)[0].strip()
+if not value:
+    raise SystemExit("server address is empty")
+if "://" not in value:
+    value = "http://" + value
+parsed = urlsplit(value)
+host = parsed.hostname or ""
+if not host:
+    raise SystemExit(f"cannot derive Pushgateway host from {sys.argv[1]!r}")
+if ":" in host and not host.startswith("["):
+    host = f"[{host}]"
+print(f"http://{host}:9091")
+PY
+}
+
 cloud_single_wheel() {
     local directory="$1"
     local pattern="$2"

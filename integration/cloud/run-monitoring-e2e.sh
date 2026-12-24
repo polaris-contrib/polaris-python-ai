@@ -30,14 +30,15 @@ EXTRA_ARGS=()
 
 usage() {
     cat <<EOF
-Usage: $0 --server HOST:8091 --pushgateway-address URL [options]
+Usage: $0 --server HOST:8091 [options]
 
 Options:
   --server ADDRESS       Polaris registry host or host:port; default:
                          POLARIS_SERVER_ADDRESS or POLARIS_SERVER
   --pushgateway-address URL
                          Polaris Pushgateway base URL; default:
-                         POLARIS_PUSHGATEWAY_ADDRESS
+                         POLARIS_PUSHGATEWAY_ADDRESS or
+                         http://<server-host>:9091
   --namespace NS         Isolated Polaris namespace; default: ${NAMESPACE}
   --scenario NAME        success or mixed (default: mixed)
   --mode MODE            Monitoring runs only support push (the default)
@@ -134,10 +135,10 @@ done
 [[ -n "$SERVER" ]] || cloud_die "--server or POLARIS_SERVER_ADDRESS is required"
 [[ "$NAMESPACE" != "default" ]] ||
     cloud_die "POLARIS_E2E_NAMESPACE must not be default"
-[[ -n "$PUSHGATEWAY" ]] ||
-    cloud_die "--pushgateway-address or POLARIS_PUSHGATEWAY_ADDRESS is required"
-[[ "$PUSHGATEWAY" == http://* || "$PUSHGATEWAY" == https://* ]] ||
+if [[ -n "$PUSHGATEWAY" &&
+    "$PUSHGATEWAY" != http://* && "$PUSHGATEWAY" != https://* ]]; then
     cloud_die "Pushgateway address must start with http:// or https://"
+fi
 [[ "$MODE" == "push" ]] ||
     cloud_die "run-monitoring-e2e.sh only supports --mode push"
 [[ "$SCENARIO" == "success" || "$SCENARIO" == "mixed" ]] ||
@@ -159,6 +160,11 @@ PYTHON_BIN="$(cloud_find_python "$PYTHON_REQUEST" "$TARGET_PYTHON" "$BUNDLED")" 
 }
 cloud_prepare_runtime "$ROOT" "$PYTHON_BIN" "$TARGET_PYTHON" true
 
+if [[ -z "$PUSHGATEWAY" ]]; then
+    PUSHGATEWAY="$(cloud_derive_pushgateway_address "$SERVER" "$PYTHON_BIN")" ||
+        cloud_die "cannot derive Pushgateway address from server ${SERVER}"
+fi
+
 RUN_ID="${RUN_ID:-monitoring-$(date '+%Y%m%d-%H%M%S')-$$}"
 mkdir -p "$RUNS_ROOT"
 RUNS_ROOT="$(cd -- "$RUNS_ROOT" && pwd)"
@@ -167,7 +173,8 @@ RUN_DIR="${RUNS_ROOT}/${RUN_ID}"
 mkdir -p "$RUN_DIR"
 STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
-"$PYTHON_BIN" - "$ROOT" "$RUN_DIR" "$RUN_ID" "$SERVER" "$NAMESPACE" "$SCENARIO" "$STARTED_AT" <<'PY'
+"$PYTHON_BIN" - "$ROOT" "$RUN_DIR" "$RUN_ID" "$SERVER" "$NAMESPACE" "$SCENARIO" \
+    "$STARTED_AT" "$PUSHGATEWAY" <<'PY'
 import json
 import pathlib
 import sys
@@ -190,6 +197,7 @@ manifest = {
     "namespace": sys.argv[5],
     "only": "agentscope/monitoring",
     "started_at": sys.argv[7],
+    "pushgateway": sys.argv[8],
     "package_build": package_build,
 }
 (run / "manifest.json").write_text(

@@ -32,10 +32,10 @@ keeps the recorded Provider process running until cleanup.
 See [`test.md`](test.md) for the 15-case overview, case coverage, environment
 variables, artifacts and cleanup scope.
 
-Cloud packages support both `run-e2e.sh` (default
-`agentscope/a2a-auto-discovery`) and `run-monitoring-e2e.sh` (Push-only A2A/MCP
-v2 monitoring), bundling both the local `polaris-python-ai` feature wheel and
-the sibling `polaris-python` feature wheel. See
+Cloud packages support `run-e2e.sh` (by default all E2E cases plus
+`agentscope/monitoring` in Push mode) and standalone
+`run-monitoring-e2e.sh`, bundling both the local `polaris-python-ai` feature
+wheel and the sibling `polaris-python` feature wheel. See
 [`cloud/README.md`](cloud/README.md) for packaging, upload, execution, cleanup
 and log transfer.
 
@@ -46,4 +46,5 @@ Verification, log and cleanup automation runs exclusively from `integration/`.
 - [`monitoring/`](monitoring/README.md): real-Polaris A2A/MCP v2 monitoring
   verification; local default is Pull, with optional Push.
 - [`cloud/`](cloud/README.md): packages both monitoring branches for cloud
-  Push-only verification, log collection, and owned-resource cleanup.
+  Push monitoring verification and the full E2E suite, log collection, and
+  owned-resource cleanup.

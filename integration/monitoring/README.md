@@ -5,6 +5,8 @@
 This suite verifies A2A and MCP call monitoring end to end with a real Polaris
 registry and the real Python SDK v2 Prometheus plugin. Local execution supports
 Pull and Push (Pull is the default); cloud packages support Push only.
+Cloud `run-e2e.sh` includes this monitoring case by default and runs it in Push
+mode.
 
 ## Local Usage
 
