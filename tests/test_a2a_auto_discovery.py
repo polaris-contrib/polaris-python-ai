@@ -380,6 +380,20 @@ def test_token_matching_respects_word_boundaries_and_word_form_prefixes():
     assert matches("退款", "帮我办理退款")
 
 
+def test_rank_services_keeps_the_documented_short_and_numeric_token_tradeoffs():
+    services = normalize_catalog_services(snapshot(
+        ("mongodb-cluster", {}),
+        ("gpt4o-agent", {}),
+        ("order-123456", {}),
+        ("退款助手", {}),
+    ))
+
+    assert rank_services(services, "ns", "db", 10) == []
+    assert rank_services(services, "ns", "gpt4", 10) == []
+    assert rank_services(services, "ns", "123", 10) == []
+    assert [item.name for item in rank_services(services, "ns", "退款", 10)] == ["退款助手"]
+
+
 def test_candidate_pool_new_search_invalidates_old_ids_and_fallback_once():
     pool = CandidatePool()
     first = pool.begin()

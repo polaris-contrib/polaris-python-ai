@@ -39,6 +39,18 @@
 | Probe → AgentDiscoveryAPI | 等待服务出现在目录中，真实环境下一次查询实例并记录归属。 |
 | Stub → 场景断言 | 记录目录与实例请求次数，校验搜索不发实例请求、静态优先不触发目录读取。 |
 
+### 排序匹配取舍
+
+目录排序按分隔符拆分名称、Skill、Tag 和描述。ASCII token 必须匹配完整单词；
+长度至少为 3 的纯字母 token 可以匹配更长单词的前缀，用于保留
+`refund` → `refunds` 这类词形。短词、数字和混合 token 不做子串匹配，因此
+`me` 不会命中 `resume`，`123` 不会命中时间戳或 `order-123456`。非 ASCII token
+和中文 bigram 继续使用子串匹配，因为中文文本没有稳定的空格分词边界。
+
+该规则优先避免陈旧目录项因偶然子串获得高分。代价是 `db` 不会命中
+`mongodb-cluster`、`gpt4` 不会命中 `gpt4o-agent`；需要这类召回时应使用完整
+token 或至少 3 个纯字母字符的前缀。
+
 ## 离线验证
 
 1. 启动两个 Provider（`billing-refunds`、`order-status`）并等待 `AgentDiscoveryAPI` 的目录快照同时包含它们。
