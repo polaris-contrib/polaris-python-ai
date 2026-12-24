@@ -133,7 +133,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
   若返回非空的 `X-Polaris-Metrics-Accepted-Batch-ID`，则必须与批次号一致。
 - 脚本会创建并清理本次运行独占的 `AI_AGENT`、`MCP_SERVER` 服务和
   Service Contract；失败时同样自动清理。`--keep-remote` 保留资源后，可用
-  `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` 精确删除。
+  `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` 精确删除，详见
+  [清理监控验证资源](#清理监控验证资源)。
 - 运行产物包括 `provider.log`、`caller.log`、`push-relay.log`、
   `push-agent.accepted.json`、`push-mcp.accepted.json`、`push-receipts/`、
   `push.agent.metrics`、`push.mcp.metrics`、`summary.json` 和 `analysis.txt`。
@@ -356,12 +357,57 @@ integration/cloud/.build/  # 临时构建目录、wheel、requirements 和 stagi
 另外，使用默认包名成功构建新包时，会移除 `dist` 中同一版本和 commit 的旧
 时间戳包；指定 `--name` 或 `--keep-old` 构建时会保留旧包。
 
-### 清理远端 Polaris 资源
+### 清理监控验证资源
 
-验证场景会反注册自己启动的 Provider 实例，但默认保留远端服务对象；部署包
-里的远端清理只处理有本次运行归属记录的资源。执行前需要先指向本次验证的
-注册中心和 namespace，并进入运行该次 `run-e2e.sh` 的同一解压目录（清理脚本
-读取该目录下 `integration/cases/**/.runtime/resources` 中的归属记录）：
+监控用例（`agentscope/monitoring`）创建的 Agent/MCP 服务和 MCP Service
+Contract 记录在对应运行目录的 `resources.json` 中，由
+`cleanup-monitoring.sh` 清理；普通 E2E 用例的
+`./cleanup.sh --delete-services` 不处理这些资源。
+
+监控验证正常结束（包括验证失败）时会自动反注册实例并删除归属资源，无需手工
+清理。只有在单独运行 `./run-monitoring-e2e.sh --keep-remote` 保留了资源，
+或验证进程被强制中断、自动清理未完成时，才需要手工执行清理。请在运行该次
+验证的同一解压部署包目录中执行以下命令。
+
+先预览将要删除的资源（`--dry-run` 不修改远端）：
+
+```bash
+# 扫描 cloud-runs 下所有带 resources.json 的监控运行
+./cleanup-monitoring.sh --dry-run
+
+# 单独运行 run-monitoring-e2e.sh 时，运行目录为 cloud-runs/<run-id>
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>
+
+# 通过 run-e2e.sh 统一运行时，监控子运行目录为 cloud-runs/<run-id>/monitoring
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring
+```
+
+确认预览结果后去掉 `--dry-run` 执行删除：
+
+```bash
+./cleanup-monitoring.sh
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring
+```
+
+`cleanup-monitoring.sh` 会读取运行目录中的 `manifest.json` 和
+`resources.json`，只删除归属 metadata 匹配的 Agent/MCP 服务和 MCP Service
+Contract，并在运行目录写入 `cleanup-result.json`。它不会删除 namespace、外部
+预置服务、日志或 `cloud-runs/` 目录；服务已不存在时重复执行是安全的。
+
+脚本优先使用 `manifest.json` 中记录的 `server` 和 `console_address`；若该
+文件缺少地址，可在环境中设置 `POLARIS_SERVER_ADDRESS`、
+`POLARIS_CONSOLE_ADDRESS`。开启了鉴权时，请在当前 shell 提供与运行验证
+一致的 `POLARIS_CONSOLE_TOKEN`、`POLARIS_SERVICE_TOKEN`（或
+`POLARIS_E2E_SERVICE_TOKEN`）和 `POLARIS_TOKEN`。
+
+### 清理普通 E2E 的远端 Polaris 资源
+
+普通 AgentScope E2E 用例会反注册自己启动的 Provider 实例，但默认保留远端
+服务对象；监控验证资源由上一节的 `cleanup-monitoring.sh` 清理。这里的
+`cleanup.sh` 只处理有本次 E2E 运行归属记录的资源。执行前需要先指向本次验证
+的注册中心和 namespace，并进入运行该次 `run-e2e.sh` 的同一解压目录（清理
+脚本读取该目录下 `integration/cases/**/.runtime/resources` 中的归属记录）：
 
 ```bash
 cd <运行验证时使用的部署包目录>
@@ -423,9 +469,9 @@ MCP 服务及其 Service Contract 与实例）同样不属于
 `fixtures.json` 的 `created` 中，因此不会被删除。若删除失败，脚本返回非零
 并把错误写入 `fixtures.json` 的 `cleanup.errors`，重新执行同一命令即可重试。
 
-`./cleanup.sh` 和 `./fixtures.sh cleanup` 都不会删除部署包中的
-`cloud-runs/`、日志归档或解压目录。确认本次日志已下载并校验、远端资源已
-按要求清理后，可按具体 run 手工删除，避免误删其他运行记录：
+`./cleanup.sh`、`./cleanup-monitoring.sh` 和 `./fixtures.sh cleanup` 都不会
+删除部署包中的 `cloud-runs/`、日志归档或解压目录。确认本次日志已下载并校验、
+远端资源已按要求清理后，可按具体 run 手工删除，避免误删其他运行记录：
 
 ```bash
 rm -rf cloud-runs/<run-id>

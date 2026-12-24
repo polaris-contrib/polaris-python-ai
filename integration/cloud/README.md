@@ -176,7 +176,8 @@ Useful options:
 - The runner creates and deletes run-owned `AI_AGENT` and `MCP_SERVER` services
   plus the MCP Service Contract. With `--keep-remote`, use
   `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` to remove only owned
-  resources.
+  resources; see
+  [Clean Monitoring Verification Resources](#clean-monitoring-verification-resources).
 - Artifacts include `provider.log`, `caller.log`, `push-relay.log`,
   `push-agent.accepted.json`, `push-mcp.accepted.json`, `push-receipts/`,
   `push.agent.metrics`, `push.mcp.metrics`, `summary.json`, and `analysis.txt`.
@@ -298,15 +299,62 @@ When a new package is built successfully with the default package name,
 timestamped packages in `dist` with the same version and commit are removed.
 Build with `--name` or `--keep-old` to retain the old packages.
 
-### Clean Remote Polaris Resources
+### Clean Monitoring Verification Resources
 
-Verification scenarios deregister the Provider instances they start, but remote
-service objects remain by default. Remote cleanup in the deployment package
-only handles resources with run ownership records. Before cleaning, point to
-the registry and namespace used by the verification run, and enter the same
-extracted package directory that ran that `run-e2e.sh` (the cleanup script
-reads ownership records from `integration/cases/**/.runtime/resources` under
-that directory):
+Monitoring runs (`agentscope/monitoring`) record their Agent/MCP services and
+MCP Service Contract in each run's `resources.json`. Use
+`cleanup-monitoring.sh` to clean these resources; `./cleanup.sh --delete-services`
+only handles regular E2E cases.
+
+Normal monitoring runs (including failed verification) deregister instances and
+delete owned services automatically. Manual cleanup is only needed when you ran
+`./run-monitoring-e2e.sh --keep-remote`, or when a run was interrupted before
+automatic cleanup completed. Run the commands below from the same extracted
+deployment package directory used for that verification.
+
+Preview first. A standalone `run-monitoring-e2e.sh` run lives in
+`cloud-runs/<run-id>`; when launched by `run-e2e.sh`, the monitoring sub-run
+lives in `cloud-runs/<run-id>/monitoring`:
+
+```bash
+# Scan every monitoring run with resources.json under cloud-runs
+./cleanup-monitoring.sh --dry-run
+
+# Or preview one run
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring
+```
+
+After confirming the preview, remove `--dry-run`:
+
+```bash
+./cleanup-monitoring.sh
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring
+```
+
+The script reads `manifest.json` and `resources.json`, deletes only Agent/MCP
+services and MCP Service Contracts whose ownership metadata matches, and writes
+`cleanup-result.json` into the run directory. It never deletes the namespace,
+external services, logs, or the `cloud-runs/` directory; repeating it after the
+services are gone is safe.
+
+The script prefers `server` and `console_address` from `manifest.json`; if those
+fields are missing, set `POLARIS_SERVER_ADDRESS` and/or
+`POLARIS_CONSOLE_ADDRESS` in the environment. When authentication is enabled,
+provide the same `POLARIS_CONSOLE_TOKEN`, `POLARIS_SERVICE_TOKEN` (or
+`POLARIS_E2E_SERVICE_TOKEN`), and `POLARIS_TOKEN` used for the verification run.
+
+### Clean Remote Polaris Resources for Regular E2E
+
+Regular AgentScope E2E cases deregister the Provider instances they start, but
+remote service objects remain by default. Monitoring resources are handled by
+`cleanup-monitoring.sh` above. Remote cleanup here only handles resources with
+ownership records from regular E2E runs. Before cleaning, point to the registry
+and namespace used by the verification run, and enter the same extracted
+package directory that ran that `run-e2e.sh` (the cleanup script reads
+ownership records from `integration/cases/**/.runtime/resources` under that
+directory):
 
 ```bash
 cd <deployment-package-directory-used-for-the-run>
@@ -373,10 +421,10 @@ through `POLARIS_SKILL_NAME`, `POLARIS_AGENT_SERVICE` or
 return non-zero and are recorded in `fixtures.json` under `cleanup.errors`, so
 the same command can be retried.
 
-Neither `./cleanup.sh` nor `./fixtures.sh cleanup` deletes `cloud-runs/`, log
-archives or the extracted deployment package. After downloading and verifying
-the logs and cleaning remote resources as required, remove the specific run's
-artifacts so other runs are not affected:
+Neither `./cleanup.sh`, `./cleanup-monitoring.sh`, nor `./fixtures.sh cleanup`
+deletes `cloud-runs/`, log archives or the extracted deployment package. After
+downloading and verifying the logs and cleaning remote resources as required,
+remove the specific run's artifacts so other runs are not affected:
 
 ```bash
 rm -rf cloud-runs/<run-id>
