@@ -6,6 +6,10 @@
 MCP 调用指标。本地支持 Pull 与 Push，默认 **Pull**；云端包只允许 **Push**。
 云端 `run-e2e.sh` 默认包含本监控用例，并以 Push 模式执行。
 
+完整场景矩阵、七项指标、Pull/Push 断言和产物说明见
+[`../test.md`](../test.md) 的“调用监控验证”；云端执行与清理流程见
+[`../cloud/test.md`](../cloud/test.md)。
+
 ## 本地运行
 
 ```bash

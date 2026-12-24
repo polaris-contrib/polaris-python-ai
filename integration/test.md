@@ -1,28 +1,40 @@
-# 全部 AgentScope 场景测试说明
+# Polaris Python AI 集成与调用监控测试说明
 
-## 脚本作用
+## 验证入口与覆盖范围
 
-四个脚本统一放在 integration 根目录，从任意工作目录使用绝对路径也可执行。
-以下命令在仓库根目录执行：
+以下命令在仓库根目录执行。本地 E2E 入口运行 15 个 AgentScope 用例，不包含
+调用监控；调用监控由 `integration/monitoring/` 独立运行；云端统一入口
+`run-e2e.sh` 默认在 15 个 E2E 后以 Push 模式追加 `agentscope/monitoring`。
+
+| 入口 | 后端 | 默认覆盖 | 默认模式与说明 |
+| --- | --- | --- | --- |
+| `./integration/verify.sh` | 进程内 `RegistryStub` | 15 个 E2E | 离线，不包含 monitoring |
+| `./integration/verify_e2e.sh` | 真实 Polaris | 15 个 E2E | 不包含 monitoring；部分用例需外部 Skill/MCP fixture |
+| `./integration/monitoring/run-local.sh` | 真实 Polaris 与 Console HTTP API | `agentscope/monitoring` | Pull + `mixed`；可切 Push 或 `success` |
+| `./integration/cloud/run-e2e.sh` | 云端部署包与真实 Polaris | 15 个 E2E + `agentscope/monitoring` | monitoring 固定 Push，默认 `mixed` |
+| `./integration/cloud/run-monitoring-e2e.sh` | 云端部署包与真实 Polaris | `agentscope/monitoring` | 固定 Push，默认 `mixed` |
 
 ```bash
 ./integration/verify.sh
 ./integration/verify_e2e.sh
 ./integration/verify_e2e.sh --only agentscope/a2a/provider --retain
+POLARIS_SERVER_ADDRESS='<host>:8091' ./integration/monitoring/run-local.sh
 ./integration/logs.sh --latest --tail 50
 ./integration/cleanup.sh --dry-run
 ```
 
-分组选择可以用逗号分隔。A2A provider 和 consumer 选择器都运行完整配对验证，
-不会要求手动启动另一个进程。所有场景各自启动子进程，失败后继续其他场景，最后汇总。
+分组选择可以用逗号分隔。A2A provider 和 consumer 是 `agentscope/a2a` 分组的
+子选择器，都会运行完整配对验证，不需要手动启动另一个进程。E2E 场景各自启动
+子进程，失败后继续其他场景并汇总结果。云端选择规则和完整执行流程见
+[`cloud/test.md`](cloud/test.md)。
 
 ## 用例总览
 
-以下 15 个 case 是 `runner.py` 中 `GROUPS[""]` 的默认全量顺序；云端
-`./run-e2e.sh` 默认还会额外执行 `agentscope/monitoring`（Push），合计 16 项。
-每个 case 的详细断言和资源说明见“详细说明”列；`agentscope/a2a/provider` 与
-`agentscope/a2a/consumer` 是 `agentscope/a2a` 分组的子选择器，不在默认
-16 项中单独重复执行。
+下表第 1 至 15 项是 `runner.py` 中 `GROUPS[""]` 的默认 E2E 顺序；第 16 项
+`agentscope/monitoring` 由本地监控入口执行，并由云端 `./run-e2e.sh` 默认以
+Push 模式追加执行，合计 16 项。`verify.sh` 和 `verify_e2e.sh` 默认不包含第 16 项。
+`agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是 `agentscope/a2a`
+分组的子选择器，不在默认 16 项中单独重复执行。
 
 | 序号 | 用例与场景 | 验证内容 | 云端全量运行的 fixture 依赖 | 详细说明 |
 | ---: | --- | --- | --- | --- |
@@ -41,12 +53,17 @@
 | 13 | `agentscope/skill/mounted`<br>`--demo mounted` | 从 `POLARIS_AGENT_SERVICE` 的服务扩展元数据加载挂载 Skill，不调用已发布列表 | `POLARIS_AGENT_SERVICE`（带 Skill 挂载元数据的 AI Agent 服务） | [skill/mounted/test.md](cases/agentscope/skill/mounted/test.md) |
 | 14 | `agentscope/skill/console_agent`<br>`--demo skill-console` | Console Agent 通过 Skill loader/Toolkit 处理 `/skill-list` 和 `/skill <name>` | 已发布 Skill | [skill/console_agent/test.md](cases/agentscope/skill/console_agent/test.md) |
 | 15 | `agentscope/agent_service`<br>`--demo agent-service` | 启动 Agent Service，HTTP `/health`、两次 `/chat` 校验 Skill/Echo 与 session，并验证停服后反注册 | 已发布 Skill | [agent_service/test.md](cases/agentscope/agent_service/test.md) |
+| 16 | `agentscope/monitoring`<br>`--scenario mixed` | A2A/MCP v2 调用监控：7 项指标、序列标签、样本数、耗时关系和 Push 回执 | 无（监控运行器通过 Console API 自建并清理独占 `AI_AGENT` 与 `MCP_SERVER` 服务） | [见下文“调用监控验证”](#调用监控验证) |
 
 云端 `run-e2e.sh` 默认全量（或显式 `--all`）在运行验证前自动准备并校验
 已发布 Skill、带挂载元数据的 AI Agent 服务和可发现 MCP 服务，验证结束后按
 `fixtures.json` 清理本次创建的资源；预置的外部 fixture 不会修改或删除。
 
 ## 离线验证
+
+`verify.sh` 只运行 15 个 AgentScope E2E 用例，不运行 `agentscope/monitoring`。
+监控没有离线 Stub 模式，需要真实 Polaris；本地 Pull/Push 入口见下文
+“调用监控验证”。
 
 覆盖标准/流式 A2A、A2A 状态恢复、A2A 动态 Skill 挂载、MCP Tool 调用、已发布/挂载 Skill、
 Skill Console、单 Runtime 多 Agent 和精简 Agent Service。具备自注册能力的 case
@@ -97,6 +114,104 @@ Skill 场景只给本次自建服务写入挂载元数据，不修改 Skill 资�
 POLARIS_EVENT_REPORTER_* 配置在示例公共入口应用，事件上报错误可从 event 日志查看；
 本验证不以独立事件服务存在作为断言前提。
 
+## 调用监控验证
+
+`agentscope/monitoring` 使用真实 Polaris 注册发现和真实 Python SDK v2
+Prometheus 插件，验证 A2A 与 MCP 调用从业务请求、指标聚合到 Pull 抓取或
+Push 回执的完整链路。本地入口支持 Pull（默认）和 Push，云端包固定 Push。
+该用例使用确定性 A2A/MCP Provider 和固定调用序列，不依赖 LLM API，也不使用
+离线 `RegistryStub`。
+
+### 前置条件
+
+- 真实 Polaris gRPC 地址（默认端口 `8091`）以及 Console HTTP API（默认同主机
+  `8090`，可用 `POLARIS_CONSOLE_ADDRESS` 或 `--console-address` 覆盖）。
+- 目标 namespace 不能是 `default`，默认 `polaris-python-ai-integration`。
+- 目标服务端支持 `SERVICE_TYPE_AI_AGENT`、`SERVICE_TYPE_MCP_SERVER` 以及
+  MCP Service Contract 的上报和删除。运行器会确保 namespace 存在，创建带运行
+  归属 metadata 的两个独占服务与实例，并在结束时清理。
+- Push 模式还需要可达的 Pushgateway（云端默认同主机 `9091`，可用
+  `--pushgateway-address` 或 `POLARIS_PUSHGATEWAY_ADDRESS` 覆盖），并能处理
+  v2 `PUT /metrics/job/polaris-client/callee_instance_type/{agent|mcp}`。
+- Token 只从环境变量读取：`POLARIS_TOKEN`、`POLARIS_SERVICE_TOKEN`、
+  `POLARIS_E2E_SERVICE_TOKEN`、`POLARIS_CONSOLE_TOKEN`、`PUSHGATEWAY_TOKEN`。
+
+### 场景与预期序列
+
+| `--scenario` | A2A 调用 | MCP `tools/call` 调用 | 预期序列 / 样本 |
+| --- | --- | --- | --- |
+| `success`（简化场景） | `SendMessage` 成功 1 次；`SendStreamingMessage` 成功 1 次 | `search` 成功 1 次；`lookup` 成功 1 次 | 4 / 28 |
+| `mixed`（默认） | `SendMessage` 成功 2 次（快/慢）；HTTP 403 1 次；HTTP 503 1 次；`SendStreamingMessage` 成功 1 次 | `search` 成功 2 次（快/慢）；HTTP 403 1 次；HTTP 503 1 次；`lookup` 返回 HTTP 200 Tool Error 1 次 | 8 / 56 |
+
+每个序列必须恰好包含以下 7 项 v2 指标，耗时单位为毫秒：
+
+| 指标 | 含义与断言 |
+| --- | --- |
+| `upstream_rq_total` | 总调用次数，必须与场景矩阵一致 |
+| `upstream_rq_success` | 成功次数，必须与场景矩阵一致 |
+| `upstream_rq_4xx` | 4xx 失败次数，403 用例计入此项 |
+| `upstream_rq_5xx` | 5xx 失败次数，503 用例计入此项 |
+| `upstream_rq_timeout` | 窗口内调用耗时总和，必须大于 0 |
+| `upstream_rq_max_timeout` | 窗口内最大调用耗时，必须大于 0 |
+| `upstream_rq_min_timeout` | 窗口内最小调用耗时，必须大于 0 |
+
+Pull 序列必须包含 `callee_namespace`、`callee_service`、`callee_method`、
+`callee_tool`、`callee_instance`、`callee_instance_type`、`callee_result_code`、
+`callee_result`、`caller_labels`、`caller_namespace`、`caller_service`、
+`caller_ip` 和 `metric_name`；Push 序列包含同样标签，但必须省略
+`callee_instance_type` 和 `metric_name`。验证器还会断言 namespace、服务名、
+非空实例、方法、Tool、结果和结果码；单次调用序列满足 `sum=max=min`，
+多次调用序列满足 `max>min`、`sum>max` 且 `sum>=max+min`。
+
+### Pull 执行过程
+
+```bash
+POLARIS_SERVER_ADDRESS='<host>:8091' \
+  ./integration/monitoring/run-local.sh
+
+POLARIS_SERVER_ADDRESS='<host>:8091' \
+  ./integration/monitoring/run-local.sh --scenario success
+```
+
+1. 运行器通过 Console API 确保 namespace 存在，创建本次运行独占的 `AI_AGENT`
+   和 `MCP_SERVER` 服务，并写入运行归属 metadata。
+2. 启动确定性 Provider：注册 1 个 A2A 实例（注册端口 `1`、TTL `5`）和 1 个
+   MCP 实例（实际动态端口、protocol `mcp-streamable-http`、TTL `5`），并为
+   MCP 服务上报包含 `search` 和 `lookup` 的 Service Contract。
+3. Caller 在同一个真实 SDK Context 中启用 `reportVersion: 2` 的 Pull reporter，
+   暴露本地 `GET /metrics`，执行 `success` 或 `mixed` 调用后保持进程运行。
+4. 运行器轮询 `http://127.0.0.1:<metrics_port>/metrics`，要求 HTTP 200 且响应
+   头包含 `X-Polaris-Metrics-Window-ID`。
+5. 每个新的窗口 ID 保存一份快照到 `pull.windows/` 并合并：计数和
+   `upstream_rq_timeout` 求和，`upstream_rq_max_timeout` 取最大值，
+   `upstream_rq_min_timeout` 取最小值。合并结果写入 `pull.metrics` 后逐组断言。
+6. 验证完成或失败后停止 Caller/Provider，反注册实例并删除本次创建的两个服务和
+   MCP Service Contract；namespace 保留。
+
+### Push 执行过程
+
+```bash
+POLARIS_SERVER_ADDRESS='<host>:8091' \
+POLARIS_PUSHGATEWAY_ADDRESS='http://<pushgateway>:9091' \
+  ./integration/monitoring/run-local.sh --mode push
+```
+
+1. 服务创建、Provider 注册和确定性调用序列与 Pull 相同。
+2. 运行器先启动仅监听 `127.0.0.1:<随机端口>` 的回环中继，再把中继地址作为
+   Caller 的 Push 目标。
+3. Caller 使用 `reportVersion: 2` 把批次推送到中继。中继校验 v2 路径、版本头、
+   SDK Context ID、Batch ID、UTC 完成分钟和正文，再转发到真实 Pushgateway。
+4. Pushgateway 返回 HTTP 200 或 202 才视为接收成功；若响应携带非空
+   `X-Polaris-Metrics-Accepted-Batch-ID`，必须与请求的 Batch ID 一致。
+5. 中继把每个已接受批次写入 `push-receipts/`，并分别生成
+   `push-agent.accepted.json` 和 `push-mcp.accepted.json`。
+6. 运行器等待两类接受标记齐全，按 `(instance_type, sdk_context_id, batch_id)`
+   合并已接受批次，再按 Push 标签要求断言 7 项指标、样本数、失败码和耗时关系。
+   旧版 v1 `/metrics/job/polaris-client/instance/...` 请求仅返回 202，不参与断言。
+
+云端 `run-e2e.sh` 默认以 Push 模式执行本用例，`run-monitoring-e2e.sh` 也可单独
+执行；云端完整步骤、选择规则和清理方式见 [`cloud/test.md`](cloud/test.md)。
+
 ## 云端部署验证
 
 ```bash
@@ -126,8 +241,8 @@ Pushgateway 默认取 `http://<polaris-host>:9091`：
 运行产物写入 `cloud-runs/<run-id>/`，包括 case 日志、运行记录、
 `monitoring/` 监控产物、`summary.json` 和 `analysis.txt`；结束后自动生成
 日志包。部署包不会部署 Polaris Server，目标测试环境必须支持 AI Agent 目录
-和一次性实例查询。完整流程见
-[`cloud/README-zh.md`](cloud/README-zh.md)。
+和一次性实例查询。完整测试流程见 [`cloud/test.md`](cloud/test.md)；
+打包、上传和清理参数见 [`cloud/README-zh.md`](cloud/README-zh.md)。
 
 默认全量、`--all` 或选择依赖 Skill/MCP 的场景时，`run-e2e.sh` 会先准备并
 校验已发布 Skill、带 Skill 挂载元数据的 AI Agent 服务和带 Service Contract
@@ -151,8 +266,24 @@ fixture。预置的同名环境变量会复用且不删除，`--no-prepare-fixtu
 
 只有退出码为 0、未超时且未中断才判定通过。离线默认每场景 180 秒；
 真实验证默认 300 秒，可传 --timeout 60 覆盖。先看 result.json，再看
-verification.log、console.log 和 SDK 分类日志。所有 Context 都验证独立 clientId
-与销毁后的后台线程停止，失败也通过 finally 关闭。
+verification.log、console.log 和 SDK 分类日志。E2E 用例的所有 Context 都验证
+独立 clientId 与销毁后的后台线程停止，失败也通过 finally 关闭。
+
+`agentscope/monitoring` 的本地产物写入
+`integration/monitoring/.logs/<run-id>-<mode>/`（可用 `--run-dir` 指定），
+云端统一运行写入 `cloud-runs/<run-id>/monitoring/`。除通用的 `run.log`
+（云端入口另有 `console.log`）、`environment.txt`、`manifest.json`、
+`summary.json`、`analysis.txt`、`resources.json`、`provider.log` 和
+`caller.log` 外：
+
+- Pull 额外保留 `pull.headers`、`pull.window-ids`、`pull.windows/`、
+  `pull.metrics` 和 `pull.verify.log`。
+- Push 额外保留 `push-relay.log`、`push-receipts/`、
+  `push-agent.accepted.json`、`push-mcp.accepted.json`、`push.agent.metrics`、
+  `push.mcp.metrics` 和 `push.acceptance.log`。
+
+监控用例只有在进程退出码为 0、`summary.json` 中 `metrics_verified` 为
+`true`、序列数和样本数与所选场景一致，且 `cleanup.ok` 为 `true` 时才判定通过。
 
 ## 进程与组件
 
@@ -171,16 +302,22 @@ case 的 `.runtime/processes` 登记 PID、创建时间和命令，等待 cleanu
   和调用它的 Agent。
 - Skill / Runtime：运行 loader、Toolkit 或本地 Agent，不启动业务监听器。
 - Agent Service：同进程启动 FastAPI/Uvicorn、HTTP 验证客户端和退出探针。
+- 调用监控：运行器启动确定性 `examples.agentscope.monitoring.provider` 和
+  `examples.agentscope.monitoring.caller` 子进程，Provider 同时监听 A2A 与
+  MCP；Push 模式额外启动 `integration.monitoring.relay` 回环中继，Pull 模式
+  不启动中继。
 
 离线 Polaris/Skill RPC 由进程内 `RegistryStub` 替代，没有注册中心子进程。
 真实 Polaris、Skill 服务、Pushgateway，以及前置 MCP/挂载 Skill 服务须由外部
-环境提供，脚本不会拉起它们。所有 case 结束时关闭自建组件，不保留业务进程。
-`--retain` 是唯一例外，必须由 cleanup 显式结束。
+环境提供，脚本不会拉起它们。所有 E2E 和监控用例结束时关闭自建进程；
+`--retain` 是保留业务进程的唯一例外，监控的 `--keep-remote` 只保留远端服务，
+不保留本地进程。
 
 ## 注册服务与实例
 
 真实验证默认命名空间为 `polaris-python-ai-integration`。新建服务的时间戳为
-`YYYYMMDDhhmmssffffff`，共 20 位；默认全部 case 成功时有 10 次新建服务注册：
+`YYYYMMDDhhmmssffffff`，共 20 位；默认 15 个 E2E case 运行时共有 10 个新建
+服务注册：
 
 - 标准 A2A：`agentscope-a2a-<时间戳>`，1 个实例。
 - Streaming Provider / Console Consumer：各建一个
@@ -209,6 +346,13 @@ MCP 解析 case 只读 `POLARIS_MCP_SERVICE` 的已有实例；挂载 Skill 只�
 自建实例结束时反注册，真实服务对象仍可能保留；外部服务、实例和 Skill 不删除。
 retain A2A 服务在验证成功后继续保持健康和自动心跳，直到 cleanup 终止 Provider。
 
+`agentscope/monitoring` 另外通过 Console HTTP API 创建带运行归属 metadata 的
+两个独占服务，名称包含运行 ID，类型分别为 `AI_AGENT` 和 `MCP_SERVER`。
+Provider 为它们注册 1 个 A2A 实例（注册端口 `1`、TTL `5`）和 1 个 MCP 实例
+（实际动态端口、protocol `mcp-streamable-http`、TTL `5`），并为 MCP 服务
+上报包含 `search`、`lookup` 的 Service Contract。运行结束时反注册实例、删除
+MCP Service Contract 和两个服务；namespace 保留，外部资源不删除。
+
 ## 访问与验证链路
 
 - A2A：Provider 注册并心跳 → Probe/Consumer 从 Polaris 发现实例及 AgentCard
@@ -229,6 +373,12 @@ retain A2A 服务在验证成功后继续保持健康和自动心跳，直到 cl
   不产生新的 A2A/MCP 业务调用。
 - Agent Service：读 ready 文件取得 URL → `GET /health`、两次 `POST /chat`
   → 校验 Skill/Echo 回复及两个 session → 停服后用 Polaris Probe 检查反注册。
+- 调用监控 Pull：Provider 注册 A2A/MCP 与 Service Contract → Caller 在同一
+  SDK Context 执行固定调用并开放本地 `GET /metrics` → 运行器按
+  `X-Polaris-Metrics-Window-ID` 收集并合并新窗口 → 断言 7 项指标、序列和耗时。
+- 调用监控 Push：Provider 注册与调用同上 → Caller 把 v2 批次发送到本机回环
+  中继 → 中继校验批次并转发真实 Pushgateway，要求 HTTP 200/202 及匹配的批次
+  回执 → 运行器合并已接受批次并断言 7 项指标、序列和耗时。
 
 事件上报是各 SDK Context 到外部 Pushgateway 的独立支路，不是 Consumer
 访问 Provider 的业务链路。各子用例的断言和资源明细见相应 `test.md`。
@@ -252,3 +402,26 @@ retain Provider 必须先通过 dry-run 确认记录可见，再由 `--force` �
 POLARIS_CONSOLE_ADDRESS 覆盖，默认同主机 8090。不会按名称前缀删除服务，也不会
 删除 polaris-python 的 E2E 服务、预先挂载的服务、发布的 Skill、源码、YAML
 或外部缓存目录。
+
+`agentscope/monitoring` 默认在退出时停止 Provider、Caller 和 Push 中继
+（Push 模式），反注册实例并删除本次创建的两个服务和 MCP Service Contract。
+如使用 `--keep-remote` 保留了远端资源，先预览再精确清理：
+
+```bash
+# 本地监控
+./integration/monitoring/cleanup.sh --dry-run \
+  --run-dir integration/monitoring/.logs/<run-id>-<mode>
+./integration/monitoring/cleanup.sh \
+  --run-dir integration/monitoring/.logs/<run-id>-<mode>
+
+# 云端监控（在解压后的部署包根目录执行；仓库内使用 integration/cloud 下的同名脚本）
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring
+```
+
+`./cleanup.sh --delete-services` 只处理普通 E2E 记录的远端服务，不处理监控
+资源；监控服务和 MCP Service Contract 由 `cleanup-monitoring.sh` 按运行归属
+清理。普通 E2E 的实例在用例结束时反注册，但远端服务对象可能保留，需显式使用
+`./cleanup.sh --dry-run --delete-services` 预览后清理。

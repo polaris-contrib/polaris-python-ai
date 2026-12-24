@@ -18,6 +18,12 @@ already support AI Agent catalog queries, token-filtered visibility, and
 one-shot instance discovery. Unsupported servers fail explicitly instead of
 falling back to the offline stub.
 
+For the complete cloud test procedure, default 16-case selection, fixture
+lifecycle, pass criteria, and recovery steps, see `integration/cloud/test.md`
+(Chinese) inside the repository and the extracted deployment package. This
+README focuses on packaging, upload, run options, resource cleanup, and log
+transfer.
+
 ## Build Locally
 
 ```bash

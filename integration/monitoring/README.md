@@ -8,6 +8,11 @@ Pull and Push (Pull is the default); cloud packages support Push only.
 Cloud `run-e2e.sh` includes this monitoring case by default and runs it in Push
 mode.
 
+See [`../test.md`](../test.md) (Chinese) for the full scenario matrix, seven
+metrics, Pull/Push assertions, and artifacts, and
+[`../cloud/test.md`](../cloud/test.md) (Chinese) for the cloud execution and
+cleanup procedure.
+
 ## Local Usage
 
 ```bash
