@@ -349,6 +349,37 @@ def test_rank_services_prefers_current_run_tag_over_stale_services():
     assert [item.name for item in ranked[:2]] == [current_billing, current_order]
 
 
+def test_rank_services_ignores_substring_matches_inside_unrelated_name_tokens():
+    tag = "52a7194a2945"
+    current_billing = f"agentscope-billing-refunds-auto-{tag}-20261224145326757804"
+    current_order = f"agentscope-order-status-auto-{tag}-20261224145326757825"
+    stale_state_resume = "agentscope-a2a-state-resume-20261224145319723123"
+    services = normalize_catalog_services(snapshot(
+        (stale_state_resume, {}),
+        (current_billing, {}),
+        (current_order, {}),
+    ))
+
+    ranked = rank_services(
+        services, "ns", f"help me refund order 123 {tag}", 10,
+    )
+
+    assert [item.name for item in ranked] == [current_billing, current_order]
+
+
+def test_token_matching_respects_word_boundaries_and_word_form_prefixes():
+    from polaris_ai.a2a.auto_discovery import _text_words, _token_matches_text
+
+    def matches(token, text):
+        return _token_matches_text(token, text, _text_words(text))
+
+    assert not matches("me", "agentscope-a2a-state-resume-20261224145319723123")
+    assert not matches("123", "agentscope-order-status-20261224145319723123")
+    assert not matches("123", "123456")
+    assert matches("refund", "agentscope-billing-refunds")
+    assert matches("退款", "帮我办理退款")
+
+
 def test_candidate_pool_new_search_invalidates_old_ids_and_fallback_once():
     pool = CandidatePool()
     first = pool.begin()

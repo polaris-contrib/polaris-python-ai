@@ -469,6 +469,40 @@ def _query_features(query: str) -> _QueryFeatures:
     return _QueryFeatures(normalized, tuple(tokens), tuple(bigrams))
 
 
+def _text_words(text: str) -> frozenset[str]:
+    """Split normalized text into separator-delimited words."""
+    words = set()
+    current = []
+    for char in text + " ":
+        if _is_separator(char):
+            if current:
+                words.add("".join(current))
+                current = []
+            continue
+        current.append(char)
+    return frozenset(words)
+
+
+def _token_matches_text(token: str, text: str, words: frozenset[str]) -> bool:
+    """Match tokens without letting substrings cross word boundaries.
+
+    ASCII tokens must equal a whole word. Alphabetic tokens of at least three
+    characters may also prefix a longer word, so ``refund`` still matches
+    ``refunds``. Non-ASCII tokens keep substring matching for CJK text.
+    """
+    if not token or not text:
+        return False
+    if not token.isascii():
+        return token in text
+    if token in words:
+        return True
+    return (
+        len(token) >= 3
+        and token.isalpha()
+        and any(word.startswith(token) for word in words)
+    )
+
+
 def _score_candidate(features: _QueryFeatures, service: _CatalogService) -> int:
     query = features.normalized
     name = _normalize_text(service.name).strip()
@@ -477,6 +511,11 @@ def _score_candidate(features: _QueryFeatures, service: _CatalogService) -> int:
     description = _normalize_text(service.description)
     skill_names = tuple(_normalize_text(item.name) for item in service.skills if item.name)
     tags = tuple(_normalize_text(item) for item in service.tags)
+    name_words = _text_words(name)
+    description_words = _text_words(description)
+    skill_or_tag_groups = tuple(
+        (item, _text_words(item)) for item in skill_names + tags
+    )
     exact_targets = (name,) + skill_names + tags
     if query == name or query in skill_names or query in tags:
         return 1000
@@ -484,11 +523,14 @@ def _score_candidate(features: _QueryFeatures, service: _CatalogService) -> int:
         return 500
     score = 0
     for token in features.tokens:
-        if token in name:
+        if _token_matches_text(token, name, name_words):
             score += 100
-        if token in skill_names or token in tags:
+        if any(
+            _token_matches_text(token, item, words)
+            for item, words in skill_or_tag_groups
+        ):
             score += 80
-        if description and token in description:
+        if description and _token_matches_text(token, description, description_words):
             score += 30
     for bigram in features.bigrams:
         if bigram in name:
