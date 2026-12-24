@@ -39,8 +39,8 @@ from polaris_ai.a2a.resolver import (
     normalize_protocol_binding,
 )
 from polaris_ai.log import get_ai_logger
-from polaris_ai.metrics import PolarisCallReporter, get_ai_metrics
-from polaris_ai.monitoring import ret_code_for_status
+from polaris_ai.metrics import PolarisCallReporter, close_reporter, get_ai_metrics
+from polaris_ai.monitoring import is_timeout_error, ret_code_for_status
 
 
 class _ReplyResponse(ClientCallInterceptor):
@@ -113,6 +113,7 @@ class PolarisA2AAgent:
         caller_key: str = "",
         protocol_binding: str = "",
         refresh_interval: float = 0.0,
+        reporter_close_timeout: float = 1.0,
         logger=None,
     ):
         if resolver is None:
@@ -132,6 +133,9 @@ class PolarisA2AAgent:
         self._protocol_binding = normalize_protocol_binding(protocol_binding)
         self._refresh_interval = float(refresh_interval)
         self._reporter = reporter
+        self._owns_reporter = False
+        self._reporter_closed = False
+        self._reporter_close_timeout = max(0.0, float(reporter_close_timeout))
         self.logger = logger if logger is not None else get_ai_logger("a2a")
         self.metrics = get_ai_metrics()
         if self._reporter is None and getattr(resolver, "consumer", None) is not None:
@@ -141,6 +145,7 @@ class PolarisA2AAgent:
                 caller_service=caller_service,
                 labels=labels,
             )
+            self._owns_reporter = True
         self._agent = None
         self._response = _ReplyResponse()
         self._chain_holder = {"chain": None}
@@ -174,23 +179,11 @@ class PolarisA2AAgent:
 
     @staticmethod
     def _is_timeout(error: BaseException) -> bool:
-        if isinstance(error, (asyncio.TimeoutError, TimeoutError)):
-            return True
-        try:
-            from a2a.client.errors import A2AClientTimeoutError
-        except ImportError:
-            return False
-        return isinstance(error, A2AClientTimeoutError)
+        return is_timeout_error(error)
 
     @staticmethod
     def _is_retryable(error: BaseException) -> bool:
-        if PolarisA2AAgent._is_timeout(error) or isinstance(error, OSError):
-            return True
-        try:
-            from a2a.client.errors import A2AClientTimeoutError
-        except ImportError:
-            return False
-        if isinstance(error, A2AClientTimeoutError):
+        if is_timeout_error(error) or isinstance(error, OSError):
             return True
         try:
             from a2a.client.errors import A2AClientError
@@ -251,8 +244,10 @@ class PolarisA2AAgent:
         except (TypeError, ValueError):
             return False
         for parameter in signature.parameters.values():
-            if parameter.name == "client" \
-                    or parameter.kind == inspect.Parameter.VAR_KEYWORD:
+            if parameter.name == "client" and parameter.kind in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            ):
                 return True
         return False
 
@@ -628,7 +623,24 @@ class PolarisA2AAgent:
     async def aclose(self):
         self._closed = True
         self.logger.debug("Closing A2A agent wrapper: name=%s", self._agent_name)
-        await await_completion(self._close_all())
+        try:
+            await await_completion(self._close_all())
+        finally:
+            await self._close_reporter()
+
+    async def _close_reporter(self):
+        if self._reporter_closed or not self._owns_reporter or self._reporter is None:
+            return
+        try:
+            self._reporter_closed = await close_reporter(
+                self._reporter, self._reporter_close_timeout,
+            )
+        except Exception as error:
+            self.logger.warning_throttled(
+                ("close-reporter", self._agent_name),
+                "Failed to close A2A call reporter: name=%s error=%r",
+                self._agent_name, error,
+            )
 
     async def _close_all(self):
         async with self._lock:

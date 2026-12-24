@@ -19,6 +19,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import types
 from collections.abc import AsyncGenerator
@@ -53,10 +54,18 @@ from polaris_ai.agentscope import (
     PolarisMCPClientPool,
     PolarisMCPResolver,
 )
+from polaris_ai.agentscope._mcp_compat import (
+    install_observing_transport,
+    load_private_surface,
+)
 from polaris_ai.agentscope.config import PolarisA2AConfig, PolarisMCPConfig, PolarisSkillConfig
 from polaris_ai.agentscope.mcp import PolarisMCPClient, PolarisStdioMCPClient
 from polaris_ai.metrics import PolarisAIMetrics
 from tests._support import FakeContext, FakeEngine
+
+
+async def _async_noop(*_args, **_kwargs):
+    return None
 
 
 def instance(
@@ -225,6 +234,91 @@ def disabled_contract(*names):
 
 
 class MCPTests(IsolatedAsyncioTestCase):
+    def test_private_surface_is_explicit_about_missing_transport(self):
+        class Transport:
+            pass
+
+        class Wrapper:
+            def __init__(self, inner):
+                self.inner = inner
+
+        class Client:
+            _transport = None
+
+        installed, issue = install_observing_transport(Client(), Wrapper)
+        self.assertFalse(installed)
+        self.assertIn("_transport", issue)
+
+        client = Client()
+        client._transport = Transport()
+        installed, issue = install_observing_transport(client, Wrapper)
+        self.assertTrue(installed)
+        self.assertEqual("", issue)
+        self.assertIsInstance(client._transport, Wrapper)
+
+    def test_current_private_surface_is_available(self):
+        surface = load_private_surface()
+        self.assertTrue(callable(surface.http_client_factory))
+        self.assertGreater(surface.default_timeout, 0)
+        self.assertGreater(surface.default_sse_read_timeout, 0)
+
+    async def test_client_close_drains_reporter_off_the_event_loop(self):
+        class BlockingReporter:
+            def __init__(self):
+                self.started = threading.Event()
+                self.release = threading.Event()
+                self.closed = False
+
+            def close(self, timeout=1.0):
+                self.started.set()
+                self.release.wait(2)
+                self.closed = True
+                return True
+
+        reporter = BlockingReporter()
+        client = PolarisMCPClient(
+            name="search-mcp",
+            is_stateful=False,
+            mcp_config=HttpMCPConfig(url="http://127.0.0.1:8080/mcp"),
+            reporter=reporter,
+            service="search-mcp",
+            host="127.0.0.1",
+            port=8080,
+        )
+        with patch("agentscope.mcp._mcp_client.MCPClient.close", new=_async_noop):
+            closing = asyncio.create_task(client.close())
+            self.assertTrue(await asyncio.to_thread(reporter.started.wait, 2))
+            self.assertFalse(closing.done())
+            await asyncio.sleep(0.05)
+            self.assertFalse(closing.done())
+            reporter.release.set()
+            await asyncio.wait_for(closing, 2)
+        self.assertTrue(reporter.closed)
+
+    async def test_pool_shares_one_reporter_across_replicas(self):
+        class SharedReporter:
+            def __init__(self):
+                self.closed = False
+
+            def close(self, timeout=1.0):
+                self.closed = True
+                return True
+
+        reporter = SharedReporter()
+        consumer = FakeConsumer([instance(), instance(port=8081)])
+        with patch("polaris_ai.agentscope.mcp.ConsumerAPI", return_value=consumer):
+            resolver = PolarisMCPResolver(
+                FakeContext(FakeEngine()), client_factory=FakeClient,
+            )
+            resolver.create_reporter = lambda: reporter
+            pool = PolarisMCPClientPool(resolver, "search-mcp", filter_contract=False)
+            await pool.start()
+            self.assertEqual(2, len(pool.clients))
+            self.assertEqual(1, len({id(client.kwargs["reporter"])
+                                     for client in pool.clients}))
+            await pool.close()
+        self.assertTrue(reporter.closed)
+
     async def test_resolver_builds_native_config_and_contract_filter(self):
         contract = ServiceContract(
             "default",

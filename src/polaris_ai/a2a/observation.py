@@ -269,8 +269,9 @@ async def create_observed_a2a_client(card, interceptors):
 
     httpx_client = httpx.AsyncClient(transport=A2AObservingTransport())
     try:
+        capabilities = getattr(card, "capabilities", None)
         config = ClientConfig(
-            streaming=True,
+            streaming=bool(getattr(capabilities, "streaming", False)),
             polling=False,
             httpx_client=httpx_client,
             supported_protocol_bindings=["JSONRPC", "HTTP+JSON"],

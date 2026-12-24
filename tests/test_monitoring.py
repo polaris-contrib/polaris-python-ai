@@ -50,7 +50,12 @@ from polaris_ai.agentscope.mcp_observation import (
     reset_mcp_observation,
 )
 from polaris_ai.metrics import PolarisCallReporter
-from polaris_ai.monitoring import ToolLabelLimiter, is_timeout_error, ret_code_for_status
+from polaris_ai.monitoring import (
+    ToolLabelLimiter,
+    is_timeout_error,
+    require_v2_monitoring_support,
+    ret_code_for_status,
+)
 from tests.test_a2a_agent import FakeResolver, native_card, resolved
 
 
@@ -117,8 +122,28 @@ class ToolLabelLimiterTests(TestCase):
         self.assertEqual("a", limiter.normalize("a"))
         self.assertEqual("b", limiter.normalize("b"))
         self.assertEqual("a", limiter.normalize("a"))
-        self.assertEqual("__overflow__", limiter.normalize("c"))
+        self.assertEqual("c", limiter.normalize("c"))
         self.assertEqual(2, limiter.count())
+        self.assertEqual("b", limiter.normalize("b"))
+        self.assertEqual(2, limiter.count())
+
+    def test_expired_labels_leave_the_lru(self):
+        now = [0.0]
+        limiter = ToolLabelLimiter(
+            max_distinct=2, ttl_seconds=5.0, clock=lambda: now[0],
+        )
+        self.assertEqual("a", limiter.normalize("a"))
+        self.assertEqual("b", limiter.normalize("b"))
+        now[0] = 4.0
+        self.assertEqual("a", limiter.normalize("a"))
+        now[0] = 6.0
+        self.assertEqual(1, limiter.count())
+        self.assertEqual("b", limiter.normalize("b"))
+        self.assertEqual(2, limiter.count())
+
+    def test_zero_capacity_still_uses_overflow(self):
+        limiter = ToolLabelLimiter(max_distinct=0)
+        self.assertEqual("__overflow__", limiter.normalize("lookup"))
 
     def test_ret_code_and_timeout_helpers(self):
         self.assertEqual(0, ret_code_for_status(RetStatus.RetSuccess, 503))
@@ -129,7 +154,30 @@ class ToolLabelLimiterTests(TestCase):
         self.assertTrue(is_timeout_error(TimeoutError()))
         self.assertTrue(is_timeout_error(httpx.TimeoutException("slow")))
         self.assertTrue(is_timeout_error(ExceptionGroup("g", [TimeoutError()])))
+        wrapped = RuntimeError("wrapped")
+        wrapped.__cause__ = httpx.TimeoutException("slow")
+        self.assertTrue(is_timeout_error(wrapped))
         self.assertFalse(is_timeout_error(RuntimeError("no")))
+        self.assertTrue(PolarisA2AAgent._is_retryable(httpx.TimeoutException("slow")))
+        self.assertEqual(
+            RetStatus.RetTimeout,
+            classify_a2a_call(A2ACallObservation(), httpx.TimeoutException("slow")),
+        )
+
+    def test_v2_support_guard_uses_the_core_contract(self):
+        metrics, pull_labels, push_labels = require_v2_monitoring_support()
+        self.assertIn("upstream_rq_total", metrics)
+        self.assertIn("metric_name", pull_labels)
+        self.assertNotIn("metric_name", push_labels)
+        self.assertNotIn("callee_instance_type", push_labels)
+
+    def test_v2_support_guard_reports_missing_core_fields(self):
+        with patch(
+            "polaris_ai.monitoring.inspect.signature",
+            return_value=SimpleNamespace(parameters={}),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "PrometheusConfig fields"):
+                require_v2_monitoring_support()
 
 
 class MCPTransportTests(IsolatedAsyncioTestCase):
@@ -596,3 +644,56 @@ class CallReporterQueueTests(IsolatedAsyncioTestCase):
         reporter.close()
         self.assertEqual(["x"], consumer.results)
         self.assertEqual(1, reporter.delivered)
+
+    async def test_close_reentry_finishes_a_blocked_worker(self):
+        consumer = BlockingConsumer()
+        reporter = PolarisCallReporter(consumer, "ns", queue_capacity=1)
+        self.assertTrue(reporter.submit("a"))
+        self.assertTrue(consumer.started.wait(2))
+        self.assertTrue(reporter.submit("b"))
+        self.assertFalse(reporter.close(timeout=0.05))
+        consumer.release.set()
+        self.assertTrue(reporter.close(timeout=2))
+        self.assertEqual(["a", "b"], consumer.results)
+        self.assertFalse(reporter.stats()["worker_alive"])
+        self.assertEqual(0, reporter.stats()["queue_size"])
+
+    async def test_submit_after_close_is_counted_without_starting_a_worker(self):
+        reporter = PolarisCallReporter(SyncConsumer(), "ns")
+        self.assertTrue(reporter.close())
+        self.assertFalse(reporter.submit("x"))
+        self.assertEqual(1, reporter.dropped)
+        self.assertFalse(reporter.stats()["worker_alive"])
+
+    async def test_async_only_consumer_reuses_one_worker_loop(self):
+        class LoopConsumer:
+            def __init__(self):
+                self.loops = []
+
+            async def async_update_service_call_result(self, result):
+                self.loops.append(id(asyncio.get_running_loop()))
+
+        consumer = LoopConsumer()
+        reporter = PolarisCallReporter(consumer, "ns")
+        reporter.submit("x")
+        reporter.submit("y")
+        self.assertTrue(reporter.close())
+        self.assertEqual(2, len(consumer.loops))
+        self.assertEqual(1, len(set(consumer.loops)))
+
+    async def test_concurrent_submit_keeps_delivery_and_drop_counts_consistent(self):
+        consumer = SyncConsumer()
+        reporter = PolarisCallReporter(consumer, "ns", queue_capacity=512)
+
+        def submit_many():
+            for index in range(50):
+                reporter.submit(index)
+
+        threads = [threading.Thread(target=submit_many) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertTrue(reporter.close(timeout=5))
+        self.assertEqual(200, reporter.delivered + reporter.dropped)
+        self.assertEqual(200, reporter.delivered)

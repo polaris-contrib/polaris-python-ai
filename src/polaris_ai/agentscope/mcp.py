@@ -31,10 +31,9 @@ try:
     from agentscope.mcp import HttpMCPConfig, MCPClient
     from agentscope.message import ToolResultState
     from agentscope.tool import ToolBase
-    from httpx2 import TimeoutException, TransportError
+    from httpx2 import TransportError
     from mcp.client.sse import sse_client
     from mcp.client.streamable_http import streamable_http_client
-    from mcp.shared import _httpx_utils as _mcp_httpx_utils
 except ImportError as error:
     raise ImportError(
         "Polaris MCP support requires pip install 'polaris-python-ai[mcp]'."
@@ -54,6 +53,12 @@ from polaris.pkg.model.service import (
 )
 
 from polaris_ai._async import await_completion, drain_task
+from polaris_ai.agentscope._mcp_compat import (
+    DEFAULT_SSE_READ_TIMEOUT,
+    DEFAULT_TIMEOUT,
+    create_http_client,
+    install_observing_transport,
+)
 from polaris_ai.agentscope.mcp_observation import (
     MCPCallObservation,
     ToolCallObservingTransport,
@@ -61,13 +66,16 @@ from polaris_ai.agentscope.mcp_observation import (
     reset_mcp_observation,
 )
 from polaris_ai.log import get_ai_logger
-from polaris_ai.metrics import PolarisCallReporter, get_ai_metrics
-from polaris_ai.monitoring import ToolLabelLimiter, ret_code_for_status
-
-MCP_DEFAULT_TIMEOUT = getattr(_mcp_httpx_utils, "MCP_DEFAULT_TIMEOUT", 30.0)
-MCP_DEFAULT_SSE_READ_TIMEOUT = getattr(
-    _mcp_httpx_utils, "MCP_DEFAULT_SSE_READ_TIMEOUT", 300.0,
+from polaris_ai.metrics import PolarisCallReporter, close_reporter, get_ai_metrics
+from polaris_ai.monitoring import (
+    ToolLabelLimiter,
+    is_timeout_error,
+    ret_code_for_status,
 )
+
+MCP_DEFAULT_TIMEOUT = DEFAULT_TIMEOUT
+MCP_DEFAULT_SSE_READ_TIMEOUT = DEFAULT_SSE_READ_TIMEOUT
+_compat_logger = get_ai_logger("mcp")
 
 MCP_STREAMABLE_HTTP = "mcp-streamable-http"
 MCP_SSE = "mcp-sse"
@@ -108,9 +116,7 @@ def is_connection_error(error: BaseException) -> bool:
 
 
 def _is_timeout(error: BaseException) -> bool:
-    if isinstance(error, BaseExceptionGroup):
-        return any(_is_timeout(item) for item in error.exceptions)
-    return isinstance(error, (TimeoutError, TimeoutException))
+    return is_timeout_error(error)
 
 
 def mcp_endpoint(instance, scheme: str = "") -> tuple[str, int, str]:
@@ -239,6 +245,9 @@ class PolarisMCPClient(MCPClient):
     _polaris_calls = PrivateAttr(default=0)
     _polaris_retired = PrivateAttr(default=False)
     _polaris_tool_limiter = PrivateAttr(default=None)
+    _polaris_owns_reporter = PrivateAttr(default=True)
+    _polaris_reporter_close_timeout = PrivateAttr(default=1.0)
+    _polaris_reporter_released = PrivateAttr(default=False)
 
     def __init__(
         self,
@@ -249,6 +258,8 @@ class PolarisMCPClient(MCPClient):
         port: int,
         instance_id: str = "",
         tool_label_limiter=None,
+        owns_reporter: bool = True,
+        reporter_close_timeout: float = 1.0,
         **data,
     ):
         super().__init__(**data)
@@ -258,30 +269,43 @@ class PolarisMCPClient(MCPClient):
         self._polaris_port = port
         self._polaris_instance_id = instance_id
         self._polaris_tool_limiter = tool_label_limiter
+        self._polaris_owns_reporter = bool(owns_reporter)
+        self._polaris_reporter_close_timeout = max(0.0, float(reporter_close_timeout))
+        self._polaris_reporter_released = False
 
     def _create_polaris_http_client(self, headers=None, timeout=None, auth=None):
-        from agentscope.mcp import _mcp_client as agentscope_mcp_client
-
-        factory = getattr(agentscope_mcp_client, "create_mcp_http_client", None)
-        if callable(factory):
-            kwargs = {"headers": headers, "timeout": timeout}
-            if auth is not None:
-                kwargs["auth"] = auth
-            client = factory(**kwargs)
-        else:  # pragma: no cover - agentscope always provides the factory
+        kwargs = {"headers": headers, "timeout": timeout}
+        if auth is not None:
+            kwargs["auth"] = auth
+        client, surface = create_http_client(**kwargs)
+        if client is None:
             if timeout is None:
                 timeout = httpx2.Timeout(
-                    MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT,
+                    surface.default_timeout,
+                    read=surface.default_sse_read_timeout,
                 )
-            kwargs = {"timeout": timeout}
+            fallback_kwargs = {"timeout": timeout}
             if headers is not None:
-                kwargs["headers"] = headers
+                fallback_kwargs["headers"] = headers
             if auth is not None:
-                kwargs["auth"] = auth
-            client = httpx2.AsyncClient(**kwargs)
-        transport = getattr(client, "_transport", None)
-        if transport is not None and not isinstance(transport, ToolCallObservingTransport):
-            client._transport = ToolCallObservingTransport(transport)
+                fallback_kwargs["auth"] = auth
+            client = httpx2.AsyncClient(**fallback_kwargs)
+        if surface.issues:
+            _compat_logger.warning_throttled(
+                "mcp-observation-private-surface",
+                "MCP HTTP status observation uses private AgentScope/MCP surfaces "
+                "(agentscope=%s mcp=%s): %s",
+                surface.agentscope_version, surface.mcp_version,
+                "; ".join(surface.issues),
+            )
+        installed, issue = install_observing_transport(
+            client, ToolCallObservingTransport,
+        )
+        if not installed:
+            _compat_logger.warning_throttled(
+                "mcp-observation-transport-unavailable",
+                "MCP HTTP status observation is disabled: %s", issue,
+            )
         return client
 
     def _create_http_client(self):
@@ -324,9 +348,25 @@ class PolarisMCPClient(MCPClient):
         try:
             return await super().close(ignore_errors=ignore_errors)
         finally:
-            close_reporter = getattr(self._polaris_reporter, "close", None)
-            if callable(close_reporter):
-                close_reporter()
+            await self._polaris_close_reporter()
+
+    async def _polaris_close_reporter(self):
+        """Release one owned reporter without blocking the event loop."""
+        if self._polaris_reporter_released:
+            return
+        if not self._polaris_owns_reporter or self._polaris_reporter is None:
+            self._polaris_reporter_released = True
+            return
+        try:
+            self._polaris_reporter_released = await close_reporter(
+                self._polaris_reporter, self._polaris_reporter_close_timeout,
+            )
+        except Exception as error:
+            _compat_logger.warning_throttled(
+                ("close-reporter", self._polaris_service),
+                "Failed to close MCP call reporter: service=%s error=%r",
+                self._polaris_service, error,
+            )
 
     async def get_tool(self, name: str):
         tool = await super().get_tool(name)
@@ -462,6 +502,7 @@ class PolarisMCPResolver:
         timeout: float = 30.0,
         filter_contract: bool = True,
         headers: dict[str, str] | None = None,
+        reporter_close_timeout: float = 1.0,
         logger=None,
         metrics_logger=None,
     ):
@@ -477,11 +518,22 @@ class PolarisMCPResolver:
         self.timeout = timeout
         self.filter_contract = filter_contract
         self.headers = dict(headers or {})
+        self.reporter_close_timeout = max(0.0, float(reporter_close_timeout))
         self.logger = logger if logger is not None else get_ai_logger("mcp")
         self.metrics_logger = (
             metrics_logger if metrics_logger is not None else get_ai_logger("metrics")
         )
         self._tool_label_limiter = ToolLabelLimiter()
+
+    def create_reporter(self) -> PolarisCallReporter:
+        """Create one reporter configured for this resolver's call identity."""
+        return PolarisCallReporter(
+            self.consumer,
+            self.namespace,
+            caller_service=self.caller_service,
+            labels=self.labels,
+            logger=self.metrics_logger,
+        )
 
     async def async_candidates(self, service: str, *, protocol_version: str | None = None):
         if not isinstance(service, str) or not service.strip():
@@ -593,6 +645,7 @@ class PolarisMCPResolver:
         timeout: float | None = 30.0,
         filter_contract: bool = True,
         disabled_tools: list[str] | None = None,
+        reporter: PolarisCallReporter | None = None,
     ):
         url, port, protocol = mcp_endpoint(instance, scheme)
         self.logger.debug(
@@ -610,13 +663,9 @@ class PolarisMCPResolver:
                 disabled = []
         else:
             disabled = list(disabled_tools)
-        reporter = PolarisCallReporter(
-            self.consumer,
-            self.namespace,
-            caller_service=self.caller_service,
-            labels=self.labels,
-            logger=self.metrics_logger,
-        )
+        owns_reporter = reporter is None
+        if reporter is None:
+            reporter = self.create_reporter()
         client = self.client_factory(
             name=_client_name(service),
             is_stateful=protocol == MCP_SSE,
@@ -629,6 +678,9 @@ class PolarisMCPResolver:
             instance_id=instance.get_id(),
             tool_label_limiter=self._tool_label_limiter,
         )
+        if isinstance(client, PolarisMCPClient):
+            client._polaris_owns_reporter = owns_reporter
+            client._polaris_reporter_close_timeout = self.reporter_close_timeout
         try:
             if client.is_stateful:
                 await client.connect()
@@ -1078,6 +1130,9 @@ class PolarisMCPClientPool:
             resolver.protocol_version if configured_protocol is None else configured_protocol
         )
         self.client_options = options
+        self.client_options.pop("reporter", None)
+        self._reporter = resolver.create_reporter()
+        self._reporter_closed = False
         self._clients: dict[MCPPoolKey, MCPClient] = {}
         self._contract_filters: dict[tuple[str, str], tuple[str, ...]] = {}
         self._watch = None
@@ -1319,6 +1374,7 @@ class PolarisMCPClientPool:
                                 self.service,
                                 instance,
                                 disabled_tools=list(filters[key[1:3]]),
+                                reporter=self._reporter,
                                 **self.client_options,
                             )
                         except Exception as error:
@@ -1432,8 +1488,25 @@ class PolarisMCPClientPool:
             "Closing MCP client pool: service=%s clients=%d",
             self.service, len(self._clients),
         )
-        await await_completion(self._close_resources(task))
+        try:
+            await await_completion(self._close_resources(task))
+        finally:
+            await self._close_reporter()
         self.resolver.logger.info("Closed MCP client pool: service=%s", self.service)
+
+    async def _close_reporter(self):
+        if self._reporter_closed:
+            return
+        try:
+            self._reporter_closed = await close_reporter(
+                self._reporter, self.resolver.reporter_close_timeout,
+            )
+        except Exception as error:
+            self.resolver.logger.warning_throttled(
+                ("close-reporter", self.service),
+                "Failed to close MCP pool reporter: service=%s error=%r",
+                self.service, error,
+            )
 
     async def __aenter__(self):
         return await self.start()

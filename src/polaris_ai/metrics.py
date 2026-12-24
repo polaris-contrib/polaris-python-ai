@@ -16,6 +16,7 @@
 """Framework-independent call result reporting for AI adapters."""
 
 import asyncio
+import inspect
 import queue
 import threading
 import time
@@ -52,6 +53,43 @@ AI_COUNTERS = (
 _metrics_lock = RLock()
 _default_metrics = None
 _STOP = object()
+
+
+def _close_with_timeout(close, timeout: float):
+    """Call one optional timeout-aware close callback without guessing."""
+    try:
+        parameters = inspect.signature(close).parameters.values()
+    except (TypeError, ValueError):
+        return close()
+    accepts_timeout = any(
+        parameter.name == "timeout"
+        and parameter.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+        for parameter in parameters
+    )
+    accepts_kwargs = any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters
+    )
+    if accepts_timeout or accepts_kwargs:
+        return close(timeout)
+    return close()
+
+
+async def close_reporter(reporter, timeout: float = 1.0) -> bool:
+    """Close one reporter off the event loop and return its drain result."""
+    return await asyncio.to_thread(close_reporter_sync, reporter, timeout)
+
+
+def close_reporter_sync(reporter, timeout: float = 1.0) -> bool:
+    """Close one reporter synchronously and return its drain result."""
+    close = getattr(reporter, "close", None)
+    if not callable(close):
+        return True
+    result = _close_with_timeout(close, timeout)
+    return True if result is None else bool(result)
 
 
 class PolarisAIMetrics:
@@ -135,6 +173,11 @@ class PolarisCallReporter:
         self._queue = queue.Queue(maxsize=max(1, int(queue_capacity)))
         self._worker = None
         self._lock = RLock()
+        self._stats_lock = RLock()
+        self._worker_stopped = threading.Event()
+        self._worker_stopped.set()
+        self._stop_placed = False
+        self._async_loop = None
         self._closed = False
         self._closing_requested = False
         self.dropped = 0
@@ -144,7 +187,30 @@ class PolarisCallReporter:
 
     def note_stream_error(self):
         """Count one call whose result stream ended abnormally."""
-        self.stream_errors += 1
+        with self._stats_lock:
+            self.stream_errors += 1
+
+    def _count_dropped(self):
+        with self._stats_lock:
+            self.dropped += 1
+
+    def stats(self) -> dict:
+        """Return one consistent snapshot of delivery and worker state."""
+        with self._stats_lock:
+            counters = {
+                "dropped": self.dropped,
+                "delivered": self.delivered,
+                "stream_errors": self.stream_errors,
+                "update_failures": dict(self.update_failures),
+            }
+        with self._lock:
+            worker = self._worker
+            counters.update({
+                "closed": self._closed,
+                "queue_size": self._queue.qsize(),
+                "worker_alive": bool(worker is not None and worker.is_alive()),
+            })
+        return counters
 
     def _build_result(
         self,
@@ -206,6 +272,7 @@ class PolarisCallReporter:
     def _ensure_worker(self):
         with self._lock:
             if self._worker is None and not self._closed:
+                self._worker_stopped.clear()
                 worker = threading.Thread(
                     target=self._run_worker,
                     name="polaris-ai-call-reporter",
@@ -221,17 +288,17 @@ class PolarisCallReporter:
             return False
         worker = self._ensure_worker()
         if worker is None:
-            self.dropped += 1
+            self._count_dropped()
             return False
         with self._lock:
             if self._closed:
-                self.dropped += 1
+                self._count_dropped()
                 return False
             try:
                 self._queue.put_nowait(result)
                 return True
             except queue.Full:
-                self.dropped += 1
+                self._count_dropped()
         self.logger.warning_throttled(
             "call-report-queue-full",
             "Polaris call report queue is full; dropping result (dropped=%d)",
@@ -240,14 +307,34 @@ class PolarisCallReporter:
         return False
 
     def _run_worker(self):
-        while True:
-            item = self._queue.get()
-            try:
-                if item is _STOP:
-                    return
-                self._deliver(item)
-            finally:
-                self._queue.task_done()
+        try:
+            while True:
+                try:
+                    item = self._queue.get(timeout=0.1)
+                except queue.Empty:
+                    if self._closed:
+                        return
+                    continue
+                try:
+                    if item is _STOP:
+                        return
+                    self._deliver(item)
+                finally:
+                    self._queue.task_done()
+        finally:
+            loop = self._async_loop
+            self._async_loop = None
+            if loop is not None:
+                try:
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                finally:
+                    loop.close()
+            self._worker_stopped.set()
+
+    def _worker_loop(self):
+        if self._async_loop is None:
+            self._async_loop = asyncio.new_event_loop()
+        return self._async_loop
 
     def _deliver(self, result):
         try:
@@ -255,51 +342,63 @@ class PolarisCallReporter:
             if callable(sync_update):
                 sync_update(result)
             else:
-                asyncio.run(self.consumer.async_update_service_call_result(result))
-            self.delivered += 1
+                loop = self._worker_loop()
+                loop.run_until_complete(
+                    self.consumer.async_update_service_call_result(result)
+                )
+            with self._stats_lock:
+                self.delivered += 1
         except Exception as error:
             key = type(error).__name__
-            self.update_failures[key] = self.update_failures.get(key, 0) + 1
+            with self._stats_lock:
+                self.update_failures[key] = self.update_failures.get(key, 0) + 1
             self.logger.warning_throttled(
                 ("call-report-failure", key),
                 "Failed to report call result (%s): %s", key, error,
             )
 
-    def close(self, timeout: float = 1.0):
+    def close(self, timeout: float = 1.0) -> bool:
         """Stop accepting results and drain the queue for at most ``timeout``."""
+        deadline = time.monotonic() + max(0.0, timeout)
         with self._lock:
-            if self._closing_requested:
-                return
             self._closing_requested = True
             self._closed = True
             worker = self._worker
-        if worker is None or not worker.is_alive():
-            return
-        deadline = time.monotonic() + max(0.0, timeout)
-        placed = False
-        while True:
-            try:
-                self._queue.put_nowait(_STOP)
-                placed = True
-                break
-            except queue.Full:
-                if time.monotonic() >= deadline:
+            stop_placed = self._stop_placed
+        if worker is None:
+            self._worker_stopped.set()
+            return True
+        if worker.is_alive() and not stop_placed:
+            while True:
+                try:
+                    self._queue.put_nowait(_STOP)
+                except queue.Full:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.005)
+                else:
+                    with self._lock:
+                        self._stop_placed = True
                     break
-                time.sleep(0.005)
         worker.join(max(0.0, deadline - time.monotonic()))
-        remaining = self._queue.qsize()
-        if worker.is_alive() or remaining or not placed:
+        drained = not worker.is_alive() and self._queue.empty()
+        if not drained:
+            snapshot = self.stats()
             self.logger.warning(
                 "Polaris call reporter did not drain within %.1fs: remaining=%d dropped=%d "
                 "streamErrors=%d updateFailures=%s",
-                timeout, remaining, self.dropped, self.stream_errors, self.update_failures,
+                timeout, snapshot["queue_size"], snapshot["dropped"],
+                snapshot["stream_errors"], snapshot["update_failures"],
             )
         else:
+            snapshot = self.stats()
             self.logger.debug(
                 "Polaris call reporter closed: delivered=%d dropped=%d streamErrors=%d "
                 "updateFailures=%s",
-                self.delivered, self.dropped, self.stream_errors, self.update_failures,
+                snapshot["delivered"], snapshot["dropped"],
+                snapshot["stream_errors"], snapshot["update_failures"],
             )
+        return drained
 
     async def report(
         self,
