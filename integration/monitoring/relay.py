@@ -129,9 +129,7 @@ class PushRelay:
             return 502, "", f"gateway delivery failed: {error}"
         if status in (200, 202):
             batch_id = request_headers[BATCH_HEADER]
-            if not receipt:
-                return 502, "", "upstream did not return a durable batch receipt"
-            if receipt != batch_id:
+            if receipt and receipt != batch_id:
                 return 502, "", "upstream returned a receipt for a different batch"
             return status, receipt, ""
         if status in (404, 405):
@@ -232,7 +230,8 @@ class PushRelay:
                 return 409, {}, b"batch key already recorded for different metrics"
             status = int(previous["gateway_status"])
             receipt = previous["gateway_receipt"]
-            return status, {RECEIPT_HEADER: receipt}, _json_bytes({
+            response_headers = {RECEIPT_HEADER: receipt} if receipt else {}
+            return status, response_headers, _json_bytes({
                 "accepted_batch_id": receipt,
                 "batch_id": batch_id,
             })
@@ -248,8 +247,10 @@ class PushRelay:
         except Exception as error:
             logger.error("recording %s batch failed: %s", instance_type, error)
             return 503, {}, b"cannot record accepted gateway batch"
-        return status, {RECEIPT_HEADER: stored["gateway_receipt"]}, _json_bytes({
-            "accepted_batch_id": stored["gateway_receipt"],
+        receipt = stored["gateway_receipt"]
+        response_headers = {RECEIPT_HEADER: receipt} if receipt else {}
+        return status, response_headers, _json_bytes({
+            "accepted_batch_id": receipt,
             "batch_id": batch_id,
         })
 

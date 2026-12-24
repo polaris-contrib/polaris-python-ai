@@ -59,5 +59,6 @@ python -m examples.agentscope.monitoring.caller \
   --mode pull --scenario mixed --hold
 ```
 
-Push mode requires a Polaris Pushgateway that supports
-`pushGatewayBatchSemantics: true`.
+Push mode treats HTTP 200 or 202 as acceptance. Durable persistence,
+cross-replica deduplication, and completion-minute aggregation remain
+gateway-side responsibilities.

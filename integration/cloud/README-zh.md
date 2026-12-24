@@ -8,7 +8,7 @@
 - `run-e2e.sh`：A2A 自动发现。注册两个 A2A Agent，搜索 AI Agent 目录，
   用候选 ID 查询实例并发起真实 A2A 调用。
 - `run-monitoring-e2e.sh`：A2A/MCP v2 调用监控 Push 验证。注册确定性的
-  Agent 与 MCP Provider，经回环中继把批次推送到真实 Pushgateway，核对批次回执
+  Agent 与 MCP Provider，经回环中继把批次推送到真实 Pushgateway，校验批次接收结果
   与七项指标。
 
 两种入口都会回收日志、结果摘要和资源归属记录。
@@ -128,8 +128,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
 - 传入 `--mode pull` 会被拒绝；Pull 验证在本地通过
 `integration/monitoring/run-local.sh` 执行，默认即 Pull。
 - SDK 的 v2 批次先发到本机回环中继，再由中继转发到
-  `--pushgateway-address`。只有 Pushgateway 返回 HTTP 200/202 且
-  `X-Polaris-Metrics-Accepted-Batch-ID` 与批次号一致时才算成功。
+  `--pushgateway-address`。Pushgateway 返回 HTTP 200/202 即视为接收成功；
+  若返回非空的 `X-Polaris-Metrics-Accepted-Batch-ID`，则必须与批次号一致。
 - 脚本会创建并清理本次运行独占的 `AI_AGENT`、`MCP_SERVER` 服务和
   Service Contract；失败时同样自动清理。`--keep-remote` 保留资源后，可用
   `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` 精确删除。

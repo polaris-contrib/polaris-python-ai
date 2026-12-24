@@ -53,16 +53,16 @@ Pull 模式下，`caller.py` 暴露真实 `GET /metrics`：
 
 ## Push 校验
 
-Push 模式下，SDK 配置
-`reportVersion: 2`、`pushGatewayBatchSemantics: true`，目标地址为脚本启动的
+Push 模式下，SDK 配置 `reportVersion: 2`，目标地址为脚本启动的
 `127.0.0.1:<随机端口>` 回环中继：
 
 - 中继校验 v2 路径、版本头、SDK Context ID、批次号及 UTC 完成分钟。
-- 中继把批次转发到真实 Pushgateway；只有返回 HTTP 200/202 且
-  `X-Polaris-Metrics-Accepted-Batch-ID` 与原批次号一致，才向 SDK 返回成功。
+- 中继把批次转发到真实 Pushgateway；返回 HTTP 200/202 即向 SDK 返回成功。
+  若响应带有非空的 `X-Polaris-Metrics-Accepted-Batch-ID`，则必须与原批次号一致。
 - 中继把每个已接受批次写入 `push-receipts/`，并分别写
   `push-agent.accepted.json`、`push-mcp.accepted.json`。
-- 验证器等待两类回执齐全，合并全部已接受批次，断言 Push 正文不含
+- SDK 将 HTTP 200/202 视为接收成功，持久化、跨副本去重和聚合由网关侧负责。
+- 验证器等待两类接受记录齐全，合并全部已接受批次，断言 Push 正文不含
   `callee_instance_type` 和 `metric_name`，并核对 8 组/56 样本（`mixed`）
   或 4 组/28 样本（`success`）。
 - v1 `/metrics/job/polaris-client/instance/...` 请求返回 202，不参与 v2 断言。

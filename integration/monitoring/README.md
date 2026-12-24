@@ -57,12 +57,13 @@ service registration and the MCP Service Contract, drives the deterministic
 
 The SDK sends v2 PUT batches to an ephemeral `127.0.0.1` relay. The relay
 validates v2 headers and path, forwards to the configured Pushgateway, and
-only succeeds when the gateway returns HTTP 200/202 with a matching
-`X-Polaris-Metrics-Accepted-Batch-ID`. Accepted batches are persisted under
-`push-receipts/`, with `push-agent.accepted.json` and
-`push-mcp.accepted.json` as the two completion markers.
+treats HTTP 200/202 as acceptance. A non-empty
+`X-Polaris-Metrics-Accepted-Batch-ID` must match the request batch ID when
+present. Accepted batches are persisted under `push-receipts/`, with
+`push-agent.accepted.json` and `push-mcp.accepted.json` as the two completion
+markers.
 
-The verifier waits for both receipt sets, merges all accepted batches, asserts
+The verifier waits for both acceptance markers, merges all accepted batches, asserts
 Push labels omit `callee_instance_type` and `metric_name`, and checks the
 exact seven metrics for Agent and MCP. Legacy v1 `/instance/...` requests
 return 202 and are ignored by the v2 assertions.

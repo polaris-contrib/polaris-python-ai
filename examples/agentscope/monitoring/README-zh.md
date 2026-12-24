@@ -66,5 +66,5 @@ python -m examples.agentscope.monitoring.caller \
 ```
 
 `caller.py` 写出的 `ready-file` 包含实际 Pull 端口；集成脚本会轮询该端口并按
-`X-Polaris-Metrics-Window-ID` 合并多个已封存窗口。Push 模式只能使用支持
-`pushGatewayBatchSemantics: true` 的 Polaris Pushgateway。
+`X-Polaris-Metrics-Window-ID` 合并多个已封存窗口。Push 模式将 HTTP 200/202 视为
+接收成功；持久化、跨副本去重和按完成分钟聚合由网关侧负责。

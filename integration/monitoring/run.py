@@ -348,7 +348,8 @@ def _validate_accepted(path: Path, expected_type: str) -> dict:
         )
     if not data.get("sdk_context_id") or not data.get("batch_id"):
         raise AssertionError(f"{path.name} lacks SDK context or batch ID")
-    if data.get("gateway_receipt") != data.get("batch_id"):
+    receipt = data.get("gateway_receipt") or ""
+    if receipt and receipt != data.get("batch_id"):
         raise AssertionError(
             f"{path.name} gateway receipt does not match batch ID"
         )
@@ -366,7 +367,8 @@ def _load_receipts(run_dir: Path, expected_type: str, accepted: dict) -> list[di
             raise AssertionError(
                 f"{path.name} gateway status is {data.get('gateway_status')!r}"
             )
-        if data.get("gateway_receipt") != data.get("batch_id"):
+        receipt = data.get("gateway_receipt") or ""
+        if receipt and receipt != data.get("batch_id"):
             raise AssertionError(f"{path.name} gateway receipt mismatch")
         minute = data.get("completed_minute")
         if not isinstance(minute, int) or minute <= 0 or minute % 60 != 0:

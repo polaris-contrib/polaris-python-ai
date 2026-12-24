@@ -57,7 +57,7 @@ Credentials are read only from environment variables:
 The package registers real deterministic A2A and MCP endpoints, invokes them
 through one Polaris SDK context, forwards v2 Push batches through a loopback
 relay, and verifies that the configured Pushgateway accepts both Agent and MCP
-batches with matching durable batch receipts.
+batches with HTTP 200/202 responses.
 EOF
 }
 

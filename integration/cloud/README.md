@@ -11,7 +11,7 @@ independent suites:
   invocation.
 - `run-monitoring-e2e.sh`: A2A/MCP v2 call monitoring in Push mode registers
   deterministic Agent and MCP endpoints, forwards batches through a loopback
-  relay to the Pushgateway, and verifies durable receipts plus all seven
+  relay to the Pushgateway, and verifies HTTP 200/202 acceptance plus all seven
   metrics.
 
 The package does not deploy Polaris Server. The target test environment must
@@ -155,8 +155,8 @@ Useful options:
 - `--mode pull` is rejected; local Pull verification uses
   `integration/monitoring/run-local.sh` and defaults to Pull.
 - The SDK sends v2 batches to a loopback relay that forwards to the configured
-  Pushgateway. The batch succeeds only when the gateway returns HTTP 200/202
-  with a matching `X-Polaris-Metrics-Accepted-Batch-ID`.
+  Pushgateway. The batch succeeds when the gateway returns HTTP 200/202; a
+  non-empty `X-Polaris-Metrics-Accepted-Batch-ID` must match the request batch ID.
 - The runner creates and deletes run-owned `AI_AGENT` and `MCP_SERVER` services
   plus the MCP Service Contract. With `--keep-remote`, use
   `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` to remove only owned

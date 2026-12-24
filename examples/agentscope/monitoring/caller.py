@@ -108,7 +108,6 @@ def build_caller_configuration(
         path="/metrics",
         report_version=2,
         interval=max(1000, metrics_interval_ms),
-        push_gateway_batch_semantics=(mode == "push"),
     )
     if mode == "push":
         prometheus.address = [pushgateway_address]

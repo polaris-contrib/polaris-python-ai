@@ -51,6 +51,7 @@ from integration.monitoring.assertions import (
     verify_metrics,
 )
 from integration.monitoring.relay import PushRelay
+from integration.monitoring.run import _load_receipts, _validate_accepted
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -482,7 +483,7 @@ class CallerConfigurationTests(TestCase):
         self.assertEqual(28081, config.get_global().get_admin().port)
         self.assertEqual("127.0.0.1", config.get_global().get_admin().host)
 
-    def test_push_configuration_requires_batch_semantics_and_address(self):
+    def test_push_configuration_sets_address(self):
         config = build_caller_configuration(
             polaris_server="127.0.0.1:8091",
             mode="push",
@@ -493,7 +494,6 @@ class CallerConfigurationTests(TestCase):
         config.verify()
         prometheus = config.get_global().get_stat_reporter().get_prometheus()
         self.assertEqual("push", prometheus.type)
-        self.assertTrue(prometheus.push_gateway_batch_semantics)
         self.assertEqual(["http://127.0.0.1:39091"], prometheus.address)
         self.assertEqual(2000, prometheus.interval)
         with self.assertRaises(ValueError):
@@ -662,19 +662,32 @@ class PushRelayTests(TestCase):
         self.assertEqual(409, conflict_status)
         self.assertEqual(1, len(self.upstream.requests))
 
-    def test_rejects_missing_wrong_receipt_and_accepts_200(self):
+    def test_accepts_missing_receipt_and_records_batch(self):
         path = "/metrics/job/polaris-client/callee_instance_type/mcp"
         body = b"upstream_rq_total{callee_service=\"mcp\"} 1\n"
         self.upstream.receipt_mode = "missing"
-        status, _, _ = self._request("PUT", path, self._headers("batch-2"), body)
+        status, headers, _ = self._request("PUT", path, self._headers("batch-2"), body)
+        self.assertEqual(202, status)
+        self.assertNotIn("x-polaris-metrics-accepted-batch-id", headers)
+        accepted = json.loads(
+            (Path(self.tempdir.name) / "push-mcp.accepted.json").read_text()
+        )
+        self.assertEqual("batch-2", accepted["batch_id"])
+        self.assertEqual(202, accepted["gateway_status"])
+        self.assertEqual("", accepted["gateway_receipt"])
+        self.assertEqual(
+            1, len(list((Path(self.tempdir.name) / "push-receipts").glob("*.json")))
+        )
+
+    def test_rejects_wrong_receipt_and_accepts_200(self):
+        path = "/metrics/job/polaris-client/callee_instance_type/mcp"
+        body = b"upstream_rq_total{callee_service=\"mcp\"} 1\n"
+        self.upstream.receipt_mode = "wrong"
+        status, _, _ = self._request("PUT", path, self._headers("batch-3"), body)
         self.assertEqual(502, status)
         self.assertFalse(
             (Path(self.tempdir.name) / "push-mcp.accepted.json").exists()
         )
-
-        self.upstream.receipt_mode = "wrong"
-        status, _, _ = self._request("PUT", path, self._headers("batch-3"), body)
-        self.assertEqual(502, status)
 
         self.upstream.receipt_mode = "mirror"
         self.upstream.status = 200
@@ -703,6 +716,63 @@ class PushRelayTests(TestCase):
         bad_headers["X-Polaris-Metrics-Version"] = "1"
         status, _, _ = self._request("PUT", path, bad_headers, b"x")
         self.assertEqual(400, status)
+
+
+class PushAcceptanceValidationTests(TestCase):
+    def _write_accepted(self, root: Path, receipt=None):
+        payload = {
+            "callee_instance_type": "agent",
+            "gateway_status": 202,
+            "sdk_context_id": "ctx-1",
+            "batch_id": "batch-1",
+        }
+        if receipt is not None:
+            payload["gateway_receipt"] = receipt
+        path = root / "push-agent.accepted.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return payload, path
+
+    def test_accepts_missing_and_matching_receipts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "push-receipts").mkdir()
+            accepted, path = self._write_accepted(root)
+            self.assertEqual("batch-1", _validate_accepted(path, "agent")["batch_id"])
+            record = {
+                **accepted,
+                "completed_minute": 60,
+                "prometheus_text": "upstream_rq_total 1\n",
+            }
+            (root / "push-receipts" / "one.json").write_text(
+                json.dumps(record), encoding="utf-8",
+            )
+            self.assertEqual(1, len(_load_receipts(root, "agent", accepted)))
+
+            accepted, path = self._write_accepted(root, receipt="batch-1")
+            self.assertEqual("batch-1", _validate_accepted(path, "agent")["batch_id"])
+            record["gateway_receipt"] = "batch-1"
+            (root / "push-receipts" / "one.json").write_text(
+                json.dumps(record), encoding="utf-8",
+            )
+            self.assertEqual(1, len(_load_receipts(root, "agent", accepted)))
+
+    def test_rejects_mismatched_receipts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "push-receipts").mkdir()
+            accepted, path = self._write_accepted(root, receipt="other")
+            with self.assertRaises(AssertionError):
+                _validate_accepted(path, "agent")
+            record = {
+                **accepted,
+                "completed_minute": 60,
+                "prometheus_text": "upstream_rq_total 1\n",
+            }
+            (root / "push-receipts" / "one.json").write_text(
+                json.dumps(record), encoding="utf-8",
+            )
+            with self.assertRaises(AssertionError):
+                _load_receipts(root, "agent", accepted)
 
 
 class CloudWrapperTests(TestCase):
