@@ -452,6 +452,7 @@ if [[ "$PREPARE_OK" == true ]]; then
             --python "$PYTHON_BIN"
             --runs-root "$RUN_DIR"
             --run-id monitoring
+            --ownership-id "${RUN_ID}-monitoring"
             --no-archive
         )
         if [[ -n "$TIMEOUT" ]]; then

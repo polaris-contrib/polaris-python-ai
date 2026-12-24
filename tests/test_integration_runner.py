@@ -32,8 +32,15 @@ import pytest
 
 from integration import runner as manager
 from integration import support
+from integration.case_registry import DEFAULT_CLOUD_CASES, DEFAULT_E2E_CASES
 
 REPO = Path(__file__).resolve().parents[1]
+
+
+def test_default_case_registry_matches_runner_and_cloud_manifest_order():
+    assert manager.GROUPS[""] == list(DEFAULT_E2E_CASES)
+    assert manager.GROUPS["agentscope"] == list(DEFAULT_E2E_CASES)
+    assert DEFAULT_CLOUD_CASES == DEFAULT_E2E_CASES + ("agentscope/monitoring",)
 
 
 @pytest.fixture

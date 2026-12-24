@@ -22,35 +22,9 @@ from typing import Iterable
 
 from prometheus_client.parser import text_string_to_metric_families
 
-V2_METRICS = (
-    "upstream_rq_total",
-    "upstream_rq_success",
-    "upstream_rq_4xx",
-    "upstream_rq_5xx",
-    "upstream_rq_timeout",
-    "upstream_rq_max_timeout",
-    "upstream_rq_min_timeout",
-)
+from polaris_ai.monitoring import require_v2_monitoring_support
 
-V2_PULL_LABELS = (
-    "callee_namespace",
-    "callee_service",
-    "callee_method",
-    "callee_tool",
-    "callee_instance",
-    "callee_instance_type",
-    "callee_result_code",
-    "callee_result",
-    "caller_labels",
-    "caller_namespace",
-    "caller_service",
-    "caller_ip",
-    "metric_name",
-)
-
-V2_PUSH_LABELS = tuple(
-    name for name in V2_PULL_LABELS if name not in ("callee_instance_type", "metric_name")
-)
+V2_METRICS, V2_PULL_LABELS, V2_PUSH_LABELS = require_v2_monitoring_support()
 
 EPSILON_MS = 0.000001
 

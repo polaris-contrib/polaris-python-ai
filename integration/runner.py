@@ -41,6 +41,7 @@ from integration.support import (  # noqa: E402,F401
     registry_identity,
     track_process,
 )
+from integration.case_registry import DEFAULT_E2E_CASES  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 INTEGRATION = Path(__file__).resolve().parent
@@ -70,40 +71,8 @@ VERIFIERS = {
 }
 INTEGRATION_ONLY_VERIFIERS = {"agentscope/a2a/dynamic_skill"}
 GROUPS = {
-    "": [
-        "agentscope/a2a",
-        "agentscope/a2a/streaming_provider",
-        "agentscope/a2a/console_consumer",
-        "agentscope/a2a/state_resume",
-        "agentscope/a2a-auto-discovery",
-        "agentscope/a2a/skill",
-        "agentscope/a2a/dynamic_skill",
-        "agentscope/mcp",
-        "agentscope/mcp/agent",
-        "agentscope/runtime",
-        "agentscope/runtime/multi_agent",
-        "agentscope/skill/published",
-        "agentscope/skill/mounted",
-        "agentscope/skill/console_agent",
-        "agentscope/agent_service",
-    ],
-    "agentscope": [
-        "agentscope/a2a",
-        "agentscope/a2a/streaming_provider",
-        "agentscope/a2a/console_consumer",
-        "agentscope/a2a/state_resume",
-        "agentscope/a2a-auto-discovery",
-        "agentscope/a2a/skill",
-        "agentscope/a2a/dynamic_skill",
-        "agentscope/mcp",
-        "agentscope/mcp/agent",
-        "agentscope/runtime",
-        "agentscope/runtime/multi_agent",
-        "agentscope/skill/published",
-        "agentscope/skill/mounted",
-        "agentscope/skill/console_agent",
-        "agentscope/agent_service",
-    ],
+    "": list(DEFAULT_E2E_CASES),
+    "agentscope": list(DEFAULT_E2E_CASES),
     "agentscope/a2a": [
         "agentscope/a2a",
         "agentscope/a2a/provider",

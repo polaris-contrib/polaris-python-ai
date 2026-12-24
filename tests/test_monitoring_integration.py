@@ -21,6 +21,7 @@ import asyncio
 import io
 import json
 import os
+import signal
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,7 @@ import tempfile
 import urllib.error
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, TestCase, skipUnless
+from unittest.mock import patch
 
 import httpx
 
@@ -51,7 +53,12 @@ from integration.monitoring.assertions import (
     verify_metrics,
 )
 from integration.monitoring.relay import PushRelay
-from integration.monitoring.run import _load_receipts, _validate_accepted
+from integration.monitoring import run as monitoring_run
+from integration.monitoring.run import (
+    _load_receipts,
+    _validate_accepted,
+    _validate_call_report,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -376,6 +383,101 @@ class MonitoringAssertionTests(TestCase):
                 instance_type="agent",
             ),
         )
+
+
+class MonitoringRunLifecycleTests(TestCase):
+    def _args(self, *extra):
+        return monitoring_run.validate_args(monitoring_run.parser().parse_args([
+            "--polaris-server", "127.0.0.1:8091",
+            "--namespace", "monitoring-test",
+            "--mode", "pull",
+            "--run-id", "run-1",
+            *extra,
+        ]))
+
+    def test_call_report_state_fails_before_metric_verification(self):
+        _validate_call_report({
+            "drained": True,
+            "dropped": 0,
+            "delivered": 4,
+            "stream_errors": 0,
+            "update_failures": {},
+        })
+        for report, expected in (
+            (None, "delivery state"),
+            ({"drained": False}, "did not drain"),
+            ({"drained": True, "dropped": 1, "delivered": 3}, "lost"),
+            ({"drained": True, "delivered": 3, "update_failures": {"X": 1}},
+             "failed to update"),
+            ({"drained": True, "delivered": 0}, "delivered no results"),
+        ):
+            with self.subTest(report=report):
+                with self.assertRaisesRegex(RuntimeError, expected):
+                    _validate_call_report(report)
+
+    def test_signal_termination_cleans_resources_and_writes_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory) / "run"
+            run_dir.mkdir()
+            state = {
+                "namespace": "monitoring-test",
+                "run_id": "owner-1",
+                "owner": "polaris-python-ai-monitoring",
+                "agent": {"namespace": "monitoring-test", "name": "agent"},
+                "mcp": {"namespace": "monitoring-test", "name": "mcp"},
+            }
+            prepared = []
+            cleaned = []
+
+            def prepare(_console, _namespace, ownership_id, agent, mcp, **_kwargs):
+                prepared.append((ownership_id, agent, mcp))
+                return state
+
+            def terminate(*_args, **_kwargs):
+                raise monitoring_run._SignalTermination(signal.SIGTERM)
+
+            with patch.object(monitoring_run, "local_host", return_value="127.0.0.1"), \
+                    patch.object(monitoring_run, "ConsoleClient", return_value=object()), \
+                    patch.object(monitoring_run, "prepare_resources", side_effect=prepare), \
+                    patch.object(monitoring_run, "start_child", side_effect=terminate), \
+                    patch.object(
+                        monitoring_run,
+                        "cleanup_resources",
+                        side_effect=lambda *_args, **_kwargs: cleaned.append(True)
+                        or {"ok": True, "remaining": [], "errors": []},
+                    ):
+                code = monitoring_run.execute(
+                    self._args("--ownership-id", "owner-1"), run_dir, "run-1",
+                )
+
+            self.assertEqual(128 + signal.SIGTERM, code)
+            self.assertEqual(1, len(prepared))
+            self.assertEqual("owner-1", prepared[0][0])
+            self.assertIn("owner-1", prepared[0][1])
+            self.assertIn("owner-1", prepared[0][2])
+            self.assertEqual([True], cleaned)
+            summary = json.loads((run_dir / "summary.json").read_text())
+            manifest = json.loads((run_dir / "manifest.json").read_text())
+            self.assertEqual(signal.SIGTERM, summary["results"][0]["interrupted"])
+            self.assertEqual(signal.SIGTERM, manifest["interrupted"])
+            self.assertEqual("owner-1", manifest["ownership_id"])
+            self.assertTrue(summary["cleanup"]["ok"])
+
+    def test_early_signal_still_writes_an_interrupted_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory) / "run"
+            run_dir.mkdir()
+
+            def terminate(*_args, **_kwargs):
+                raise monitoring_run._SignalTermination(signal.SIGTERM)
+
+            with patch.object(monitoring_run, "local_host", side_effect=terminate):
+                code = monitoring_run.execute(self._args(), run_dir, "run-1")
+
+            self.assertEqual(128 + signal.SIGTERM, code)
+            summary = json.loads((run_dir / "summary.json").read_text())
+            self.assertEqual(signal.SIGTERM, summary["results"][0]["interrupted"])
+            self.assertFalse(summary["metrics_verified"])
 
 
 class ScenarioEndpointTests(IsolatedAsyncioTestCase):

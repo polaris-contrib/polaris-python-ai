@@ -466,7 +466,7 @@ def delete_owned_service(console: ConsoleClient, state: dict, kind: str) -> list
     service = query_service(console, namespace, name)
     if service is None:
         return []
-    if not service_owned_by_run(service, run_id):
+    if not service_matches_record(service, record, run_id):
         return [f"refusing to delete unowned service {namespace}/{name}"]
     errors = []
     if kind == "mcp":
@@ -485,6 +485,23 @@ def delete_owned_service(console: ConsoleClient, state: dict, kind: str) -> list
     return errors
 
 
+def service_matches_record(service: dict, record: dict, run_id: str) -> bool:
+    """Whether one live service still has the exact recorded run ownership."""
+    if not service_owned_by_run(service, run_id):
+        return False
+    expected_id = str(record.get("id", "") or "")
+    actual_id = str(service.get("id", "") or "")
+    return not expected_id or not actual_id or expected_id == actual_id
+
+
+def _append_errors(errors: list[str], values) -> list[str]:
+    for value in values:
+        text = str(value)
+        if text not in errors:
+            errors.append(text)
+    return errors
+
+
 def cleanup_resources(
     console: ConsoleClient,
     state: dict,
@@ -492,34 +509,70 @@ def cleanup_resources(
     grpc_address: str,
     timeout: float = 15.0,
 ) -> dict:
-    """Delete only resources owned by this run, retrying transient cache states."""
+    """Delete only resources owned by this run, retrying transient cache states.
+
+    Ownership is verified before instance deregistration so a stale state file or
+    reused service name can never remove another run's instances.
+    """
     deadline = time.monotonic() + timeout
-    remaining = [
+    pending = [
         kind for kind in ("mcp", "agent")
         if isinstance(state.get(kind), dict) and state[kind].get("name")
     ]
-    if not remaining:
+    if not pending:
         return {"ok": True, "remaining": [], "errors": []}
-    errors = []
-    while remaining and time.monotonic() < deadline:
+    permanent: list[str] = []
+    errors: list[str] = []
+    while pending and time.monotonic() < deadline:
         next_remaining = []
-        for kind in remaining:
+        for kind in pending:
             record = state.get(kind, {})
             namespace = record.get("namespace", "")
             name = record.get("name", "")
+            run_id = state.get("run_id", "")
+            if not namespace or not name or not run_id:
+                permanent.append(kind)
+                _append_errors(errors, [f"incomplete ownership record for {kind}"])
+                continue
             try:
-                deregister_instances(console, grpc_address, namespace, name)
-                current_errors = delete_owned_service(console, state, kind)
+                service = query_service(console, namespace, name)
             except Exception as error:
-                current_errors = [str(error)]
-            if current_errors:
                 next_remaining.append(kind)
-                errors = current_errors
+                _append_errors(errors, [str(error)])
+                continue
+            if service is None:
+                continue
+            if not service_matches_record(service, record, run_id):
+                permanent.append(kind)
+                _append_errors(
+                    errors,
+                    [f"refusing to deregister or delete unowned service "
+                     f"{namespace}/{name}"],
+                )
+                continue
+            try:
+                deregister_errors = deregister_instances(
+                    console, grpc_address, namespace, name,
+                )
+            except Exception as error:
+                deregister_errors = [str(error)]
+            if deregister_errors:
+                next_remaining.append(kind)
+                _append_errors(errors, deregister_errors)
+                continue
+            try:
+                delete_errors = delete_owned_service(console, state, kind)
+            except Exception as error:
+                delete_errors = [str(error)]
+            if delete_errors:
+                next_remaining.append(kind)
+                _append_errors(errors, delete_errors)
             else:
                 log(f"cleaned owned resource: {namespace}/{name}")
-        remaining = next_remaining
-        if remaining:
+        pending = next_remaining
+        if pending:
             time.sleep(0.5)
+    remaining = pending + [kind for kind in permanent if kind not in pending]
     if remaining:
         return {"ok": False, "remaining": remaining, "errors": errors}
     return {"ok": True, "remaining": [], "errors": []}

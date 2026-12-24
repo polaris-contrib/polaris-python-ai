@@ -42,7 +42,8 @@ from examples.agentscope.monitoring.scenario import (
 from polaris_ai.a2a import PolarisA2AResolver
 from polaris_ai.agentscope import PolarisMCPResolver
 from polaris_ai.agentscope.a2a import PolarisA2AAgent
-from polaris_ai.metrics import PolarisCallReporter
+from polaris_ai.metrics import PolarisCallReporter, close_reporter
+from polaris_ai.monitoring import require_v2_monitoring_support
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ def build_caller_configuration(
         raise ValueError("mode must be pull or push")
     if mode == "push" and not pushgateway_address:
         raise ValueError("pushgateway_address is required in push mode")
+    require_v2_monitoring_support()
     config = Configuration()
     config.set_default()
     config.get_global().get_server_connector().addresses = [polaris_server]
@@ -381,7 +383,13 @@ async def run(args) -> dict:
                     await streaming_agent.aclose()
                 except Exception as error:
                     logger.warning("Failed to close streaming A2A agent: %s", error)
-            reporter.close()
+            try:
+                report_drained = await close_reporter(
+                    reporter, args.report_close_timeout,
+                )
+            except Exception as error:
+                logger.warning("Failed to close call reporter: %s", error)
+                report_drained = False
 
         stat_reporter = getattr(sdk.get_engine(), "stat_reporter", None)
         metrics_port = getattr(stat_reporter, "port", None)
@@ -395,6 +403,10 @@ async def run(args) -> dict:
                 else ""
             ),
             "calls": calls,
+            "report": {
+                **reporter.stats(),
+                "drained": report_drained,
+            },
         }
         stop = asyncio.Event()
         _install_stop_handlers(stop)
@@ -431,6 +443,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--pushgateway-address", default="")
     result.add_argument("--protocol-version", default=MCP_PROTOCOL_VERSION)
     result.add_argument("--timeout-ms", type=int, default=15000)
+    result.add_argument("--report-close-timeout", type=float, default=10.0)
     result.add_argument("--run-dir", type=Path, default=Path(".monitoring-caller"))
     result.add_argument("--ready-file", type=Path)
     result.add_argument("--hold", action="store_true")
@@ -439,6 +452,8 @@ def parser() -> argparse.ArgumentParser:
 
 async def main(argv=None):
     args = parser().parse_args(argv)
+    if args.report_close_timeout <= 0:
+        raise SystemExit("--report-close-timeout must be positive")
     await run(args)
 
 

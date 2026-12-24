@@ -8,6 +8,11 @@ Pull and Push (Pull is the default); cloud packages support Push only.
 Cloud `run-e2e.sh` includes this monitoring case by default and runs it in Push
 mode.
 
+The entrypoint verifies that the paired `polaris-python` build provides
+`PrometheusConfig.report_version`, `interval`, and the v2 metric constants. An
+older published `0.2.0` wheel fails immediately with an actionable error instead
+of reaching metric verification with a `TypeError` or drifted constants.
+
 See [`../test.md`](../test.md) (Chinese) for the full scenario matrix, seven
 metrics, Pull/Push assertions, and artifacts, and
 [`../cloud/test.md`](../cloud/test.md) (Chinese) for the cloud execution and
@@ -43,6 +48,9 @@ rejected. The runner creates an owned namespace and Agent/MCP services through
 the Console HTTP API (default port `8090`, override with `--console-address`
 or `--polaris-http-port`). Service metadata records the exact run ownership,
 and cleanup refuses to delete services whose ownership does not match.
+`--run-id` selects the run directory while `--ownership-id` selects service
+names and ownership metadata; it defaults to `--run-id`, and the unified cloud
+entrypoint explicitly uses `${RUN_ID}-monitoring`.
 
 Tokens come only from `POLARIS_TOKEN`, `POLARIS_SERVICE_TOKEN`,
 `POLARIS_CONSOLE_TOKEN`, `POLARIS_E2E_SERVICE_TOKEN`, and
@@ -59,6 +67,11 @@ service registration and the MCP Service Contract, drives the deterministic
 3. Merges windows by summing counts/durations and taking global max/min.
 4. Asserts exact series, labels, seven metric values, sample totals, and
    single/multi-call duration relationships.
+
+After closing its reporter, the caller writes `drained`, `dropped`,
+`delivered`, `stream_errors`, and `update_failures` to `caller.ready.json`.
+The runner checks these counters before metric verification so lost results
+or SDK update failures fail with the direct cause.
 
 ## Push Verification
 

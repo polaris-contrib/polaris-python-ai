@@ -37,11 +37,13 @@ integration/cloud/dist/polaris-python-ai-cloud-<version>-<commit>[-dirty]-<time>
 ```
 
 默认包面向 **Linux x86_64、Python 3.12**，并携带第三方依赖运行时。打包机
-需要 `uv`、Python 3 和两个本地 checkout；核心仓库优先查找
-`../polaris-python-agent-mcp-monitoring`，不存在时回退到 `../polaris-python`：
+需要 `uv`、Python 3 和两个本地 checkout。核心仓库默认只使用
+`../polaris-python`；使用其他 feature worktree 时必须通过
+`--polaris-python-root` 或 `POLARIS_PYTHON_ROOT` 显式指定，打包内容不再依赖
+开发者本地的目录命名：
 
 ```text
-../polaris-python（或 ../polaris-python-agent-mcp-monitoring）
+../polaris-python
 ../polaris-python-ai
 ```
 

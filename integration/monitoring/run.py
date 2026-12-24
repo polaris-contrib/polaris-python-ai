@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import platform
+import signal
 import socket
 import subprocess
 import sys
@@ -58,6 +59,44 @@ from integration.monitoring.resources import (  # noqa: E402
 
 SCENARIO_NAME = "agentscope/monitoring"
 LOG_BASE = REPO_ROOT / "integration" / "monitoring" / ".logs"
+
+
+class _SignalTermination(BaseException):
+    """Turn one termination signal into a cleanup-aware exception."""
+
+    def __init__(self, signum: int):
+        self.signum = int(signum)
+        super().__init__(f"received signal {self.signum}")
+
+
+def _install_termination_handlers() -> dict[int, object]:
+    """Install signal handlers when the runner owns the main thread."""
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    previous = {}
+
+    def terminate(signum, _frame):
+        raise _SignalTermination(signum)
+
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        previous[signum] = signal.getsignal(signum)
+        signal.signal(signum, terminate)
+    return previous
+
+
+def _ignore_termination_signals():
+    """Keep cleanup and summary writing atomic after the first signal."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, signal.SIG_IGN)
+
+
+def _restore_termination_handlers(previous: dict[int, object]):
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for signum, handler in previous.items():
+        signal.signal(signum, handler)
 
 
 def utc_now() -> str:
@@ -479,6 +518,7 @@ def _environment_text(
     args,
     *,
     run_id: str,
+    ownership_id: str,
     grpc_address: str,
     console_address: str,
 ) -> str:
@@ -488,6 +528,7 @@ def _environment_text(
         f"uname={platform.platform()}",
         f"python={sys.version.split()[0]}",
         f"run_id={run_id}",
+        f"ownership_id={ownership_id}",
         f"server={args.polaris_server}",
         f"grpc_address={grpc_address}",
         f"console_address={console_address}",
@@ -507,6 +548,32 @@ def _environment_text(
     return "\n".join(lines) + "\n"
 
 
+def _validate_call_report(report):
+    """Fail early when the caller lost or failed to deliver call results."""
+    if not isinstance(report, dict):
+        raise RuntimeError("caller did not report call-reporter delivery state")
+    if not report.get("drained"):
+        raise RuntimeError(
+            "call reporter did not drain before the caller became ready: "
+            f"{json.dumps(report, sort_keys=True)}"
+        )
+    if report.get("dropped") or report.get("stream_errors"):
+        raise RuntimeError(
+            "call reporter lost or corrupted results: "
+            f"{json.dumps(report, sort_keys=True)}"
+        )
+    if report.get("update_failures"):
+        raise RuntimeError(
+            "call reporter failed to update the SDK: "
+            f"{json.dumps(report, sort_keys=True)}"
+        )
+    if not report.get("delivered"):
+        raise RuntimeError(
+            "call reporter delivered no results: "
+            f"{json.dumps(report, sort_keys=True)}"
+        )
+
+
 def _write_analysis(run_dir: Path, summary: dict, manifest: dict):
     result = summary["results"][0]["status"].upper()
     lines = [
@@ -514,6 +581,7 @@ def _write_analysis(run_dir: Path, summary: dict, manifest: dict):
         "",
         f"- Run directory: {run_dir}",
         f"- Run ID: {manifest.get('run_id', '')}",
+        f"- Ownership ID: {manifest.get('ownership_id', '')}",
         f"- Mode: {manifest.get('mode', '')}",
         f"- Scenario: {manifest.get('scenario', '')}",
         f"- Polaris server: {manifest.get('server', '')}",
@@ -523,6 +591,7 @@ def _write_analysis(run_dir: Path, summary: dict, manifest: dict):
         f"- Started: {manifest.get('started_at', '')}",
         f"- Finished: {manifest.get('finished_at', '')}",
         f"- Exit code: {manifest.get('exit_code', '')}",
+        f"- Interrupted: {manifest.get('interrupted')}",
         f"- Metrics verified: {summary.get('metrics_verified', False)}",
         f"- Series / samples: {summary.get('series', 0)} / {summary.get('samples', 0)}",
         f"- Cleanup: {json.dumps(summary.get('cleanup', {}), sort_keys=True)}",
@@ -540,6 +609,19 @@ def _write_analysis(run_dir: Path, summary: dict, manifest: dict):
 
 
 def execute(args, run_dir: Path, run_id: str) -> int:
+    """Run one verification with signal-aware cleanup and summary writing."""
+    previous = _install_termination_handlers()
+    try:
+        return _execute(args, run_dir, run_id)
+    except _SignalTermination as termination:
+        return _finalize_interrupted_run(
+            args, run_dir, run_id, termination.signum,
+        )
+    finally:
+        _restore_termination_handlers(previous)
+
+
+def _execute(args, run_dir: Path, run_id: str) -> int:
     grpc_address, host, _ = normalize_server_address(args.polaris_server)
     args.polaris_server = grpc_address
     console_address = derive_console_address(
@@ -549,8 +631,10 @@ def execute(args, run_dir: Path, run_id: str) -> int:
     )
     host = args.host or local_host(grpc_address)
     args.host = host
-    agent_service = args.agent_service or default_service_name(run_id, "agent")
-    mcp_service = args.mcp_service or default_service_name(run_id, "mcp")
+    ownership_id = getattr(args, "ownership_id", "") or run_id
+    args.ownership_id = ownership_id
+    agent_service = args.agent_service or default_service_name(ownership_id, "agent")
+    mcp_service = args.mcp_service or default_service_name(ownership_id, "mcp")
     args.agent_service = agent_service
     args.mcp_service = mcp_service
 
@@ -558,6 +642,7 @@ def execute(args, run_dir: Path, run_id: str) -> int:
     manifest = read_json(run_dir / "manifest.json", {}) or {}
     manifest.update({
         "run_id": run_id,
+        "ownership_id": ownership_id,
         "package": manifest.get("package", run_id),
         "mode": args.mode,
         "scenario": args.scenario,
@@ -575,12 +660,14 @@ def execute(args, run_dir: Path, run_id: str) -> int:
         _environment_text(
             args,
             run_id=run_id,
+            ownership_id=ownership_id,
             grpc_address=grpc_address,
             console_address=console_address,
         ),
         encoding="utf-8",
     )
     print(f"Run ID: {run_id}", flush=True)
+    print(f"Ownership ID: {ownership_id}", flush=True)
     print(f"Mode: {args.mode}", flush=True)
     print(f"Scenario: {args.scenario}", flush=True)
     print(f"Polaris: {grpc_address} (console {console_address})", flush=True)
@@ -594,13 +681,14 @@ def execute(args, run_dir: Path, run_id: str) -> int:
     verified = {"series": 0, "samples": 0}
     metrics_verified = False
     error = None
+    interrupted = None
     cleanup_result = {"ok": True, "remaining": [], "errors": []}
     try:
         console = ConsoleClient(console_address)
         resource_state = prepare_resources(
             console,
             args.namespace,
-            run_id,
+            ownership_id,
             agent_service,
             mcp_service,
             state_path=run_dir / "resources.json",
@@ -684,6 +772,7 @@ def execute(args, run_dir: Path, run_id: str) -> int:
             "--metrics-interval-ms", str(args.metrics_interval_ms),
             "--protocol-version", args.protocol_version,
             "--timeout-ms", str(args.timeout_ms),
+            "--report-close-timeout", str(args.report_close_timeout),
             "--run-dir", str(run_dir / "caller"),
             "--ready-file", str(caller_ready_path),
         ]
@@ -721,6 +810,7 @@ def execute(args, run_dir: Path, run_id: str) -> int:
             args.verify_timeout,
             "deterministic calls",
         )
+        _validate_call_report(caller_ready.get("report"))
         print("Deterministic calls completed", flush=True)
 
         if args.mode == "pull":
@@ -759,10 +849,14 @@ def execute(args, run_dir: Path, run_id: str) -> int:
                 mcp_service=mcp_service,
             )
         metrics_verified = True
-    except Exception as caught:
+    except BaseException as caught:
+        _ignore_termination_signals()
         error = caught
+        if isinstance(caught, _SignalTermination):
+            interrupted = caught.signum
         traceback.print_exc()
     finally:
+        _ignore_termination_signals()
         if resource_state is None:
             resource_state = read_json(run_dir / "resources.json")
         for child in reversed(children):
@@ -801,7 +895,12 @@ def execute(args, run_dir: Path, run_id: str) -> int:
             )
 
     finished_at = utc_now()
-    exit_code = 0 if error is None and metrics_verified and cleanup_result.get("ok") else 1
+    if error is None and metrics_verified and cleanup_result.get("ok"):
+        exit_code = 0
+    elif interrupted is not None:
+        exit_code = 128 + interrupted
+    else:
+        exit_code = 1
     status = "passed" if exit_code == 0 else "failed"
     summary = {
         "mode": args.mode,
@@ -820,7 +919,7 @@ def execute(args, run_dir: Path, run_id: str) -> int:
             "entry": "monitoring",
             "code": exit_code,
             "timed_out": False,
-            "interrupted": None,
+            "interrupted": interrupted,
             "invalid": False,
             "status": status,
             "mode": args.mode,
@@ -833,6 +932,7 @@ def execute(args, run_dir: Path, run_id: str) -> int:
     manifest.update({
         "finished_at": finished_at,
         "exit_code": exit_code,
+        "interrupted": interrupted,
     })
     write_json(run_dir / "manifest.json", manifest)
     _write_analysis(run_dir, summary, manifest)
@@ -848,6 +948,88 @@ def execute(args, run_dir: Path, run_id: str) -> int:
             "cleanup failed" if not cleanup_result.get("ok") else "verification failed"
         )
         print(f"monitoring verification failed: {reason}", flush=True)
+    print(f"Run directory: {run_dir}", flush=True)
+    return exit_code
+
+
+def _finalize_interrupted_run(
+    args, run_dir: Path, run_id: str, signum: int,
+) -> int:
+    """Write cleanup and summary artifacts when a signal arrives before setup."""
+    _ignore_termination_signals()
+    finished_at = utc_now()
+    manifest = read_json(run_dir / "manifest.json", {}) or {}
+    manifest.update({
+        "run_id": run_id,
+        "ownership_id": manifest.get(
+            "ownership_id", getattr(args, "ownership_id", "") or run_id,
+        ),
+        "mode": args.mode,
+        "scenario": args.scenario,
+        "server": args.polaris_server,
+        "namespace": args.namespace,
+        "only": SCENARIO_NAME,
+        "finished_at": finished_at,
+        "exit_code": 128 + signum,
+        "interrupted": signum,
+    })
+    cleanup_result = {"ok": True, "remaining": [], "errors": []}
+    resources = read_json(run_dir / "resources.json")
+    if resources and not args.keep_remote:
+        try:
+            grpc_address, host, _ = normalize_server_address(args.polaris_server)
+            console = ConsoleClient(
+                derive_console_address(
+                    host, args.polaris_http_port, args.console_address,
+                )
+            )
+            cleanup_result = cleanup_resources(
+                console, resources, grpc_address=grpc_address, timeout=15.0,
+            )
+        except Exception as cleanup_error:
+            cleanup_result = {
+                "ok": False,
+                "remaining": ["unknown"],
+                "errors": [str(cleanup_error)],
+            }
+    elif args.keep_remote:
+        cleanup_result = {
+            "ok": True,
+            "skipped": True,
+            "remaining": ["agent", "mcp"],
+            "errors": [],
+        }
+    exit_code = 128 + signum
+    summary = {
+        "mode": args.mode,
+        "scenario": args.scenario,
+        "series": 0,
+        "samples": 0,
+        "metrics_verified": False,
+        "cleanup": cleanup_result,
+        "error": f"received signal {signum}",
+        "passed": 0,
+        "failed": 1,
+        "results": [{
+            "scenario": SCENARIO_NAME,
+            "run": run_id,
+            "path": "summary.json",
+            "entry": "monitoring",
+            "code": exit_code,
+            "timed_out": False,
+            "interrupted": signum,
+            "invalid": False,
+            "status": "failed",
+            "mode": args.mode,
+            "scenario_name": args.scenario,
+            "series": 0,
+            "samples": 0,
+        }],
+    }
+    write_json(run_dir / "summary.json", summary)
+    write_json(run_dir / "manifest.json", manifest)
+    _write_analysis(run_dir, summary, manifest)
+    print(f"monitoring verification interrupted by signal {signum}", flush=True)
     print(f"Run directory: {run_dir}", flush=True)
     return exit_code
 
@@ -894,9 +1076,15 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--metrics-port", type=int, default=0)
     result.add_argument("--metrics-interval-ms", type=int, default=1000)
     result.add_argument("--timeout-ms", type=int, default=15000)
+    result.add_argument("--report-close-timeout", type=float, default=10.0)
     result.add_argument("--protocol-version", default="2025-06-18")
     result.add_argument("--verify-timeout", type=float, default=90.0)
     result.add_argument("--run-id", default="")
+    result.add_argument(
+        "--ownership-id",
+        default="",
+        help="unique service ownership ID; defaults to --run-id",
+    )
     result.add_argument("--run-dir", type=Path)
     result.add_argument("--keep-remote", action="store_true")
     return result
@@ -924,6 +1112,14 @@ def validate_args(args) -> argparse.Namespace:
         raise SystemExit("--verify-timeout must be positive")
     if args.timeout_ms < 1000:
         raise SystemExit("--timeout-ms must be >= 1000")
+    if args.report_close_timeout <= 0:
+        raise SystemExit("--report-close-timeout must be positive")
+    if args.ownership_id and any(
+        not (char.isalnum() or char in "._-") for char in args.ownership_id
+    ):
+        raise SystemExit(
+            "--ownership-id may contain only letters, digits, dot, underscore, dash"
+        )
     if args.run_id and any(
         not (char.isalnum() or char in "._-") for char in args.run_id
     ):

@@ -23,6 +23,7 @@ MODE="push"
 VERIFY_TIMEOUT="90"
 PYTHON_REQUEST="${CLOUD_PYTHON:-}"
 RUN_ID=""
+OWNERSHIP_ID=""
 RUNS_ROOT="${CLOUD_RUNS_DIR:-${ROOT}/cloud-runs}"
 CREATE_ARCHIVE=true
 KEEP_REMOTE=false
@@ -44,7 +45,8 @@ Options:
   --mode MODE            Monitoring runs only support push (the default)
   --timeout SECONDS      Registration and metric verification timeout; default: ${VERIFY_TIMEOUT}
   --python PATH          Python executable used by the package runtime
-  --run-id ID            Stable run directory and service suffix
+  --run-id ID            Stable run directory; ownership defaults to this ID
+  --ownership-id ID      Unique service ownership ID; default: --run-id
   --runs-root DIR        Output root; default: ${RUNS_ROOT}
   --keep-remote          Keep the run-owned services in Polaris
   --no-archive           Do not create the log archive automatically
@@ -104,6 +106,11 @@ while [[ $# -gt 0 ]]; do
             RUN_ID="$2"
             shift 2
             ;;
+        --ownership-id)
+            [[ $# -ge 2 ]] || cloud_die "$1 requires a value"
+            OWNERSHIP_ID="$2"
+            shift 2
+            ;;
         --runs-root)
             [[ $# -ge 2 ]] || cloud_die "$1 requires a value"
             RUNS_ROOT="$2"
@@ -148,6 +155,9 @@ fi
 if [[ -n "$RUN_ID" && ! "$RUN_ID" =~ ^[A-Za-z0-9_.-]+$ ]]; then
     cloud_die "--run-id may contain only letters, digits, dot, underscore and dash"
 fi
+if [[ -n "$OWNERSHIP_ID" && ! "$OWNERSHIP_ID" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+    cloud_die "--ownership-id may contain only letters, digits, dot, underscore and dash"
+fi
 
 TARGET_PYTHON="$(cloud_target_python "${ROOT}/manifest.json")"
 BUNDLED=false
@@ -166,6 +176,7 @@ if [[ -z "$PUSHGATEWAY" ]]; then
 fi
 
 RUN_ID="${RUN_ID:-monitoring-$(date '+%Y%m%d-%H%M%S')-$$}"
+OWNERSHIP_ID="${OWNERSHIP_ID:-$RUN_ID}"
 mkdir -p "$RUNS_ROOT"
 RUNS_ROOT="$(cd -- "$RUNS_ROOT" && pwd)"
 RUN_DIR="${RUNS_ROOT}/${RUN_ID}"
@@ -174,7 +185,7 @@ mkdir -p "$RUN_DIR"
 STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
 "$PYTHON_BIN" - "$ROOT" "$RUN_DIR" "$RUN_ID" "$SERVER" "$NAMESPACE" "$SCENARIO" \
-    "$STARTED_AT" "$PUSHGATEWAY" <<'PY'
+    "$STARTED_AT" "$PUSHGATEWAY" "$OWNERSHIP_ID" <<'PY'
 import json
 import pathlib
 import sys
@@ -190,6 +201,7 @@ if isinstance(value, dict):
     package_build = value
 manifest = {
     "run_id": sys.argv[3],
+    "ownership_id": sys.argv[9],
     "package": root.name,
     "mode": "push",
     "scenario": sys.argv[6],
@@ -219,6 +231,7 @@ COMMAND=(
     --run-id "$RUN_ID"
     --run-dir "$RUN_DIR"
 )
+COMMAND+=(--ownership-id "$OWNERSHIP_ID")
 if [[ "$KEEP_REMOTE" == true ]]; then
     COMMAND+=(--keep-remote)
 fi

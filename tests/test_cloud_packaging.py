@@ -28,6 +28,8 @@ from pathlib import Path
 
 import pytest
 
+from integration.case_registry import DEFAULT_CLOUD_CASES
+
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
     reason="cloud packaging scripts require a POSIX shell",
@@ -186,6 +188,7 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
         "polaris-python-ai-cloud-test/import-logs.sh",
         "polaris-python-ai-cloud-test/summarize-results.py",
         "polaris-python-ai-cloud-test/integration/verify_e2e.sh",
+        "polaris-python-ai-cloud-test/integration/case_registry.py",
         "polaris-python-ai-cloud-test/integration/cloud/lib.sh",
         "polaris-python-ai-cloud-test/integration/cloud/fixtures.py",
         "polaris-python-ai-cloud-test/integration/cloud/fixtures.sh",
@@ -198,10 +201,12 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
     }
     assert required.issubset(names)
     assert manifest["runtime_bundled"] is False
+    assert manifest["default_only"] == "agentscope"
     assert manifest["default_selection"] == "all"
     assert manifest["monitoring_default_mode"] == "push"
     assert manifest["monitoring_entrypoint"] == "run-monitoring-e2e.sh"
-    assert "agentscope/monitoring" in manifest["suites"]
+    assert manifest["suites"] == list(DEFAULT_CLOUD_CASES)
+    assert len(manifest["suites"]) == 16
     assert manifest["polaris_python_ai"]["git_branch"]
     assert manifest["polaris_python_ai"]["git_commit"] != "unknown"
     assert manifest["polaris_python"]["version"] == "0.1.0"
@@ -421,6 +426,7 @@ def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
         "--python", sys.executable,
         "--runs-root", str(run),
         "--run-id", "monitoring",
+        "--ownership-id", "run-test-monitoring",
         "--no-archive",
     ]
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))

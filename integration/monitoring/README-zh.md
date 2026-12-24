@@ -6,6 +6,10 @@
 MCP 调用指标。本地支持 Pull 与 Push，默认 **Pull**；云端包只允许 **Push**。
 云端 `run-e2e.sh` 默认包含本监控用例，并以 Push 模式执行。
 
+监控入口会校验配套 `polaris-python` 是否提供 `PrometheusConfig.report_version`、
+`interval` 以及 v2 指标常量。已发布的旧 `0.2.0` wheel 不满足时会在启动阶段给出
+明确错误，不会运行到指标校验才出现 `TypeError` 或常量漂移。
+
 完整场景矩阵、七项指标、Pull/Push 断言和产物说明见
 [`../test.md`](../test.md) 的“调用监控验证”；云端执行与清理流程见
 [`../cloud/test.md`](../cloud/test.md)。
@@ -39,6 +43,8 @@ POLARIS_PUSHGATEWAY_ADDRESS=http://<pushgateway>:9091 \
 脚本通过 Console HTTP API（默认同主机 `8090`，可用 `--console-address` 或
 `--polaris-http-port` 覆盖）创建本次运行独占的 Agent/MCP 服务和命名空间，
 服务 metadata 记录运行归属。验证结束后只删除带匹配归属标记的资源。
+`--run-id` 决定运行目录，`--ownership-id` 决定服务名和归属 metadata；后者默认
+与前者相同，云端统一入口会显式使用 `${RUN_ID}-monitoring`。
 
 Token 只从环境变量读取：
 `POLARIS_TOKEN`、`POLARIS_SERVICE_TOKEN`、`POLARIS_CONSOLE_TOKEN`、
@@ -55,6 +61,10 @@ Pull 模式下，`caller.py` 暴露真实 `GET /metrics`：
    全局最大/最小。
 5. 逐组断言命名空间、服务、实例、类型、方法、Tool、结果、结果码及七项指标，
    同时校验样本总数和单次/多次调用的耗时关系。
+
+Caller 关闭上报队列后会在 `caller.ready.json` 的 `report` 字段写入
+`drained`、`dropped`、`delivered`、`stream_errors` 和 `update_failures`。
+运行器在指标校验前先检查这些计数，丢数或 SDK 更新失败会直接报告根因。
 
 ## Push 校验
 

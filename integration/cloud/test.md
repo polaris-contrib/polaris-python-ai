@@ -56,6 +56,11 @@ integration/cloud/dist/polaris-python-ai-cloud-<version>-<commit>[-dirty]-<time>
 构建脚本会构建并校验两个 feature wheel、导出锁定依赖并写入
 `manifest.json`。`manifest.json` 记录目标 Python、目标平台、`default_selection`、
 `monitoring_default_mode`、两个仓库的分支和 commit、wheel 名称等信息。
+`default_only` 保留为兼容字段，值为等价于默认全量的 `agentscope` 选择器；
+`suites` 由 `integration/case_registry.py` 推导为默认 16 项，不在打包脚本中
+重复硬编码。
+核心仓库默认只使用 `../polaris-python`；使用其他 feature worktree 时必须通过
+`--polaris-python-root` 或 `POLARIS_PYTHON_ROOT` 显式指定。
 跨平台构建、无运行时包和自定义输出目录选项见
 [`README-zh.md`](README-zh.md)。
 
@@ -193,7 +198,9 @@ POLARIS_TOKEN=<optional-sdk-token> \
 
 该入口只运行 `agentscope/monitoring`，支持 `--scenario success|mixed`（默认
 `mixed`）、`--pushgateway-address`、`--timeout`（默认 `90`）、`--keep-remote`、
-`--run-id`、`--runs-root`、`--no-archive`。`--mode pull` 会被拒绝；
+`--run-id`、`--ownership-id`、`--runs-root`、`--no-archive`。`--run-id` 决定运行
+目录，`--ownership-id` 决定服务名和归属 metadata，默认与 `--run-id` 相同。
+`--mode pull` 会被拒绝；
 `--mode push` 是唯一允许的值。
 
 ## 默认测试清单
@@ -279,8 +286,8 @@ feature 明细时严格校验 `disabled_tool`，若服务端只返回契约身�
    case；每个 case 使用独立子进程，失败后继续其余 case。所有新产生的 case 日志
    和运行归属记录会复制到本次运行目录。
 7. 如选中监控，调用 `integration/cloud/run-monitoring-e2e.sh`，以 Push 模式
-   在 `cloud-runs/<run-id>/monitoring/` 运行 `agentscope/monitoring`。E2E 阶段
-   失败不会跳过已选择的监控阶段。
+   在 `cloud-runs/<run-id>/monitoring/` 运行 `agentscope/monitoring`，并使用
+   `${RUN_ID}-monitoring` 作为服务归属 ID。E2E 阶段失败不会跳过已选择的监控阶段。
 8. 清理本次自动准备的 E2E fixture，记录 `fixtures-cleanup.log` 和清理结果。
    清理失败不会改变测试阶段退出码，但会写入日志，并在 `manifest.json` 中记录
    `fixtures_cleanup_exit_code` 或 `fixtures.cleanup_errors`，需要人工检查。
@@ -300,7 +307,8 @@ feature 明细时严格校验 `disabled_tool`，若服务端只返回契约身�
 
 1. 运行器读取 Console HTTP API 地址（默认 `http://<host>:8090`），确保目标
    namespace 存在，并创建带运行归属 metadata 的独占 `AI_AGENT` 和
-   `MCP_SERVER` 服务。服务名包含本次运行 ID。
+   `MCP_SERVER` 服务。服务名包含本次 ownership ID；统一入口使用
+   `${RUN_ID}-monitoring`，避免并发运行或中断遗留资源被错误认领。
 2. 启动确定性 Provider：注册一个 A2A 实例（注册端口 `1`、TTL `5`）和一个
    MCP 实例（实际动态端口、protocol `mcp-streamable-http`、TTL `5`），并为
    MCP 服务上报包含 `search`、`lookup` 的 Service Contract。

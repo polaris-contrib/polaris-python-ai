@@ -35,12 +35,14 @@ third-party runtime. The build machine needs `uv`, Python 3, and both local
 feature checkouts:
 
 ```text
-../polaris-python (or ../polaris-python-agent-mcp-monitoring)
+../polaris-python
 ../polaris-python-ai
 ```
 
-The builder prefers `../polaris-python-agent-mcp-monitoring` and falls back to
-`../polaris-python` when the monitoring worktree is absent.
+The builder uses only `../polaris-python` by default. A different feature
+worktree must be selected explicitly with `--polaris-python-root` or
+`POLARIS_PYTHON_ROOT`, so package contents never depend on a developer's local
+directory naming.
 
 The script builds and validates both local wheels. It fails when either wheel
 does not contain the auto-discovery or monitoring modules.

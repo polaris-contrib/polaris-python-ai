@@ -6,10 +6,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 BUILD_ROOT="${SCRIPT_DIR}/.build"
 OUTPUT_DIR="${SCRIPT_DIR}/dist"
-DEFAULT_POLARIS_ROOT="${REPO_ROOT}/../polaris-python-agent-mcp-monitoring"
-if [[ ! -d "$DEFAULT_POLARIS_ROOT" ]]; then
-    DEFAULT_POLARIS_ROOT="${REPO_ROOT}/../polaris-python"
-fi
+DEFAULT_POLARIS_ROOT="${REPO_ROOT}/../polaris-python"
 POLARIS_PYTHON_ROOT="${POLARIS_PYTHON_ROOT:-${DEFAULT_POLARIS_ROOT}}"
 PACKAGE_NAME=""
 PACKAGE_NAME_EXPLICIT=false
@@ -517,23 +514,30 @@ export POLARIS_WHEEL_NAME="$(basename "$POLARIS_WHEEL")"
 export AI_WHEEL_NAME="$(basename "$AI_WHEEL")"
 python3 - <<'PY'
 import hashlib
+import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 stage = Path(os.environ["STAGE_DIR"])
+registry_path = stage / "integration" / "case_registry.py"
+spec = importlib.util.spec_from_file_location("polaris_ai_case_registry", registry_path)
+if spec is None or spec.loader is None:
+    raise SystemExit(f"case registry is not importable: {registry_path}")
+registry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(registry)
 manifest = {
     "package": os.environ["PACKAGE_NAME"],
     "built_at": os.environ["BUILD_AT"],
     "target_python": os.environ["PYTHON_VERSION"],
     "target_platform": os.environ["PYTHON_PLATFORM"],
     "runtime_bundled": os.environ["RUNTIME_BUNDLED"] == "true",
+    "default_only": registry.DEFAULT_CLOUD_SELECTOR,
     "default_selection": "all",
     "monitoring_default_mode": "push",
-    "suites": [
-        "agentscope/a2a-auto-discovery",
-        "agentscope/monitoring",
-    ],
+    "suites": list(registry.DEFAULT_CLOUD_CASES),
     "monitoring_entrypoint": "run-monitoring-e2e.sh",
     "entrypoints": [
         "run-e2e.sh",
