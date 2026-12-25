@@ -33,14 +33,15 @@ usage() {
     cat <<EOF
 Usage: $0 --server HOST:8091 [options] [-- extra verify_e2e args]
 
-By default, run all registered AgentScope E2E cases and
+By default, run all registered E2E cases and
 agentscope/monitoring in cloud Push mode.
 
 Options:
   --server ADDRESS       Polaris registry address; default: POLARIS_SERVER_ADDRESS
   --namespace NS         E2E namespace; default: ${NAMESPACE}
   --only LIST            Comma-separated cases or groups (examples:
-                         agentscope/a2a-auto-discovery, agentscope/monitoring)
+                         agentscope/a2a-auto-discovery,
+                         langgraph/a2a-auto-discovery, agentscope/monitoring)
                          default: all registered cases
   --all                  Run every registered case and prepare fixtures (default)
   --pushgateway-address URL
@@ -227,6 +228,11 @@ PYTHON_BIN="$(cloud_find_python "$PYTHON_REQUEST" "$TARGET_PYTHON" "$BUNDLED")" 
     cloud_die "Python >=3.12 is required"
 }
 cloud_prepare_runtime "$ROOT" "$PYTHON_BIN" "$TARGET_PYTHON"
+if [[ "$ALL" == true || ",${ONLY}," == *",langgraph,"* || \
+      ",${ONLY}," == *",langgraph/a2a-auto-discovery,"* ]]; then
+    "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph._auto_discovery_tools' ||
+        cloud_die "runtime does not contain the LangGraph A2A auto-discovery tools"
+fi
 
 if [[ "$RUN_MONITORING" == true && -z "$PUSHGATEWAY" ]]; then
     PUSHGATEWAY="$(cloud_derive_pushgateway_address "$SERVER" "$PYTHON_BIN")" ||

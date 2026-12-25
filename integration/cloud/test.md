@@ -4,7 +4,7 @@
 如何判定通过、产物在哪里以及异常时如何清理。
 
 打包、上传、清理选项和日志回传的完整参数见
-[`README-zh.md`](README-zh.md)；15 个 E2E 用例的详细断言和资源说明见
+[`README-zh.md`](README-zh.md)；16 个 E2E 用例的详细断言和资源说明见
 [`../test.md`](../test.md) 及各用例的 `test.md`；监控指标、Pull/Push 步骤见
 [`../monitoring/README-zh.md`](../monitoring/README-zh.md)。
 
@@ -12,9 +12,10 @@
 
 部署包同时包含 `polaris-python-ai` 和配套 `polaris-python` feature wheel，
 默认面向 Linux x86_64、Python 3.12，并内置第三方运行时。部署包不会部署
-Polaris Server。云端默认验证以下 16 项：
+Polaris Server。云端默认验证以下 17 项：
 
 - 15 个连接真实 Polaris 的 AgentScope E2E 用例。
+- 1 个连接真实 Polaris 的 LangGraph A2A 自动搜索 E2E 用例。
 - 1 个 `agentscope/monitoring` 用例，验证 A2A/MCP v2 调用监控的 Push 模式。
 
 目标环境必须满足：
@@ -56,8 +57,9 @@ integration/cloud/dist/polaris-python-ai-cloud-<version>-<commit>[-dirty]-<time>
 构建脚本会构建并校验两个 feature wheel、导出锁定依赖并写入
 `manifest.json`。`manifest.json` 记录目标 Python、目标平台、`default_selection`、
 `monitoring_default_mode`、两个仓库的分支和 commit、wheel 名称等信息。
-`default_only` 保留为兼容字段，值为等价于默认全量的 `agentscope` 选择器；
-`suites` 由 `integration/case_registry.py` 推导为默认 16 项，不在打包脚本中
+`default_only` 保留为兼容字段，值为历史 `agentscope` 选择器；默认全量由
+`default_selection=all` 表示。`suites` 由 `integration/case_registry.py`
+推导为默认 17 项，不在打包脚本中
 重复硬编码。
 核心仓库默认只使用 `../polaris-python`；使用其他 feature worktree 时必须通过
 `--polaris-python-root` 或 `POLARIS_PYTHON_ROOT` 显式指定。
@@ -126,7 +128,7 @@ cd <package>
 ### 统一入口 run-e2e.sh
 
 ```bash
-# 默认执行 15 个 E2E + monitoring Push
+# 默认执行 16 个 E2E + monitoring Push
 ./run-e2e.sh --server <polaris-host>:8091
 
 # 与默认相同
@@ -136,6 +138,11 @@ cd <package>
 ./run-e2e.sh \
   --server <polaris-host>:8091 \
   --only agentscope/a2a-auto-discovery
+
+# 只运行 LangGraph A2A 自动搜索用例
+./run-e2e.sh \
+  --server <polaris-host>:8091 \
+  --only langgraph/a2a-auto-discovery
 
 # 只运行监控（云端固定 Push，默认 mixed）
 ./run-e2e.sh \
@@ -151,10 +158,10 @@ cd <package>
 
 选择规则：
 
-- 不传 `--only` 或传 `--all`：运行 15 个 E2E 和 monitoring，并启用自动
+- 不传 `--only` 或传 `--all`：运行 16 个 E2E 和 monitoring，并启用自动
   fixture 准备。
 - `--only agentscope/monitoring`：只运行监控，不准备普通 E2E fixture。
-- `--only agentscope`：运行全部 15 个 E2E 分组，同时追加 monitoring。
+- `--only agentscope`：运行 15 个 AgentScope E2E 分组，同时追加 monitoring。
 - `--only <其他 E2E 用例或分组>`：只运行匹配的 E2E；监控不会自动加入。
 - `--only` 以逗号分隔；`agentscope/a2a/provider`、`agentscope/a2a/consumer`
   是 `agentscope/a2a` 的子选择器，会运行完整配对验证。
@@ -207,7 +214,7 @@ POLARIS_TOKEN=<optional-sdk-token> \
 
 ## 默认测试清单
 
-`./run-e2e.sh` 默认按以下顺序执行 15 个 E2E 用例，再执行
+`./run-e2e.sh` 默认按以下顺序执行 16 个 E2E 用例，再执行
 `agentscope/monitoring`：
 
 | 顺序 | 用例 | 验证内容 | 自动准备的 fixture | 详细说明 |
@@ -227,10 +234,11 @@ POLARIS_TOKEN=<optional-sdk-token> \
 | 13 | `agentscope/skill/mounted` | 从 AI Agent 服务挂载元数据加载 Skill | `POLARIS_AGENT_SERVICE` | [`../cases/agentscope/skill/mounted/test.md`](../cases/agentscope/skill/mounted/test.md) |
 | 14 | `agentscope/skill/console_agent` | Console Agent 通过 Skill loader/Toolkit 处理 `/skill-list` 和 `/skill <name>` | 已发布 Skill | [`../cases/agentscope/skill/console_agent/test.md`](../cases/agentscope/skill/console_agent/test.md) |
 | 15 | `agentscope/agent_service` | Agent Service `/health`、两次 `/chat` 校验 session，并验证停服后反注册 | 已发布 Skill | [`../cases/agentscope/agent_service/test.md`](../cases/agentscope/agent_service/test.md) |
-| 16 | `agentscope/monitoring` | A2A/MCP v2 七项调用指标云端 Push 验证（默认 `mixed`，8 组/56 样本） | 无（监控运行器自建独占服务） | [`../monitoring/README-zh.md`](../monitoring/README-zh.md) |
+| 16 | `langgraph/a2a-auto-discovery` | 原生协调图验证静态 A2A、关闭开关、动态选人和 AgentScope/LangGraph Provider 回包 | 无 | [`../cases/langgraph/a2a-auto-discovery/test.md`](../cases/langgraph/a2a-auto-discovery/test.md) |
+| 17 | `agentscope/monitoring` | A2A/MCP v2 七项调用指标云端 Push 验证（默认 `mixed`，8 组/56 样本） | 无（监控运行器自建独占服务） | [`../monitoring/README-zh.md`](../monitoring/README-zh.md) |
 
 `agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是 `agentscope/a2a`
-分组内的选择器，不在默认 16 项中单独重复执行。各 E2E 用例的具体断言、注册资源
+分组内的选择器，不在默认 17 项中单独重复执行。各 E2E 用例的具体断言、注册资源
 和清理边界以对应 `test.md` 为准。
 
 ## Fixture 准备与生命周期
@@ -273,7 +281,7 @@ feature 明细时严格校验 `disabled_tool`，若服务端只返回契约身�
 
 `./run-e2e.sh` 的实际执行顺序：
 
-1. 解析参数并确定选择集合。未指定 `--only` 或指定 `--all` 时选择全部 16 项；
+1. 解析参数并确定选择集合。未指定 `--only` 或指定 `--all` 时选择全部 17 项；
    指定 `--only` 时拆分逗号列表并判断是否运行 E2E、是否运行监控。
 2. 校验 `--server`、namespace（不能为 `default`）、Pushgateway 地址格式和运行 ID。
    根据 `manifest.json` 选择包内 Python 运行时；源码包模式会在首次运行时安装依赖。

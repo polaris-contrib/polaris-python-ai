@@ -318,6 +318,14 @@ Polaris 实例。Resolver 只选择对应 graph 的健康、未隔离实例，�
 `POLARIS_SERVER_ADDRESS`、`POLARIS_TOKEN`、`POLARIS_SERVICE_TOKEN` 和
 `POLARIS_NAMESPACE` 作为回退。
 
+### LangGraph A2A 自动搜索
+
+安装 `polaris-python-ai[langgraph,a2a]`，确保 `langgraph-prebuilt>=1.0.2`，
+再设置 `POLARIS_AI_LANGGRAPH_A2A_AUTO_DISCOVERY_ENABLED=true`。
+适配器在当前 Polaris 命名空间提供 `discover_agents` 和 `invoke_agent`。
+参考协调图优先派发已配置的静态目标，动态候选仅在本轮图运行中有效。
+[运行示例与配置](examples/langgraph/a2a-auto-discovery/README-zh.md)
+
 ## 验证
 
 ```bash
@@ -326,6 +334,7 @@ uv build
 ./integration/verify.sh
 ./integration/verify.sh --only agentscope/a2a/skill
 ./integration/verify.sh --only agentscope/mcp
+./integration/verify.sh --only langgraph/a2a-auto-discovery
 ./integration/verify_e2e.sh --only agentscope/a2a
 ```
 

@@ -2,11 +2,12 @@
 
 [English](README.md)
 
-这套脚本把本地 SDK、示例和集成验证打成自包含部署包，上传到测试环境后连接
-真实 Polaris 完成两套云端验证：
+这套脚本把当前 checkout 的本地 SDK、示例和集成验证打成自包含部署包，
+上传到测试环境后连接真实 Polaris 完成两套云端验证：
 
-- `run-e2e.sh`：统一云端入口。默认运行全部 AgentScope E2E 用例，并包含
-  `agentscope/monitoring` 监控验证；监控在云端默认使用 Push 模式。
+- `run-e2e.sh`：统一云端入口。默认运行全部 16 个 E2E 用例（含
+  `langgraph/a2a-auto-discovery`），并包含 `agentscope/monitoring` 监控验证；
+  监控在云端默认使用 Push 模式。
 - `run-monitoring-e2e.sh`：A2A/MCP v2 调用监控 Push 验证。注册确定性的
   Agent 与 MCP Provider，经回环中继把批次推送到真实 Pushgateway，校验批次接收结果
   与七项指标。
@@ -17,7 +18,7 @@
 目录查询、按 token 过滤可见服务，以及选中服务的一次性实例查询；否则场景会
 明确失败，不会回退到离线 Stub。
 
-完整云端测试流程、默认 16 项用例、fixture 生命周期、判定标准和异常清理见
+完整云端测试流程、默认 17 项用例、fixture 生命周期、判定标准和异常清理见
 部署包内（与仓库路径相同）的 `integration/cloud/test.md`。本文档重点说明
 打包、上传、运行选项、资源清理和日志回传。
 
@@ -51,6 +52,7 @@ integration/cloud/dist/polaris-python-ai-cloud-<version>-<commit>[-dirty]-<time>
 
 - `polaris.api.agent_discovery`、目录 flow 和模型。
 - `polaris_ai.a2a.auto_discovery`、链路上下文和 AgentScope 工具中间件。
+- `polaris_ai.langgraph.auto_discovery` 及原生 LangGraph 工具。
 - Core v2 监控 reporter、Prometheus 插件和配置。
 - `polaris_ai.monitoring`、`metrics`、A2A/MCP observation。
 
@@ -147,8 +149,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
 
 ## 云端运行
 
-默认运行全部用例（15 个 AgentScope E2E 用例 + `agentscope/monitoring` 监控
-Push 验证）：
+默认运行全部用例（15 个 AgentScope 和 1 个 LangGraph E2E 用例 +
+`agentscope/monitoring` 监控 Push 验证）：
 
 ```bash
 POLARIS_SERVICE_TOKEN=<optional-service-token> \
@@ -251,7 +253,7 @@ POLARIS_E2E_NAMESPACE=polaris-python-integration \
 
 ## 用例总览
 
-`./run-e2e.sh` 默认（以及显式 `--all`）按以下顺序运行 15 个真实 Polaris
+`./run-e2e.sh` 默认（以及显式 `--all`）按以下顺序运行 16 个真实 Polaris
 E2E 用例和 1 个云端 Push 监控用例；E2E 用例在独立子进程中执行并追加
 `--real`。用例的完整断言与资源说明见 [总说明的用例总览](../test.md)
 及每个用例链接的 `test.md`。
@@ -273,11 +275,17 @@ E2E 用例和 1 个云端 Push 监控用例；E2E 用例在独立子进程中执
 | 13 | `agentscope/skill/mounted` | 从 AI Agent 服务挂载元数据加载 Skill | `POLARIS_AGENT_SERVICE` |
 | 14 | `agentscope/skill/console_agent` | Console Agent 加载 Skill 并回答 `/skill-list`、`/skill <name>` | 已发布 Skill |
 | 15 | `agentscope/agent_service` | Agent Service `/health`、多 session `/chat` 与反注册验证 | 已发布 Skill |
-| 16 | `agentscope/monitoring` | A2A/MCP v2 七项调用指标云端 Push 验证（默认 `mixed`，8 组/56 样本） | 无 |
+| 16 | `langgraph/a2a-auto-discovery` | 静态 A2A 调用、动态选人及 AgentScope 和 LangGraph Provider 回包 | 无 |
+| 17 | `agentscope/monitoring` | A2A/MCP v2 七项调用指标云端 Push 验证（默认 `mixed`，8 组/56 样本） | 无 |
+
+单独运行 LangGraph 用例可执行
+`./run-e2e.sh --server <host>:8091 --only langgraph/a2a-auto-discovery`。
+用例自行启动 Provider。请选择能注册测试服务且目录可见的命名空间。
+[LangGraph 验证步骤](../cases/langgraph/a2a-auto-discovery/test.md)
 
 `agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是 `agentscope/a2a`
-分组的子选择器，不在默认 16 项中单独重复执行。各 E2E 用例的详细文档位于
-`integration/cases/agentscope/<case>/test.md`。
+分组的子选择器，不在默认 17 项中单独重复执行。各 E2E 用例的详细文档位于
+`integration/cases/<framework>/<case>/test.md`。
 
 ## 运行产物
 
@@ -409,7 +417,7 @@ Contract，并在运行目录写入 `cleanup-result.json`。它不会删除 name
 
 ### 清理普通 E2E 的远端 Polaris 资源
 
-普通 AgentScope E2E 用例会反注册自己启动的 Provider 实例，但默认保留远端
+普通 E2E 用例会反注册自己启动的 Provider 实例，但默认保留远端
 服务对象；监控验证资源由上一节的 `cleanup-monitoring.sh` 清理。这里的
 `cleanup.sh` 只处理有本次 E2E 运行归属记录的资源。执行前需要先指向本次验证
 的注册中心和 namespace，并进入运行该次 `run-e2e.sh` 的同一解压目录（清理

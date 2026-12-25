@@ -25,8 +25,12 @@
 Polaris gRPC 边界；真实验证连接配置的 Polaris 和 Pushgateway。
 `--retain` 只用于 A2A Provider，成功后保留独立进程并登记 PID，直到 cleanup。
 
-15 个 E2E 用例及 `agentscope/monitoring` 的列表、执行过程、断言、环境变量和
-清理范围见 [`test.md`](test.md)。
+执行 `./integration/verify.sh --only langgraph/a2a-auto-discovery` 可验证 LangGraph
+委派到 AgentScope 和 LangGraph Provider。真实环境通过 `verify_e2e.sh` 使用同一选择器。
+
+16 个 E2E 用例及 `agentscope/monitoring` 的列表、执行过程、断言、环境变量和
+清理范围见
+[`test.md`](test.md) 的“用例总览”。
 
 云端包支持 `run-e2e.sh`（默认运行全部 E2E 用例及 `agentscope/monitoring`
 监控 Push 验证）和独立的 `run-monitoring-e2e.sh`，并打包本地
@@ -40,7 +44,7 @@ Polaris gRPC 边界；真实验证连接配置的 Polaris 和 Pushgateway。
 
 - [`monitoring/`](monitoring/README-zh.md)：基于真实 Polaris 的 A2A/MCP v2
   监控验证；本地默认 Pull，也支持 Push。
-- [`cloud/test.md`](cloud/test.md)：云端默认 16 项验证的执行流程、选择规则、
+- [`cloud/test.md`](cloud/test.md)：云端默认 17 项验证的执行流程、选择规则、
   fixture 生命周期、判定标准和异常清理。
 - [`cloud/`](cloud/README-zh.md)：把两个监控分支打成云端部署包，执行全部
   E2E 用例和默认 Push 的监控验证，并回收日志与清理归属资源。

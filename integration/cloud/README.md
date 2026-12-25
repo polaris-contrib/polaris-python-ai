@@ -2,12 +2,13 @@
 
 [中文](README-zh.md)
 
-These scripts package the local SDK, examples, and integration verification into
-a self-contained bundle for a cloud test host. The bundle supports two
-independent suites:
+These scripts package the current checkouts of the SDKs, examples, and
+integration verification into a self-contained bundle for a cloud test host.
+The bundle supports two independent suites:
 
-- `run-e2e.sh`: unified cloud entrypoint. By default it runs every AgentScope
-  E2E case plus `agentscope/monitoring` in cloud Push mode.
+- `run-e2e.sh`: unified cloud entrypoint. By default it runs all 16 E2E cases
+  (including `langgraph/a2a-auto-discovery`) plus `agentscope/monitoring` in
+  cloud Push mode.
 - `run-monitoring-e2e.sh`: A2A/MCP v2 call monitoring in Push mode registers
   deterministic Agent and MCP endpoints, forwards batches through a loopback
   relay to the Pushgateway, and verifies HTTP 200/202 acceptance plus all seven
@@ -18,7 +19,7 @@ already support AI Agent catalog queries, token-filtered visibility, and
 one-shot instance discovery. Unsupported servers fail explicitly instead of
 falling back to the offline stub.
 
-For the complete cloud test procedure, default 16-case selection, fixture
+For the complete cloud test procedure, default 17-case selection, fixture
 lifecycle, pass criteria, and recovery steps, see `integration/cloud/test.md`
 (Chinese) inside the repository and the extracted deployment package. This
 README focuses on packaging, upload, run options, resource cleanup, and log
@@ -79,8 +80,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
 ./run-e2e.sh --server <polaris-host>:8091
 ```
 
-The default selection is every registered case: all 15 AgentScope E2E cases
-plus `agentscope/monitoring` in Push mode. Monitoring uses
+The default selection is every registered case: all 16 E2E cases (15 AgentScope
+and 1 LangGraph) plus `agentscope/monitoring` in Push mode. Monitoring uses
 `http://<polaris-host>:9091` by default; override it with
 `--pushgateway-address` or `POLARIS_PUSHGATEWAY_ADDRESS`. Use `--only` for a
 comma-separated list or `--all` for the same full selection:
@@ -192,7 +193,7 @@ Useful options:
 
 ## Test Cases
 
-By default, `./run-e2e.sh` (and explicit `--all`) runs the following 15 real
+By default, `./run-e2e.sh` (and explicit `--all`) runs the following 16 real
 Polaris E2E cases in order, followed by the `agentscope/monitoring` Push case.
 Each E2E case runs in its own subprocess with `--real`. See the case overview
 in [integration/test.md](../test.md) and the linked `test.md` for full
@@ -215,12 +216,19 @@ assertions and resource details.
 | 13 | `agentscope/skill/mounted` | Load a mounted Skill from AI Agent service extended metadata | `POLARIS_AGENT_SERVICE` |
 | 14 | `agentscope/skill/console_agent` | Console Agent loads a Skill and answers `/skill-list` and `/skill <name>` | Published Skill |
 | 15 | `agentscope/agent_service` | Agent Service `/health`, multi-session `/chat` and deregistration | Published Skill |
-| 16 | `agentscope/monitoring` | A2A/MCP v2 seven-metric cloud Push verification (default `mixed`, 8 series / 56 samples) | None |
+| 16 | `langgraph/a2a-auto-discovery` | Static A2A calls and dynamic candidate selection across AgentScope and LangGraph Providers | None |
+| 17 | `agentscope/monitoring` | A2A/MCP v2 seven-metric cloud Push verification (default `mixed`, 8 series / 56 samples) | None |
+
+Run only the LangGraph case with
+`./run-e2e.sh --server <host>:8091 --only langgraph/a2a-auto-discovery`.
+The case starts its own Providers. Use a namespace where the test services
+can register and become visible in the AI Agent catalog.
+[LangGraph verification](../cases/langgraph/a2a-auto-discovery/test.md)
 
 `agentscope/a2a/provider` and `agentscope/a2a/consumer` are subselectors of the
 `agentscope/a2a` group and are not duplicated as separate entries in the
-default 16-case list. Per-case documentation lives under
-`integration/cases/agentscope/<case>/test.md`.
+default 17-case list. Per-case documentation lives under
+`integration/cases/<framework>/<case>/test.md`.
 
 ## Results and Logs
 
@@ -355,7 +363,7 @@ provide the same `POLARIS_CONSOLE_TOKEN`, `POLARIS_SERVICE_TOKEN` (or
 
 ### Clean Remote Polaris Resources for Regular E2E
 
-Regular AgentScope E2E cases deregister the Provider instances they start, but
+Regular E2E cases deregister the Provider instances they start, but
 remote service objects remain by default. Monitoring resources are handled by
 `cleanup-monitoring.sh` above. Remote cleanup here only handles resources with
 ownership records from regular E2E runs. Before cleaning, point to the registry

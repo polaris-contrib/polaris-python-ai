@@ -363,6 +363,14 @@ client is reused until the selected URL changes.
 accepts `POLARIS_SERVER_ADDRESS`, `POLARIS_TOKEN`,
 `POLARIS_SERVICE_TOKEN`, and `POLARIS_NAMESPACE` as fallbacks.
 
+### LangGraph A2A auto discovery
+
+Install `polaris-python-ai[langgraph,a2a]` with `langgraph-prebuilt>=1.0.2` and
+set `POLARIS_AI_LANGGRAPH_A2A_AUTO_DISCOVERY_ENABLED=true`. The adapter exposes
+`discover_agents` and `invoke_agent` over the current Polaris namespace.
+The reference coordinator calls configured static targets first and scopes
+dynamic candidates to one graph execution. [Example and configuration](examples/langgraph/a2a-auto-discovery/README.md)
+
 ## Validation
 
 ```bash
@@ -371,6 +379,7 @@ uv build
 ./integration/verify.sh
 ./integration/verify.sh --only agentscope/a2a/skill
 ./integration/verify.sh --only agentscope/mcp
+./integration/verify.sh --only langgraph/a2a-auto-discovery
 ./integration/verify_e2e.sh --only agentscope/a2a
 ```
 

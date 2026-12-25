@@ -130,6 +130,8 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
             "polaris_ai/agentscope/mcp_observation.py": "",
             "polaris_ai/metrics.py": "",
             "polaris_ai/monitoring.py": "",
+            "polaris_ai/langgraph/auto_discovery.py": "",
+            "polaris_ai/langgraph/_auto_discovery_tools.py": "",
         },
     )
     requirements = tmp_path / "requirements.txt"
@@ -138,6 +140,7 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
         "    # via polaris-python-ai\n"
         "a2a-sdk==1.3.0\n"
         "agentscope==2.0.11\n"
+        "langgraph==1.2.20\n"
         "psutil==7.2.2\n",
         encoding="utf-8",
     )
@@ -196,6 +199,9 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
         "polaris-python-ai-cloud-test/examples/agentscope/monitoring/provider.py",
         "polaris-python-ai-cloud-test/integration/monitoring/run.py",
         "polaris-python-ai-cloud-test/integration/monitoring/run-cloud-push.sh",
+        "polaris-python-ai-cloud-test/examples/langgraph/a2a-auto-discovery/coordinator/main.py",
+        "polaris-python-ai-cloud-test/examples/langgraph/a2a-auto-discovery/provider/main.py",
+        "polaris-python-ai-cloud-test/integration/cases/langgraph/a2a-auto-discovery/test.md",
         "polaris-python-ai-cloud-test/wheels/polaris_python-0.1.0-py3-none-any.whl",
         "polaris-python-ai-cloud-test/wheels/polaris_python_ai-0.0.1.dev0-py3-none-any.whl",
     }
@@ -206,7 +212,7 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
     assert manifest["monitoring_default_mode"] == "push"
     assert manifest["monitoring_entrypoint"] == "run-monitoring-e2e.sh"
     assert manifest["suites"] == list(DEFAULT_CLOUD_CASES)
-    assert len(manifest["suites"]) == 16
+    assert len(manifest["suites"]) == 17
     assert manifest["polaris_python_ai"]["git_branch"]
     assert manifest["polaris_python_ai"]["git_commit"] != "unknown"
     assert manifest["polaris_python"]["version"] == "0.1.0"
@@ -215,6 +221,7 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
     assert "../polaris-python" not in packaged_requirements
     assert str(REPO) not in packaged_requirements
     assert "a2a-sdk==1.3.0" in packaged_requirements
+    assert "langgraph==1.2.20" in packaged_requirements
     assert not any(
         "/.logs/" in name
         or "/.runtime/" in name
@@ -247,6 +254,8 @@ def staged_runtime(root: Path):
         "polaris_ai/agentscope/mcp_observation.py",
         "polaris_ai/metrics.py",
         "polaris_ai/monitoring.py",
+        "polaris_ai/langgraph/__init__.py",
+        "polaris_ai/langgraph/_auto_discovery_tools.py",
     ):
         path = runtime / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -661,6 +670,7 @@ def test_cloud_runner_all_prepares_and_cleans_up_fixtures(tmp_path):
         ("agentscope/a2a/provider", False),
         ("agentscope/mcp/agent", False),
         ("agentscope/a2a-auto-discovery", False),
+        ("langgraph/a2a-auto-discovery", False),
     ],
 )
 def test_cloud_runner_auto_prepares_only_for_fixture_cases(tmp_path, only, expected):

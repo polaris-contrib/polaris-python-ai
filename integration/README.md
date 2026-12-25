@@ -29,7 +29,11 @@ the configured Polaris and Pushgateway endpoints.
 `--retain` is limited to the A2A Provider case; a successful real verification
 keeps the recorded Provider process running until cleanup.
 
-See [`test.md`](test.md) for the 15 E2E cases plus `agentscope/monitoring`,
+Run `./integration/verify.sh --only langgraph/a2a-auto-discovery` to check
+LangGraph delegation to AgentScope and LangGraph Providers. Use the same
+selector with `verify_e2e.sh` to connect to a real registry.
+
+See [`test.md`](test.md) for the 16 E2E cases plus `agentscope/monitoring`,
 execution steps, assertions, environment variables, artifacts and cleanup scope.
 
 Cloud packages support `run-e2e.sh` (by default all E2E cases plus
@@ -47,7 +51,7 @@ Verification, log and cleanup automation runs exclusively from `integration/`.
 - [`monitoring/`](monitoring/README.md): real-Polaris A2A/MCP v2 monitoring
   verification; local default is Pull, with optional Push.
 - [`cloud/test.md`](cloud/test.md): complete cloud test procedure for the
-  default 16-case selection, fixture lifecycle, pass criteria and recovery.
+  default 17-case selection, fixture lifecycle, pass criteria and recovery.
 - [`cloud/`](cloud/README.md): packages both monitoring branches for cloud
   Push monitoring verification and the full E2E suite, log collection, and
   owned-resource cleanup.

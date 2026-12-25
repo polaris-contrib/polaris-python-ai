@@ -165,6 +165,14 @@ for relative in \
     [[ -f "${REPO_ROOT}/${relative}" ]] ||
         die "polaris-python-ai monitoring source is missing: ${relative}"
 done
+for relative in \
+    src/polaris_ai/langgraph/auto_discovery.py \
+    src/polaris_ai/langgraph/_auto_discovery_tools.py \
+    examples/langgraph/a2a-auto-discovery/coordinator/main.py \
+    examples/langgraph/a2a-auto-discovery/provider/main.py \
+    integration/cases/langgraph/a2a-auto-discovery/test.md; do
+    [[ -f "${REPO_ROOT}/${relative}" ]] || die "LangGraph auto-discovery file is missing: ${relative}"
+done
 command -v python3 >/dev/null 2>&1 || die "python3 is required to build the deployment package"
 
 if [[ -n "$REQUIREMENTS_OVERRIDE" ]]; then
@@ -382,6 +390,8 @@ required = {
         "polaris_ai/agentscope/mcp_observation.py",
         "polaris_ai/metrics.py",
         "polaris_ai/monitoring.py",
+        "polaris_ai/langgraph/auto_discovery.py",
+        "polaris_ai/langgraph/_auto_discovery_tools.py",
     },
 }
 missing = []
@@ -405,6 +415,7 @@ else
         --project "$REPO_ROOT" \
         --locked \
         --extra mcp \
+        --extra langgraph \
         --group dev \
         --no-emit-project \
         --no-editable \
@@ -497,7 +508,10 @@ if [[ "$BUNDLE_RUNTIME" == true ]]; then
         polaris_ai/agentscope/auto_discovery.py \
         polaris_ai/agentscope/mcp_observation.py \
         polaris_ai/metrics.py \
-        polaris_ai/monitoring.py; do
+        polaris_ai/monitoring.py \
+        polaris_ai/langgraph/auto_discovery.py \
+        polaris_ai/langgraph/_auto_discovery_tools.py \
+        langgraph/prebuilt/tool_node.py; do
         [[ -f "${STAGE_DIR}/runtime/${relative}" ]] ||
             die "bundled runtime is missing ${relative}"
     done
@@ -615,7 +629,7 @@ Upload:
 On the cloud host:
   tar xzf $(basename "$ARCHIVE")
   cd ${PACKAGE_NAME}
-  # Default: all AgentScope E2E cases + agentscope/monitoring in Push mode.
+  # Default: all E2E cases + agentscope/monitoring in Push mode.
   ./run-e2e.sh --server <polaris-host>:8091
   # Monitoring-only run (Push gateways default to http://<polaris-host>:9091):
   ./run-monitoring-e2e.sh --server <polaris-host>:8091

@@ -13,7 +13,7 @@
 # CONDITIONS OF ANY KIND, either express or implied. See the License for the
 # specific language governing permissions and limitations under the License.
 
-"""Run, inspect and clean AgentScope integration cases."""
+"""Run, inspect and clean AI SDK integration cases."""
 
 import argparse
 import json
@@ -68,11 +68,14 @@ VERIFIERS = {
     "agentscope/runtime": ["--demo", "runtime"],
     "agentscope/runtime/multi_agent": ["--demo", "runtime-multi"],
     "agentscope/agent_service": ["--demo", "agent-service"],
+    "langgraph/a2a-auto-discovery": ["--demo", "langgraph-auto-discovery"],
 }
 INTEGRATION_ONLY_VERIFIERS = {"agentscope/a2a/dynamic_skill"}
 GROUPS = {
     "": list(DEFAULT_E2E_CASES),
-    "agentscope": list(DEFAULT_E2E_CASES),
+    "agentscope": [
+        case for case in DEFAULT_E2E_CASES if case.startswith("agentscope/")
+    ],
     "agentscope/a2a": [
         "agentscope/a2a",
         "agentscope/a2a/provider",
@@ -90,6 +93,7 @@ GROUPS = {
         "agentscope/skill/mounted",
         "agentscope/skill/console_agent",
     ],
+    "langgraph": ["langgraph/a2a-auto-discovery"],
 }
 REAL_VERIFIERS = {name: [*arguments, "--real"] for name, arguments in VERIFIERS.items()}
 REAL_GROUPS = GROUPS

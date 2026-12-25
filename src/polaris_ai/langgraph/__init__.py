@@ -16,7 +16,10 @@
 """Polaris registration, discovery, and RemoteGraph routing for LangGraph."""
 
 from polaris_ai._version import __version__
+
+from .auto_discovery import PolarisLangGraphAutoDiscovery, TurnContext
 from .config import (
+    PolarisLangGraphA2AAutoDiscoveryConfig,
     PolarisLangGraphConfig,
     PolarisLangGraphDiscoveryConfig,
     PolarisLangGraphRegistryConfig,
@@ -38,6 +41,8 @@ __all__ = [
     "LangGraphEndpoint",
     "LangGraphEndpointNotFoundError",
     "LangGraphTransport",
+    "PolarisLangGraphA2AAutoDiscoveryConfig",
+    "PolarisLangGraphAutoDiscovery",
     "PolarisLangGraphConfig",
     "PolarisLangGraphContext",
     "PolarisLangGraphDiscoveryConfig",
@@ -46,5 +51,6 @@ __all__ = [
     "PolarisLangGraphResolver",
     "PolarisRemoteGraph",
     "RegisteredInstance",
+    "TurnContext",
     "__version__",
 ]

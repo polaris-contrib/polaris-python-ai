@@ -39,7 +39,10 @@ REPO = Path(__file__).resolve().parents[1]
 
 def test_default_case_registry_matches_runner_and_cloud_manifest_order():
     assert manager.GROUPS[""] == list(DEFAULT_E2E_CASES)
-    assert manager.GROUPS["agentscope"] == list(DEFAULT_E2E_CASES)
+    assert manager.GROUPS["agentscope"] == [
+        case for case in DEFAULT_E2E_CASES if case.startswith("agentscope/")
+    ]
+    assert manager.GROUPS["langgraph"] == ["langgraph/a2a-auto-discovery"]
     assert DEFAULT_CLOUD_CASES == DEFAULT_E2E_CASES + ("agentscope/monitoring",)
 
 
