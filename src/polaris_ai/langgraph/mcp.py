@@ -45,7 +45,7 @@ except ImportError as error:
         "Install polaris-python-ai[langgraph,langgraph-mcp] to use Polaris MCP tools."
     ) from error
 
-from polaris.pkg.model.error import SDKError
+from polaris.pkg.model.error import SDKError, ServerCode
 from polaris.pkg.model.service import InstanceType, RetStatus
 
 from polaris_ai._async import await_completion, drain_task
@@ -474,11 +474,36 @@ class PolarisLangGraphMCPClient:
         if self._polaris is not None:
             self._polaris._check_open()
 
+    async def _wait_for_service(self):
+        """Wait for a newly registered MCP service to become discoverable."""
+        deadline = asyncio.get_running_loop().time() + self._timeout
+        last_error = None
+        while True:
+            try:
+                candidates = await self._pool.resolver.async_candidates(self.name)
+            except SDKError as error:
+                if error.server_code not in (
+                    ServerCode.NotFoundResource, ServerCode.NotFoundService,
+                ):
+                    raise
+                last_error = error
+                candidates = []
+            if candidates:
+                return
+            if asyncio.get_running_loop().time() >= deadline:
+                if last_error is not None:
+                    raise last_error
+                raise LookupError(
+                    f"MCP service did not appear: {self._polaris.namespace}/{self.name}",
+                )
+            await asyncio.sleep(0.2)
+
     async def _start(self):
         async with self._start_lock:
             self._check_open()
             if not self._started:
                 if self._pool is not None:
+                    await self._wait_for_service()
                     await self._pool.start()
                     if self._idle_timeout:
                         self._idle_task = asyncio.create_task(self._recycle_idle())
