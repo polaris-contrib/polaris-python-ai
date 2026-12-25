@@ -31,7 +31,15 @@ DEFAULT_E2E_CASES = (
     "agentscope/skill/mounted",
     "agentscope/skill/console_agent",
     "agentscope/agent_service",
+    "langgraph/a2a",
     "langgraph/a2a-auto-discovery",
+    "langgraph/remote_graph",
+    "langgraph/mcp",
+    "langgraph/mcp/agent",
+    "langgraph/skill/published",
+    "langgraph/skill/mounted",
+    "langgraph/skill/console_agent",
+    "langgraph/a2a/agentcard",
 )
 
 MONITORING_CASE = "agentscope/monitoring"

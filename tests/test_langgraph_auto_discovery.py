@@ -226,6 +226,48 @@ async def test_whole_batch_and_raw_arguments_are_rejected_before_dispatch(discov
 
 
 @async_test
+async def test_composed_tool_node_routes_native_and_a2a_calls(discovery_context, transport):
+    from langchain_core.tools import tool
+
+    from polaris_ai.langgraph import PolarisLangGraphTools
+
+    polaris, core, _, _ = discovery_context
+    calls = []
+
+    @tool
+    async def local_echo(text: str) -> str:
+        """Echo accepted local tool input."""
+        calls.append(text)
+        return text
+
+    with PolarisLangGraphAutoDiscovery(polaris, CONFIG) as discovery:
+        tools = PolarisLangGraphTools(discovery=discovery)
+        graph = tool_graph(tools.tool_node)
+        with discovery.turn(MESSAGE, mcp_tools=(local_echo,)) as turn:
+            responses = await run_tools(
+                graph, turn, call("discover_agents", "catalog", query=MESSAGE),
+                call("local_echo", "local", text="mixed"),
+            )
+            assert [msg.status for msg in responses] == ["error", "error"]
+            assert calls == [] and not core.calls
+            responses = await run_tools(graph, turn, call("local_echo", "local", text="ok"))
+            assert responses[-1].content == "ok"
+            [candidates] = await run_tools(graph, turn, call("discover_agents", "search", query=MESSAGE))
+            candidate = next(
+                row for row in json.loads(candidates.content)["candidates"]
+                if row["name"] == "billing-refunds"
+            )
+            [reply] = await run_tools(
+                graph, turn,
+                call("invoke_agent", "delegate", candidate_id=candidate["candidate_id"], task=MESSAGE),
+            )
+            assert json.loads(reply.content)["status"] == "completed"
+        assert calls == ["ok"]
+        assert core.calls == [("catalog", "ns"), ("instances", "ns", "billing-refunds")]
+        assert len(transport) == 1
+
+
+@async_test
 async def test_candidate_isolation_refresh_and_closure(discovery_context, transport):
     polaris, core, _, _ = discovery_context
     with PolarisLangGraphAutoDiscovery(polaris, CONFIG) as discovery:

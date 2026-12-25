@@ -24,8 +24,8 @@ from pathlib import Path
 
 import pytest
 import yaml
-from polaris_ai import __version__ as runtime_version
 
+from polaris_ai import __version__ as runtime_version
 
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT_WORKFLOW = ROOT / ".github/workflows/python-snapshot.yaml"
@@ -87,25 +87,17 @@ def test_project_uses_one_distribution_and_one_version_source():
 def test_optional_frameworks_are_installed_through_extras():
     project = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     extras = project["project"]["optional-dependencies"]
-    assert extras == {
-        "a2a": ["a2a-sdk>=1.2.3,<2"],
-        "agentscope": [
-            "a2a-sdk>=1.2.3,<2",
-            "agentscope>=2.0.10,<3",
-        ],
-        "langgraph": ["langgraph>=1.0,<2"],
-        "mcp": [
-            "a2a-sdk>=1.2.3,<2",
-            "agentscope>=2.0.10,<3",
-            "mcp>=2,<3",
-        ],
-        "all": [
-            "a2a-sdk>=1.2.3,<2",
-            "agentscope>=2.0.10,<3",
-            "langgraph>=1.0,<2",
-            "mcp>=2,<3",
-        ],
+    assert extras["langgraph"] == ["langgraph>=1.0,<2"]
+    assert extras["a2a"] == ["a2a-sdk>=1.2.3,<2"]
+    assert extras["agentscope"] == ["a2a-sdk>=1.2.3,<2", "agentscope>=2.0.10,<3"]
+    assert extras["mcp"] == [*extras["agentscope"], "mcp>=2,<3"]
+    assert "mcp>=2.3,<3" in extras["langgraph-mcp"]
+    assert "python-frontmatter>=1,<2" in extras["langgraph-skill"]
+    required = {
+        dependency for extra in ("langgraph", "langgraph-mcp", "langgraph-skill", "agentscope")
+        for dependency in extras[extra]
     }
+    assert set(extras["all"]) == required
 
 
 def test_snapshot_triggers_on_main_relevant_changes_and_checks_dev_version():
@@ -171,6 +163,12 @@ def test_testing_checks_one_lockfile_and_one_wheel():
     package_steps = config["jobs"]["package"]["steps"]
     build = next(step for step in package_steps if step["name"] == "Build AI distributions")
     assert build["run"] == "uv build"
+    langgraph = next(
+        step for step in package_steps
+        if step["name"] == "Verify LangGraph wheel extras without AgentScope"
+    )
+    assert 'for variant in base mcp skill a2a combined' in langgraph["run"]
+    assert 'find_spec("agentscope") is None' in langgraph["run"]
     install_wheel = next(
         step for step in package_steps if step["name"] == "Install verified wheel"
     )

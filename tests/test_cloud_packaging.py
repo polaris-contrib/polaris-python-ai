@@ -132,6 +132,14 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
             "polaris_ai/monitoring.py": "",
             "polaris_ai/langgraph/auto_discovery.py": "",
             "polaris_ai/langgraph/_auto_discovery_tools.py": "",
+            "polaris_ai/langgraph/mcp.py": "",
+            "polaris_ai/langgraph/skill.py": "",
+            "polaris_ai/langgraph/tools.py": "",
+            "polaris_ai/langgraph/a2a.py": "",
+            "polaris_ai/a2a/cards.py": "",
+            "polaris_ai/_mcp.py": "",
+            "polaris_ai/_mcp_observation.py": "",
+            "polaris_ai/_skill.py": "",
         },
     )
     requirements = tmp_path / "requirements.txt"
@@ -199,9 +207,15 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
         "polaris-python-ai-cloud-test/examples/agentscope/monitoring/provider.py",
         "polaris-python-ai-cloud-test/integration/monitoring/run.py",
         "polaris-python-ai-cloud-test/integration/monitoring/run-cloud-push.sh",
+        "polaris-python-ai-cloud-test/examples/langgraph/a2a/provider/main.py",
+        "polaris-python-ai-cloud-test/examples/langgraph/a2a/consumer/main.py",
         "polaris-python-ai-cloud-test/examples/langgraph/a2a-auto-discovery/coordinator/main.py",
         "polaris-python-ai-cloud-test/examples/langgraph/a2a-auto-discovery/provider/main.py",
+        "polaris-python-ai-cloud-test/examples/langgraph/remote_graph/provider/main.py",
+        "polaris-python-ai-cloud-test/examples/langgraph/remote_graph/consumer/main.py",
+        "polaris-python-ai-cloud-test/integration/cases/langgraph/a2a/test.md",
         "polaris-python-ai-cloud-test/integration/cases/langgraph/a2a-auto-discovery/test.md",
+        "polaris-python-ai-cloud-test/integration/cases/langgraph/remote_graph/test.md",
         "polaris-python-ai-cloud-test/wheels/polaris_python-0.1.0-py3-none-any.whl",
         "polaris-python-ai-cloud-test/wheels/polaris_python_ai-0.0.1.dev0-py3-none-any.whl",
     }
@@ -212,7 +226,7 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
     assert manifest["monitoring_default_mode"] == "push"
     assert manifest["monitoring_entrypoint"] == "run-monitoring-e2e.sh"
     assert manifest["suites"] == list(DEFAULT_CLOUD_CASES)
-    assert len(manifest["suites"]) == 17
+    assert len(manifest["suites"]) == len(DEFAULT_CLOUD_CASES)
     assert manifest["polaris_python_ai"]["git_branch"]
     assert manifest["polaris_python_ai"]["git_commit"] != "unknown"
     assert manifest["polaris_python"]["version"] == "0.1.0"
@@ -256,6 +270,10 @@ def staged_runtime(root: Path):
         "polaris_ai/monitoring.py",
         "polaris_ai/langgraph/__init__.py",
         "polaris_ai/langgraph/_auto_discovery_tools.py",
+        "polaris_ai/langgraph/mcp.py",
+        "polaris_ai/langgraph/skill.py",
+        "polaris_ai/langgraph/tools.py",
+        "polaris_ai/langgraph/a2a.py",
     ):
         path = runtime / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -670,7 +688,14 @@ def test_cloud_runner_all_prepares_and_cleans_up_fixtures(tmp_path):
         ("agentscope/a2a/provider", False),
         ("agentscope/mcp/agent", False),
         ("agentscope/a2a-auto-discovery", False),
+        ("langgraph/a2a", True),
         ("langgraph/a2a-auto-discovery", False),
+        ("langgraph/a2a/agentcard", True),
+        ("langgraph/mcp", True),
+        ("langgraph/mcp/agent", False),
+        ("langgraph/skill", True),
+        ("langgraph/skill/mounted", True),
+        ("langgraph/remote_graph", False),
     ],
 )
 def test_cloud_runner_auto_prepares_only_for_fixture_cases(tmp_path, only, expected):

@@ -23,13 +23,13 @@ import time
 from threading import RLock
 
 from polaris.pkg.model.service import (
+    Instance,
     RetStatus,
     ServiceCallResult,
     ServiceInfo,
 )
 
 from polaris_ai.log import get_ai_logger
-
 
 AI_COUNTERS = (
     "a2a_discovery_total",
@@ -220,6 +220,7 @@ class PolarisCallReporter:
         delay_ns: int | None = None,
         started_ns: int | None = None,
         ret_status: int | None = None,
+        called_instance: Instance | None = None,
     ):
         if not service or not host:
             return None
@@ -238,6 +239,7 @@ class PolarisCallReporter:
         if completed_at is None:
             completed_at = time.time()
         return ServiceCallResult(
+            called_instance=called_instance,
             ret_status=status,
             ret_code=ret_code,
             delay=delay_ms,
@@ -413,6 +415,7 @@ class PolarisCallReporter:
         delay_ns: int | None = None,
         started_ns: int | None = None,
         ret_status: int | None = None,
+        called_instance: Instance | None = None,
     ):
         result = self._build_result(
             service=service,
@@ -430,6 +433,7 @@ class PolarisCallReporter:
             delay_ns=delay_ns,
             started_ns=started_ns,
             ret_status=ret_status,
+            called_instance=called_instance,
         )
         self.submit(result)
 

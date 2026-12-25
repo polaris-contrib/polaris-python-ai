@@ -15,6 +15,8 @@
 
 """Polaris registration, discovery, and RemoteGraph routing for LangGraph."""
 
+from importlib import import_module
+
 from polaris_ai._version import __version__
 
 from .auto_discovery import PolarisLangGraphAutoDiscovery, TurnContext
@@ -45,6 +47,10 @@ __all__ = [
     "PolarisLangGraphAutoDiscovery",
     "PolarisLangGraphConfig",
     "PolarisLangGraphContext",
+    "PolarisLangGraphMCPClient",
+    "PolarisLangGraphSkillLoader",
+    "PolarisLangGraphTools",
+    "PolarisSkillSnapshot",
     "PolarisLangGraphDiscoveryConfig",
     "PolarisLangGraphRegistrar",
     "PolarisLangGraphRegistryConfig",
@@ -52,5 +58,22 @@ __all__ = [
     "PolarisRemoteGraph",
     "RegisteredInstance",
     "TurnContext",
+    "create_langgraph_a2a_app",
     "__version__",
 ]
+
+
+def __getattr__(name: str):
+    if name == "PolarisLangGraphMCPClient":
+        module = ".mcp"
+    elif name in ("PolarisLangGraphSkillLoader", "PolarisSkillSnapshot"):
+        module = ".skill"
+    elif name == "PolarisLangGraphTools":
+        module = ".tools"
+    elif name == "create_langgraph_a2a_app":
+        module = ".a2a"
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module, __name__), name)
+    globals()[name] = value
+    return value

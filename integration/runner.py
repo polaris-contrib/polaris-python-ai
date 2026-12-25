@@ -35,13 +35,13 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parents[1] / "src"),
     str(Path(__file__).resolve().parents[1]),
 ]
+from integration.case_registry import DEFAULT_E2E_CASES  # noqa: E402
 from integration.support import (  # noqa: E402,F401
     e2e_namespace,
     new_run_directory,
     registry_identity,
     track_process,
 )
-from integration.case_registry import DEFAULT_E2E_CASES  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 INTEGRATION = Path(__file__).resolve().parent
@@ -68,9 +68,21 @@ VERIFIERS = {
     "agentscope/runtime": ["--demo", "runtime"],
     "agentscope/runtime/multi_agent": ["--demo", "runtime-multi"],
     "agentscope/agent_service": ["--demo", "agent-service"],
+    "langgraph/a2a": ["--demo", "langgraph-a2a"],
+    "langgraph/a2a/provider": ["--demo", "langgraph-a2a"],
+    "langgraph/a2a/consumer": ["--demo", "langgraph-a2a"],
     "langgraph/a2a-auto-discovery": ["--demo", "langgraph-auto-discovery"],
+    "langgraph/remote_graph": ["--demo", "langgraph-remote-graph"],
+    "langgraph/mcp": ["--demo", "langgraph-mcp"],
+    "langgraph/mcp/agent": ["--demo", "langgraph-mcp-agent"],
+    "langgraph/skill/published": ["--demo", "langgraph-published"],
+    "langgraph/skill/mounted": ["--demo", "langgraph-mounted"],
+    "langgraph/skill/console_agent": ["--demo", "langgraph-skill-console"],
+    "langgraph/a2a/agentcard": ["--demo", "langgraph-agentcard"],
 }
-INTEGRATION_ONLY_VERIFIERS = {"agentscope/a2a/dynamic_skill"}
+INTEGRATION_ONLY_VERIFIERS = {
+    "agentscope/a2a/dynamic_skill", "langgraph/a2a/agentcard",
+}
 GROUPS = {
     "": list(DEFAULT_E2E_CASES),
     "agentscope": [
@@ -93,7 +105,17 @@ GROUPS = {
         "agentscope/skill/mounted",
         "agentscope/skill/console_agent",
     ],
-    "langgraph": ["langgraph/a2a-auto-discovery"],
+    "langgraph": [
+        case for case in DEFAULT_E2E_CASES if case.startswith("langgraph/")
+    ],
+    "langgraph/a2a": [
+        "langgraph/a2a", "langgraph/a2a/provider", "langgraph/a2a/consumer",
+        "langgraph/a2a/agentcard",
+    ],
+    "langgraph/mcp": ["langgraph/mcp", "langgraph/mcp/agent"],
+    "langgraph/skill": [
+        "langgraph/skill/published", "langgraph/skill/mounted", "langgraph/skill/console_agent",
+    ],
 }
 REAL_VERIFIERS = {name: [*arguments, "--real"] for name, arguments in VERIFIERS.items()}
 REAL_GROUPS = GROUPS

@@ -44,6 +44,8 @@ class TurnContext:
     static_target: StaticAgentTarget | None
     chain: A2AChainContext
     run: AutoDiscoveryRun | None = field(repr=False)
+    skill_snapshot: Any = field(default=None, repr=False)
+    mcp_tools: tuple = field(default=(), repr=False)
 
 
 class PolarisLangGraphAutoDiscovery:
@@ -121,6 +123,8 @@ class PolarisLangGraphAutoDiscovery:
         caller_key: str = "",
         deadline: float | None = None,
         identity_provider: Callable[[], tuple[str, str]] | None = None,
+        skill_snapshot=None,
+        mcp_tools=(),
     ) -> Iterator[TurnContext]:
         """Bind the original task and authenticated identity to a single execution.
 
@@ -165,7 +169,7 @@ class PolarisLangGraphAutoDiscovery:
                     deadline=deadline,
                     credential_validator=credentials_current,
                 )
-            turn = TurnContext(task, static_target, chain, run)
+            turn = TurnContext(task, static_target, chain, run, skill_snapshot, tuple(mcp_tools))
             if run is not None:
                 self._turns[run] = turn
         try:
