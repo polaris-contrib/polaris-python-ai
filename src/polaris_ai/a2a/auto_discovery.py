@@ -523,7 +523,6 @@ def _score_candidate(features: _QueryFeatures, service: _CatalogService) -> int:
     skill_or_tag_groups = tuple(
         (item, _text_words(item)) for item in skill_names + tags
     )
-    exact_targets = (name,) + skill_names + tags
     if query == name or query in skill_names or query in tags:
         return 1000
     if (_bounded_text_in_text(query, name)

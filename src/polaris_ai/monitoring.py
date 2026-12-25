@@ -87,6 +87,7 @@ def require_v2_monitoring_support():
     """
     try:
         from polaris.pkg.config.stat_reporter import PrometheusConfig
+        from polaris.pkg.model.service import ServiceCallResult
         from polaris.plugin.stat_reporter import v2
     except ImportError as error:
         raise RuntimeError(
@@ -101,12 +102,18 @@ def require_v2_monitoring_support():
     missing_fields = [
         name for name in ("report_version", "interval") if name not in parameters
     ]
-    if missing_constants or missing_fields:
+    result_parameters = inspect.signature(ServiceCallResult).parameters
+    missing_result_fields = [
+        name for name in ("tool_name", "http_status", "completed_at", "delay_ns")
+        if name not in result_parameters
+    ]
+    if missing_constants or missing_fields or missing_result_fields:
         raise RuntimeError(
             "Polaris v2 call monitoring requires the paired polaris-python "
             "feature build; missing "
             f"constants={missing_constants or 'none'} "
-            f"PrometheusConfig fields={missing_fields or 'none'}",
+            f"PrometheusConfig fields={missing_fields or 'none'} "
+            f"ServiceCallResult fields={missing_result_fields or 'none'}",
         )
     return v2.V2_METRICS, v2.V2_PULL_LABELS, v2.V2_PUSH_LABELS
 

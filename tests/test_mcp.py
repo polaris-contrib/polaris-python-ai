@@ -310,13 +310,62 @@ class MCPTests(IsolatedAsyncioTestCase):
             resolver = PolarisMCPResolver(
                 FakeContext(FakeEngine()), client_factory=FakeClient,
             )
-            resolver.create_reporter = lambda: reporter
-            pool = PolarisMCPClientPool(resolver, "search-mcp", filter_contract=False)
+            resolver.create_reporter = lambda: self.fail("explicit reporter was discarded")
+            pool = PolarisMCPClientPool(
+                resolver, "search-mcp", filter_contract=False, reporter=reporter,
+            )
             await pool.start()
             self.assertEqual(2, len(pool.clients))
             self.assertEqual(1, len({id(client.kwargs["reporter"])
                                      for client in pool.clients}))
             await pool.close()
+        self.assertFalse(reporter.closed)
+
+    async def test_pool_closes_owned_reporter(self):
+        class SharedReporter:
+            def __init__(self):
+                self.closed = False
+
+            def close(self, timeout=1.0):
+                self.closed = True
+                return True
+
+        reporter = SharedReporter()
+        consumer = FakeConsumer([instance()])
+        with patch("polaris_ai.agentscope.mcp.ConsumerAPI", return_value=consumer):
+            resolver = PolarisMCPResolver(
+                FakeContext(FakeEngine()), client_factory=FakeClient,
+            )
+            resolver.create_reporter = lambda: reporter
+            pool = PolarisMCPClientPool(resolver, "search-mcp", filter_contract=False)
+            await pool.start()
+            await pool.close()
+        self.assertTrue(reporter.closed)
+
+    async def test_pool_start_failure_closes_owned_reporter(self):
+        class SharedReporter:
+            def __init__(self):
+                self.closed = False
+
+            def close(self, timeout=1.0):
+                self.closed = True
+                return True
+
+        reporter = SharedReporter()
+        consumer = FakeConsumer([instance()])
+        with patch("polaris_ai.agentscope.mcp.ConsumerAPI", return_value=consumer):
+            resolver = PolarisMCPResolver(
+                FakeContext(FakeEngine()), client_factory=FakeClient,
+            )
+            resolver.create_reporter = lambda: reporter
+
+            async def fail_candidates(*_args, **_kwargs):
+                raise RuntimeError("discovery unavailable")
+
+            resolver.async_candidates = fail_candidates
+            pool = PolarisMCPClientPool(resolver, "search-mcp", filter_contract=False)
+            with self.assertRaisesRegex(RuntimeError, "discovery unavailable"):
+                await pool.start()
         self.assertTrue(reporter.closed)
 
     async def test_resolver_builds_native_config_and_contract_filter(self):

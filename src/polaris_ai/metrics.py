@@ -58,23 +58,21 @@ _STOP = object()
 def _close_with_timeout(close, timeout: float):
     """Call one optional timeout-aware close callback without guessing."""
     try:
-        parameters = inspect.signature(close).parameters.values()
+        parameters = inspect.signature(close).parameters
     except (TypeError, ValueError):
         return close()
-    accepts_timeout = any(
-        parameter.name == "timeout"
-        and parameter.kind in (
+    timeout_parameter = parameters.get("timeout")
+    if timeout_parameter is not None:
+        if timeout_parameter.kind == inspect.Parameter.POSITIONAL_ONLY:
+            return close(timeout)
+        if timeout_parameter.kind in (
             inspect.Parameter.POSITIONAL_OR_KEYWORD,
             inspect.Parameter.KEYWORD_ONLY,
-        )
-        for parameter in parameters
-    )
-    accepts_kwargs = any(
-        parameter.kind == inspect.Parameter.VAR_KEYWORD
-        for parameter in parameters
-    )
-    if accepts_timeout or accepts_kwargs:
-        return close(timeout)
+        ):
+            return close(timeout=timeout)
+    if any(parameter.kind == inspect.Parameter.VAR_KEYWORD
+           for parameter in parameters.values()):
+        return close(timeout=timeout)
     return close()
 
 
@@ -173,13 +171,9 @@ class PolarisCallReporter:
         self._queue = queue.Queue(maxsize=max(1, int(queue_capacity)))
         self._worker = None
         self._lock = RLock()
-        self._stats_lock = RLock()
-        self._worker_stopped = threading.Event()
-        self._worker_stopped.set()
         self._stop_placed = False
         self._async_loop = None
         self._closed = False
-        self._closing_requested = False
         self.dropped = 0
         self.delivered = 0
         self.stream_errors = 0
@@ -187,30 +181,26 @@ class PolarisCallReporter:
 
     def note_stream_error(self):
         """Count one call whose result stream ended abnormally."""
-        with self._stats_lock:
+        with self._lock:
             self.stream_errors += 1
 
     def _count_dropped(self):
-        with self._stats_lock:
+        with self._lock:
             self.dropped += 1
 
     def stats(self) -> dict:
         """Return one consistent snapshot of delivery and worker state."""
-        with self._stats_lock:
-            counters = {
+        with self._lock:
+            worker = self._worker
+            return {
                 "dropped": self.dropped,
                 "delivered": self.delivered,
                 "stream_errors": self.stream_errors,
                 "update_failures": dict(self.update_failures),
-            }
-        with self._lock:
-            worker = self._worker
-            counters.update({
                 "closed": self._closed,
                 "queue_size": self._queue.qsize(),
                 "worker_alive": bool(worker is not None and worker.is_alive()),
-            })
-        return counters
+            }
 
     def _build_result(
         self,
@@ -272,7 +262,6 @@ class PolarisCallReporter:
     def _ensure_worker(self):
         with self._lock:
             if self._worker is None and not self._closed:
-                self._worker_stopped.clear()
                 worker = threading.Thread(
                     target=self._run_worker,
                     name="polaris-ai-call-reporter",
@@ -326,10 +315,18 @@ class PolarisCallReporter:
             self._async_loop = None
             if loop is not None:
                 try:
+                    pending = [task for task in asyncio.all_tasks(loop)
+                               if not task.done()]
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        loop.run_until_complete(asyncio.gather(
+                            *pending, return_exceptions=True,
+                        ))
                     loop.run_until_complete(loop.shutdown_asyncgens())
+                    loop.run_until_complete(loop.shutdown_default_executor())
                 finally:
                     loop.close()
-            self._worker_stopped.set()
 
     def _worker_loop(self):
         if self._async_loop is None:
@@ -346,11 +343,11 @@ class PolarisCallReporter:
                 loop.run_until_complete(
                     self.consumer.async_update_service_call_result(result)
                 )
-            with self._stats_lock:
+            with self._lock:
                 self.delivered += 1
         except Exception as error:
             key = type(error).__name__
-            with self._stats_lock:
+            with self._lock:
                 self.update_failures[key] = self.update_failures.get(key, 0) + 1
             self.logger.warning_throttled(
                 ("call-report-failure", key),
@@ -361,12 +358,10 @@ class PolarisCallReporter:
         """Stop accepting results and drain the queue for at most ``timeout``."""
         deadline = time.monotonic() + max(0.0, timeout)
         with self._lock:
-            self._closing_requested = True
             self._closed = True
             worker = self._worker
             stop_placed = self._stop_placed
         if worker is None:
-            self._worker_stopped.set()
             return True
         if worker.is_alive() and not stop_placed:
             while True:

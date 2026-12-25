@@ -49,7 +49,7 @@ from polaris_ai.agentscope.mcp_observation import (
     bind_mcp_observation,
     reset_mcp_observation,
 )
-from polaris_ai.metrics import PolarisCallReporter
+from polaris_ai.metrics import PolarisCallReporter, close_reporter_sync
 from polaris_ai.monitoring import (
     ToolLabelLimiter,
     is_timeout_error,
@@ -176,8 +176,69 @@ class ToolLabelLimiterTests(TestCase):
             "polaris_ai.monitoring.inspect.signature",
             return_value=SimpleNamespace(parameters={}),
         ):
-            with self.assertRaisesRegex(RuntimeError, "PrometheusConfig fields"):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "PrometheusConfig fields.*ServiceCallResult fields",
+            ):
                 require_v2_monitoring_support()
+
+
+class CloseReporterSignatureTests(TestCase):
+    def test_close_shapes_use_a_compatible_call_convention(self):
+        class PositionalOrKeyword:
+            def __init__(self):
+                self.timeout = None
+
+            def close(self, timeout=1.0):
+                self.timeout = timeout
+                return True
+
+        class KeywordOnly:
+            def __init__(self):
+                self.timeout = None
+
+            def close(self, *, timeout=1.0):
+                self.timeout = timeout
+                return True
+
+        class Kwargs:
+            def __init__(self):
+                self.kwargs = {}
+
+            def close(self, **kwargs):
+                self.kwargs = kwargs
+                return True
+
+        class PositionalOnly:
+            def __init__(self):
+                self.timeout = None
+
+            def close(self, timeout, /):
+                self.timeout = timeout
+                return True
+
+        class NoArgs:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+                return True
+
+        positional_or_keyword = PositionalOrKeyword()
+        keyword_only = KeywordOnly()
+        kwargs = Kwargs()
+        positional_only = PositionalOnly()
+        no_args = NoArgs()
+        for reporter in (
+            positional_or_keyword, keyword_only, kwargs, positional_only, no_args,
+        ):
+            self.assertTrue(close_reporter_sync(reporter, 2.5))
+        self.assertEqual(2.5, positional_or_keyword.timeout)
+        self.assertEqual(2.5, keyword_only.timeout)
+        self.assertEqual({"timeout": 2.5}, kwargs.kwargs)
+        self.assertEqual(2.5, positional_only.timeout)
+        self.assertTrue(no_args.closed)
 
 
 class MCPTransportTests(IsolatedAsyncioTestCase):
@@ -680,6 +741,26 @@ class CallReporterQueueTests(IsolatedAsyncioTestCase):
         self.assertTrue(reporter.close())
         self.assertEqual(2, len(consumer.loops))
         self.assertEqual(1, len(set(consumer.loops)))
+
+    async def test_worker_close_cancels_pending_loop_tasks(self):
+        class BackgroundConsumer:
+            def __init__(self):
+                self.task = None
+
+            async def async_update_service_call_result(self, result):
+                async def background():
+                    await asyncio.sleep(30)
+
+                self.task = asyncio.create_task(background())
+                await asyncio.sleep(0)
+
+        consumer = BackgroundConsumer()
+        reporter = PolarisCallReporter(consumer, "ns")
+        reporter.submit("x")
+        self.assertTrue(reporter.close())
+        self.assertIsNotNone(consumer.task)
+        self.assertTrue(consumer.task.done())
+        self.assertTrue(consumer.task.cancelled())
 
     async def test_concurrent_submit_keeps_delivery_and_drop_counts_consistent(self):
         consumer = SyncConsumer()

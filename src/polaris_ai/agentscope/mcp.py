@@ -1130,8 +1130,13 @@ class PolarisMCPClientPool:
             resolver.protocol_version if configured_protocol is None else configured_protocol
         )
         self.client_options = options
-        self.client_options.pop("reporter", None)
-        self._reporter = resolver.create_reporter()
+        provided_reporter = self.client_options.pop("reporter", None)
+        if provided_reporter is None:
+            self._reporter = resolver.create_reporter()
+            self._owns_reporter = True
+        else:
+            self._reporter = provided_reporter
+            self._owns_reporter = False
         self._reporter_closed = False
         self._clients: dict[MCPPoolKey, MCPClient] = {}
         self._contract_filters: dict[tuple[str, str], tuple[str, ...]] = {}
@@ -1260,11 +1265,15 @@ class PolarisMCPClientPool:
         self._refresh_event.clear()
 
     async def _cleanup_start_failure(self):
+        self._closed = True
         clients, self._clients = tuple(self._clients.values()), {}
         try:
             await self._close_clients(clients)
         finally:
-            await self._stop_watch()
+            try:
+                await self._stop_watch()
+            finally:
+                await self._close_reporter()
 
     async def _run(self):
         while not self._closed:
@@ -1496,6 +1505,9 @@ class PolarisMCPClientPool:
 
     async def _close_reporter(self):
         if self._reporter_closed:
+            return
+        if not self._owns_reporter:
+            self._reporter_closed = True
             return
         try:
             self._reporter_closed = await close_reporter(
