@@ -67,7 +67,7 @@ class PushRelay:
         run_dir: Path,
         *,
         token: str = "",
-        timeout: float = 5.0,
+        timeout: float = 3.0,
     ):
         upstream = urlsplit(upstream_address.strip())
         if (
@@ -82,6 +82,8 @@ class PushRelay:
                 "pushgateway must be an HTTP(S) base address without "
                 "credentials, query, or fragment"
             )
+        if timeout <= 0:
+            raise ValueError("relay timeout must be positive")
         self.upstream = upstream_address.strip().rstrip("/")
         self.run_dir = Path(run_dir).resolve()
         self.token = token
@@ -90,7 +92,7 @@ class PushRelay:
             urllib.request.ProxyHandler({}),
             _NoRedirect(),
         )
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._records: dict[tuple[str, str, str], dict] = {}
         (self.run_dir / "push-receipts").mkdir(parents=True, exist_ok=True)
 
@@ -183,7 +185,10 @@ class PushRelay:
             or clean_path.startswith(LEGACY_PATH + "@base64/")
         ):
             if method.upper() in ("POST", "PUT", "DELETE"):
-                return 202, {}, b""
+                logger.warning("Rejected legacy v1 metrics path: %s", clean_path)
+                return 410, {}, (
+                    b"legacy v1 metrics path is not accepted; configure reportVersion 2"
+                )
             return 405, {}, b""
         if method.upper() != "PUT":
             return 405, {}, b""
@@ -222,37 +227,37 @@ class PushRelay:
         key = (instance_type, context_id, batch_id)
         with self._lock:
             previous = self._records.get(key)
-        if previous is not None:
-            if (
-                previous["completed_minute"] != minute
-                or previous["prometheus_text"] != record["prometheus_text"]
-            ):
-                return 409, {}, b"batch key already recorded for different metrics"
-            status = int(previous["gateway_status"])
-            receipt = previous["gateway_receipt"]
+            if previous is not None:
+                if (
+                    previous["completed_minute"] != minute
+                    or previous["prometheus_text"] != record["prometheus_text"]
+                ):
+                    return 409, {}, b"batch key already recorded for different metrics"
+                status = int(previous["gateway_status"])
+                receipt = previous["gateway_receipt"]
+                response_headers = {RECEIPT_HEADER: receipt} if receipt else {}
+                return status, response_headers, _json_bytes({
+                    "accepted_batch_id": receipt,
+                    "batch_id": batch_id,
+                })
+
+            status, receipt, error = self._forward(header_map, instance_type, body)
+            if error:
+                logger.warning("%s push failed: %s", instance_type, error)
+                return status, {}, error.encode("utf-8")
+            record["gateway_status"] = status
+            record["gateway_receipt"] = receipt
+            try:
+                stored = self._record_accepted(record)
+            except Exception as error:
+                logger.error("recording %s batch failed: %s", instance_type, error)
+                return 503, {}, b"cannot record accepted gateway batch"
+            receipt = stored["gateway_receipt"]
             response_headers = {RECEIPT_HEADER: receipt} if receipt else {}
             return status, response_headers, _json_bytes({
                 "accepted_batch_id": receipt,
                 "batch_id": batch_id,
             })
-
-        status, receipt, error = self._forward(header_map, instance_type, body)
-        if error:
-            logger.warning("%s push failed: %s", instance_type, error)
-            return status, {}, error.encode("utf-8")
-        record["gateway_status"] = status
-        record["gateway_receipt"] = receipt
-        try:
-            stored = self._record_accepted(record)
-        except Exception as error:
-            logger.error("recording %s batch failed: %s", instance_type, error)
-            return 503, {}, b"cannot record accepted gateway batch"
-        receipt = stored["gateway_receipt"]
-        response_headers = {RECEIPT_HEADER: receipt} if receipt else {}
-        return status, response_headers, _json_bytes({
-            "accepted_batch_id": receipt,
-            "batch_id": batch_id,
-        })
 
 
 class _RelayHandler(BaseHTTPRequestHandler):
@@ -307,9 +312,12 @@ def main(argv=None):
         default=os.getenv("POLARIS_PUSHGATEWAY_ADDRESS", ""),
     )
     parser.add_argument("--token", default=os.getenv("PUSHGATEWAY_TOKEN", ""))
+    parser.add_argument("--timeout", type=float, default=3.0)
     args = parser.parse_args(argv)
     if not args.pushgateway_address:
         raise SystemExit("--pushgateway-address or POLARIS_PUSHGATEWAY_ADDRESS is required")
+    if args.timeout <= 0:
+        raise SystemExit("--timeout must be positive")
     logging.basicConfig(
         level=os.getenv("POLARIS_MONITORING_LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -318,6 +326,7 @@ def main(argv=None):
         args.pushgateway_address,
         args.run_dir,
         token=args.token,
+        timeout=args.timeout,
     )
     server = create_relay_server(relay)
     host, port = server.server_address[:2]

@@ -40,6 +40,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from examples.agentscope.monitoring.scenario import MCP_PROTOCOL_VERSION  # noqa: E402
 from integration.monitoring.assertions import (  # noqa: E402
     V2_METRICS,
     merge_pull_windows,
@@ -216,7 +217,8 @@ def start_child(name: str, command: list[str], log_path: Path) -> ChildProcess:
 
 
 def wait_for_json(path: Path, child: ChildProcess, timeout: float, description: str):
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     while time.monotonic() < deadline:
         if path.is_file():
             value = read_json(path)
@@ -234,12 +236,14 @@ def wait_for_json(path: Path, child: ChildProcess, timeout: float, description: 
             )
         time.sleep(0.1)
     raise RuntimeError(
-        f"timed out waiting for {description}; log tail:\n{tail(child.log_path)}"
+        f"timed out after {time.monotonic() - started:.1f}s waiting for {description}; "
+        f"log tail:\n{tail(child.log_path)}"
     )
 
 
 def wait_for_text(path: Path, child: ChildProcess, timeout: float, description: str) -> str:
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     while time.monotonic() < deadline:
         if path.is_file():
             value = path.read_text(encoding="utf-8").strip()
@@ -253,7 +257,8 @@ def wait_for_text(path: Path, child: ChildProcess, timeout: float, description: 
             )
         time.sleep(0.1)
     raise RuntimeError(
-        f"timed out waiting for {description}; log tail:\n{tail(child.log_path)}"
+        f"timed out after {time.monotonic() - started:.1f}s waiting for {description}; "
+        f"log tail:\n{tail(child.log_path)}"
     )
 
 
@@ -293,7 +298,8 @@ def verify_pull(
     seen_windows = set()
     snapshots = []
     last_error = ""
-    deadline = time.monotonic() + args.verify_timeout
+    started = time.monotonic()
+    deadline = started + args.verify_timeout
     while time.monotonic() < deadline:
         if caller.poll() is not None:
             raise RuntimeError(
@@ -367,7 +373,8 @@ def verify_pull(
                     }
         time.sleep(0.1)
     raise RuntimeError(
-        f"timed out verifying pull metrics at {url}: {last_error}\n"
+        f"timed out after {time.monotonic() - started:.1f}s verifying pull metrics "
+        f"at {url}: {last_error}\n"
         f"{tail(run_dir / 'pull.metrics')}"
     )
 
@@ -440,7 +447,8 @@ def verify_push(
 ) -> dict:
     agent_path = run_dir / "push-agent.accepted.json"
     mcp_path = run_dir / "push-mcp.accepted.json"
-    deadline = time.monotonic() + args.verify_timeout
+    started = time.monotonic()
+    deadline = started + args.verify_timeout
     last_error = ""
     while time.monotonic() < deadline:
         code = caller.poll()
@@ -509,7 +517,8 @@ def verify_push(
             )
         time.sleep(0.2)
     raise RuntimeError(
-        f"timed out waiting for Pushgateway to accept both Agent and MCP batches: "
+        f"timed out after {time.monotonic() - started:.1f}s waiting for Pushgateway "
+        f"to accept both Agent and MCP batches: "
         f"{last_error}\nrelay log tail:\n{tail(run_dir / 'push-relay.log')}"
     )
 
@@ -682,7 +691,7 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
     metrics_verified = False
     error = None
     interrupted = None
-    cleanup_result = {"ok": True, "remaining": [], "errors": []}
+    cleanup_result = {"ok": True, "remaining": [], "errors": [], "attempts": {}}
     try:
         console = ConsoleClient(console_address)
         resource_state = prepare_resources(
@@ -826,7 +835,10 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
                 )
             pull_thread.join(timeout=args.verify_timeout)
             if pull_thread.is_alive():
-                raise RuntimeError("timed out waiting for Pull metrics poller")
+                raise RuntimeError(
+                    f"timed out after {args.verify_timeout:.1f}s waiting for "
+                    "Pull metrics poller"
+                )
             if "error" in poll_state:
                 raise poll_state["error"]
             verified = poll_state["verified"]
@@ -835,7 +847,9 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
                 code = caller.wait(timeout=max(10.0, min(30.0, args.verify_timeout)))
             except subprocess.TimeoutExpired as timeout_error:
                 raise RuntimeError(
-                    f"Push caller did not finish flushing:\n{tail(caller.log_path)}"
+                    "Push caller did not finish flushing after "
+                    f"{max(10.0, min(30.0, args.verify_timeout)):.1f}s:\n"
+                    f"{tail(caller.log_path)}"
                 ) from timeout_error
             if code != 0:
                 raise RuntimeError(
@@ -879,6 +893,7 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
                     "ok": False,
                     "remaining": ["unknown"],
                     "errors": [str(cleanup_error)],
+                    "attempts": {},
                 }
                 print(f"WARN: resource cleanup failed: {cleanup_error}", flush=True)
         elif args.keep_remote:
@@ -887,6 +902,7 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
                 "skipped": True,
                 "remaining": ["agent", "mcp"],
                 "errors": [],
+                "attempts": {},
             }
             print(
                 f"Retained owned services in {args.namespace}: "
@@ -973,7 +989,7 @@ def _finalize_interrupted_run(
         "exit_code": 128 + signum,
         "interrupted": signum,
     })
-    cleanup_result = {"ok": True, "remaining": [], "errors": []}
+    cleanup_result = {"ok": True, "remaining": [], "errors": [], "attempts": {}}
     resources = read_json(run_dir / "resources.json")
     if resources and not args.keep_remote:
         try:
@@ -991,6 +1007,7 @@ def _finalize_interrupted_run(
                 "ok": False,
                 "remaining": ["unknown"],
                 "errors": [str(cleanup_error)],
+                "attempts": {},
             }
     elif args.keep_remote:
         cleanup_result = {
@@ -998,6 +1015,7 @@ def _finalize_interrupted_run(
             "skipped": True,
             "remaining": ["agent", "mcp"],
             "errors": [],
+            "attempts": {},
         }
     exit_code = 128 + signum
     summary = {
@@ -1077,8 +1095,13 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--metrics-interval-ms", type=int, default=1000)
     result.add_argument("--timeout-ms", type=int, default=15000)
     result.add_argument("--report-close-timeout", type=float, default=10.0)
-    result.add_argument("--protocol-version", default="2025-06-18")
-    result.add_argument("--verify-timeout", type=float, default=90.0)
+    result.add_argument("--protocol-version", default=MCP_PROTOCOL_VERSION)
+    result.add_argument(
+        "--verify-timeout",
+        type=float,
+        default=90.0,
+        help="per-stage monitoring verification timeout in seconds; default: 90",
+    )
     result.add_argument("--run-id", default="")
     result.add_argument(
         "--ownership-id",
@@ -1136,17 +1159,39 @@ def validate_args(args) -> argparse.Namespace:
     return args
 
 
+def _prepare_run_dir(args, run_id: str) -> Path:
+    """Resolve a new run directory, refusing stale verification artifacts."""
+    if args.run_dir is None:
+        run_dir = LOG_BASE / f"{run_id}-{args.mode}"
+        if run_dir.exists():
+            run_dir = LOG_BASE / f"{run_id}-{args.mode}-{int(time.time() * 1000)}"
+    else:
+        run_dir = args.run_dir.resolve()
+        if run_dir.exists():
+            if not run_dir.is_dir():
+                raise SystemExit(f"--run-dir is not a directory: {run_dir}")
+            entries = list(run_dir.iterdir())
+            allowed_names = {"manifest.json", "console.log"}
+            unexpected = [
+                path for path in entries
+                if path.name not in allowed_names
+                or path.is_symlink()
+                or not path.is_file()
+            ]
+            if unexpected:
+                raise SystemExit(
+                    "--run-dir must be empty or contain only wrapper "
+                    f"manifest.json/console.log: {run_dir}"
+                )
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return run_dir
+
+
 def main(argv=None) -> int:
     args = validate_args(parser().parse_args(argv))
     run_id = args.run_id or generate_run_id()
     args.run_id = run_id
-    run_dir = args.run_dir
-    if run_dir is None:
-        run_dir = LOG_BASE / f"{run_id}-{args.mode}"
-        if run_dir.exists():
-            run_dir = LOG_BASE / f"{run_id}-{args.mode}-{int(time.time() * 1000)}"
-    run_dir = run_dir.resolve()
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = _prepare_run_dir(args, run_id)
     with capture_run_log(run_dir / "run.log"):
         return execute(args, run_dir, run_id)
 

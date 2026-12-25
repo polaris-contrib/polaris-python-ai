@@ -43,7 +43,7 @@ Options:
   --namespace NS         Isolated Polaris namespace; default: ${NAMESPACE}
   --scenario NAME        success or mixed (default: mixed)
   --mode MODE            Monitoring runs only support push (the default)
-  --timeout SECONDS      Registration and metric verification timeout; default: ${VERIFY_TIMEOUT}
+  --timeout SECONDS      Per-stage registration/metric verification timeout; default: ${VERIFY_TIMEOUT}
   --python PATH          Python executable used by the package runtime
   --run-id ID            Stable run directory; ownership defaults to this ID
   --ownership-id ID      Unique service ownership ID; default: --run-id
@@ -286,12 +286,18 @@ if not summary_path.is_file():
     )
 PY
 
-"$PYTHON_BIN" "${ROOT}/summarize-results.py" \
-    "$RUN_DIR" --collect --output "${RUN_DIR}/analysis.txt" || true
+SUMMARIZER="${ROOT}/summarize-results.py"
+[[ -f "$SUMMARIZER" ]] || SUMMARIZER="${ROOT}/integration/cloud/summarize-results.py"
+[[ -f "$SUMMARIZER" ]] || cloud_die "summarize-results.py not found in ${ROOT}"
+"$PYTHON_BIN" "$SUMMARIZER" \
+    "$RUN_DIR" --collect --output "${RUN_DIR}/analysis.txt"
 
 if [[ "$CREATE_ARCHIVE" == true ]]; then
+    PACKER="${ROOT}/pack-logs.sh"
+    [[ -f "$PACKER" ]] || PACKER="${ROOT}/integration/cloud/pack-logs.sh"
+    [[ -f "$PACKER" ]] || cloud_die "pack-logs.sh not found in ${ROOT}"
     ARCHIVE="${RUNS_ROOT}/${RUN_ID}-logs.tar.gz"
-    "${ROOT}/pack-logs.sh" --run-dir "$RUN_DIR" --output "$ARCHIVE"
+    "$PACKER" --run-dir "$RUN_DIR" --output "$ARCHIVE"
 fi
 
 if [[ "$EXIT_CODE" -eq 0 ]]; then

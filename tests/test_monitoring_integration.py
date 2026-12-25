@@ -26,8 +26,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase, skipUnless
 from unittest.mock import patch
 
@@ -38,6 +41,7 @@ from examples.agentscope.monitoring.caller import (
     build_caller_configuration,
 )
 from examples.agentscope.monitoring.scenario import (
+    MCP_PROTOCOL_VERSION,
     ScenarioA2AMiddleware,
     ScenarioMCPMiddleware,
     a2a_scenario_from_body,
@@ -227,6 +231,22 @@ class MonitoringAssertionTests(TestCase):
                 mcp_service=self.mcp,
                 push=True,
                 instance_type="agent",
+            )
+
+    def test_rejects_multiple_caller_dimensions_with_a_clear_error(self):
+        success = _scenario_text("success", self.namespace, self.agent, self.mcp)
+        two_callers = success.replace(
+            'caller_service="__NULL__"',
+            'caller_service="caller-b"',
+            1,
+        )
+        with self.assertRaisesRegex(AssertionError, "supports a single caller"):
+            verify_metrics(
+                two_callers,
+                scenario="success",
+                namespace=self.namespace,
+                agent_service=self.agent,
+                mcp_service=self.mcp,
             )
 
     def test_pull_ignores_internal_microservice_series(self):
@@ -445,6 +465,11 @@ class MonitoringRunLifecycleTests(TestCase):
                         "cleanup_resources",
                         side_effect=lambda *_args, **_kwargs: cleaned.append(True)
                         or {"ok": True, "remaining": [], "errors": []},
+                    ), \
+                    patch.object(
+                        monitoring_run,
+                        "_finalize_interrupted_run",
+                        side_effect=AssertionError("must not finalize an internal signal"),
                     ):
                 code = monitoring_run.execute(
                     self._args("--ownership-id", "owner-1"), run_dir, "run-1",
@@ -478,6 +503,48 @@ class MonitoringRunLifecycleTests(TestCase):
             summary = json.loads((run_dir / "summary.json").read_text())
             self.assertEqual(signal.SIGTERM, summary["results"][0]["interrupted"])
             self.assertFalse(summary["metrics_verified"])
+
+    def test_timeout_message_names_stage_and_elapsed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            child = SimpleNamespace(
+                name="provider",
+                poll=lambda: None,
+                log_path=Path(directory) / "provider.log",
+            )
+            with self.assertRaisesRegex(
+                RuntimeError,
+                r"timed out after .*s waiting for provider registration",
+            ):
+                monitoring_run.wait_for_json(
+                    Path(directory) / "missing.json",
+                    child,
+                    0.01,
+                    "provider registration",
+                )
+
+    def test_parser_protocol_default_comes_from_scenario_module(self):
+        args = monitoring_run.parser().parse_args([
+            "--polaris-server", "127.0.0.1:8091",
+        ])
+        self.assertEqual(MCP_PROTOCOL_VERSION, args.protocol_version)
+
+    def test_explicit_run_dir_refuses_stale_verification_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory)
+            (run_dir / "push-agent.accepted.json").write_text("{}", encoding="utf-8")
+            args = self._args("--run-dir", str(run_dir))
+
+            with self.assertRaisesRegex(SystemExit, "must be empty"):
+                monitoring_run._prepare_run_dir(args, "run-1")
+
+    def test_explicit_run_dir_accepts_wrapper_owned_initial_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory)
+            (run_dir / "manifest.json").write_text("{}", encoding="utf-8")
+            (run_dir / "console.log").write_text("", encoding="utf-8")
+            args = self._args("--run-dir", str(run_dir))
+
+            self.assertEqual(run_dir.resolve(), monitoring_run._prepare_run_dir(args, "run-1"))
 
 
 class ScenarioEndpointTests(IsolatedAsyncioTestCase):
@@ -797,15 +864,16 @@ class PushRelayTests(TestCase):
         self.assertEqual(200, status)
         self.assertEqual("batch-4", headers["x-polaris-metrics-accepted-batch-id"])
 
-    def test_accepts_legacy_groups_and_rejects_invalid_requests(self):
+    def test_rejects_legacy_v1_groups_and_invalid_requests(self):
         for method in ("POST", "PUT", "DELETE"):
-            status, _, _ = self._request(
+            status, _, body = self._request(
                 method,
                 "/metrics/job/polaris-client/instance/client-1",
                 {},
                 b"legacy",
             )
-            self.assertEqual(202, status)
+            self.assertEqual(410, status)
+            self.assertIn(b"reportVersion 2", body)
         self.assertEqual(0, len(self.upstream.requests))
 
         path = "/metrics/job/polaris-client/callee_instance_type/agent"
@@ -818,6 +886,39 @@ class PushRelayTests(TestCase):
         bad_headers["X-Polaris-Metrics-Version"] = "1"
         status, _, _ = self._request("PUT", path, bad_headers, b"x")
         self.assertEqual(400, status)
+
+    def test_serializes_duplicate_batches_before_forwarding(self):
+        original_open = self.upstream.open
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_open(request, timeout=None):
+            started.set()
+            release.wait(2)
+            return original_open(request, timeout=timeout)
+
+        self.upstream.open = slow_open
+        path = "/metrics/job/polaris-client/callee_instance_type/agent"
+        body = b'upstream_rq_total{callee_service="agent"} 1\n'
+        results = []
+
+        def send():
+            results.append(self._request(
+                "PUT", path, self._headers("batch-duplicate"), body,
+            ))
+
+        first = threading.Thread(target=send)
+        second = threading.Thread(target=send)
+        first.start()
+        self.assertTrue(started.wait(2))
+        second.start()
+        time.sleep(0.05)
+        release.set()
+        first.join(2)
+        second.join(2)
+
+        self.assertEqual(1, len(self.upstream.requests))
+        self.assertEqual([202, 202], sorted(status for status, _, _ in results))
 
 
 class PushAcceptanceValidationTests(TestCase):
@@ -995,6 +1096,74 @@ class CloudWrapperTests(TestCase):
             retained = json.loads((root / "summary.json").read_text())
             self.assertEqual(1, retained["passed"])
             self.assertEqual("agentscope/monitoring", retained["results"][0]["scenario"])
+
+    @skipUnless(shutil.which("bash"), "bash is required")
+    def test_repo_mode_monitoring_wrapper_uses_cloud_fallbacks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            cloud = root / "integration" / "cloud"
+            monitoring = root / "integration" / "monitoring"
+            cloud.mkdir(parents=True)
+            monitoring.mkdir(parents=True)
+            (root / "runtime").mkdir()
+            (root / "pyproject.toml").write_text("", encoding="utf-8")
+            (root / "manifest.json").write_text(json.dumps({
+                "target_python": f"{sys.version_info.major}.{sys.version_info.minor}",
+            }), encoding="utf-8")
+            shutil.copy2(
+                REPO_ROOT / "integration" / "cloud" / "run-monitoring-e2e.sh",
+                cloud / "run-monitoring-e2e.sh",
+            )
+            shutil.copy2(
+                REPO_ROOT / "integration" / "cloud" / "lib.sh",
+                cloud / "lib.sh",
+            )
+            fake_push = monitoring / "run-cloud-push.sh"
+            fake_push.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_push.chmod(0o755)
+            fake_summarizer = cloud / "summarize-results.py"
+            fake_summarizer.write_text(
+                "import pathlib, sys\n"
+                "pathlib.Path(__file__).with_name('summarizer-called').write_text('1')\n"
+                "out = sys.argv[sys.argv.index('--output') + 1]\n"
+                "pathlib.Path(out).write_text('analysis\\n')\n",
+                encoding="utf-8",
+            )
+            fake_packer = cloud / "pack-logs.sh"
+            fake_packer.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "dir=\"$(cd -- \"$(dirname -- \"$0\")\" && pwd)\"\n"
+                "touch \"$dir/packer-called\"\n"
+                "output=\"\"\n"
+                "while (( $# )); do\n"
+                "  case \"$1\" in --output) output=\"$2\"; shift 2 ;; *) shift ;; esac\n"
+                "done\n"
+                "[[ -z \"$output\" ]] || : > \"$output\"\n",
+                encoding="utf-8",
+            )
+            fake_packer.chmod(0o755)
+            env = os.environ.copy()
+            env["PYTHONPATH"] = os.pathsep.join([
+                str(REPO_ROOT / "src"),
+                str(REPO_ROOT.parent / "polaris-python-agent-mcp-monitoring" / "src"),
+            ])
+
+            result = self._run(
+                [
+                    "bash", str(cloud / "run-monitoring-e2e.sh"),
+                    "--server", "127.0.0.1:8091",
+                    "--python", sys.executable,
+                    "--runs-root", str(root / "cloud-runs"),
+                    "--run-id", "run-fallback",
+                ],
+                env=env,
+                cwd=root,
+            )
+
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue((cloud / "summarizer-called").is_file())
+            self.assertTrue((cloud / "packer-called").is_file())
 
 
 if __name__ == "__main__":

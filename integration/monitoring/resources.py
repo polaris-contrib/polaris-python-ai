@@ -44,10 +44,6 @@ CODE_NOT_FOUND = 400202
 CODE_NOT_FOUND_SERVICE = 400301
 AUTH_CODES = {403001, 403002}
 
-MCP_PROTOCOL = "mcp-streamable-http"
-MCP_VERSION = "1.0.0"
-
-
 def log(message: str):
     print(f"[monitoring] {message}", flush=True)
 
@@ -309,9 +305,27 @@ def prepare_resources(
     if state_path is not None:
         _write_state(state_path, state)
     ensure_namespace(console, namespace)
+    state["agent"] = {
+        "namespace": namespace,
+        "name": agent_service,
+        "service_type": SERVICE_AI_AGENT,
+        "id": "",
+        "pending": True,
+    }
+    if state_path is not None:
+        _write_state(state_path, state)
     state["agent"] = create_service(
         console, namespace, agent_service, SERVICE_AI_AGENT, run_id,
     )
+    if state_path is not None:
+        _write_state(state_path, state)
+    state["mcp"] = {
+        "namespace": namespace,
+        "name": mcp_service,
+        "service_type": SERVICE_MCP_SERVER,
+        "id": "",
+        "pending": True,
+    }
     if state_path is not None:
         _write_state(state_path, state)
     state["mcp"] = create_service(
@@ -412,6 +426,8 @@ def delete_mcp_contracts(
     service: str,
 ) -> list[str]:
     """Delete every Service Contract version reported for one owned MCP service."""
+    from examples.agentscope.monitoring.scenario import MCP_PROTOCOL, MCP_VERSION
+
     errors = []
     query = urllib.parse.urlencode({"namespace": namespace, "service": service})
     status, body = console.request("GET", f"/naming/v1/service/contracts?{query}")
@@ -502,6 +518,19 @@ def _append_errors(errors: list[str], values) -> list[str]:
     return errors
 
 
+def _is_permanent_cleanup_error(error) -> bool:
+    """Whether retrying the same Console/SDK failure cannot succeed."""
+    code = getattr(error, "err_code", None)
+    if code in AUTH_CODES:
+        return True
+    text = str(error)
+    return (
+        any(str(item) in text for item in AUTH_CODES)
+        or "HTTP 401" in text
+        or "HTTP 403" in text
+    )
+
+
 def cleanup_resources(
     console: ConsoleClient,
     state: dict,
@@ -520,12 +549,14 @@ def cleanup_resources(
         if isinstance(state.get(kind), dict) and state[kind].get("name")
     ]
     if not pending:
-        return {"ok": True, "remaining": [], "errors": []}
+        return {"ok": True, "remaining": [], "errors": [], "attempts": {}}
     permanent: list[str] = []
     errors: list[str] = []
+    attempts = {kind: 0 for kind in pending}
     while pending and time.monotonic() < deadline:
         next_remaining = []
         for kind in pending:
+            attempts[kind] += 1
             record = state.get(kind, {})
             namespace = record.get("namespace", "")
             name = record.get("name", "")
@@ -537,8 +568,11 @@ def cleanup_resources(
             try:
                 service = query_service(console, namespace, name)
             except Exception as error:
-                next_remaining.append(kind)
                 _append_errors(errors, [str(error)])
+                if _is_permanent_cleanup_error(error):
+                    permanent.append(kind)
+                else:
+                    next_remaining.append(kind)
                 continue
             if service is None:
                 continue
@@ -557,16 +591,24 @@ def cleanup_resources(
             except Exception as error:
                 deregister_errors = [str(error)]
             if deregister_errors:
-                next_remaining.append(kind)
                 _append_errors(errors, deregister_errors)
+                if any(_is_permanent_cleanup_error(error)
+                       for error in deregister_errors):
+                    permanent.append(kind)
+                else:
+                    next_remaining.append(kind)
                 continue
             try:
                 delete_errors = delete_owned_service(console, state, kind)
             except Exception as error:
                 delete_errors = [str(error)]
             if delete_errors:
-                next_remaining.append(kind)
                 _append_errors(errors, delete_errors)
+                if any(_is_permanent_cleanup_error(error)
+                       for error in delete_errors):
+                    permanent.append(kind)
+                else:
+                    next_remaining.append(kind)
             else:
                 log(f"cleaned owned resource: {namespace}/{name}")
         pending = next_remaining
@@ -574,5 +616,10 @@ def cleanup_resources(
             time.sleep(0.5)
     remaining = pending + [kind for kind in permanent if kind not in pending]
     if remaining:
-        return {"ok": False, "remaining": remaining, "errors": errors}
-    return {"ok": True, "remaining": [], "errors": []}
+        return {
+            "ok": False,
+            "remaining": remaining,
+            "errors": errors,
+            "attempts": attempts,
+        }
+    return {"ok": True, "remaining": [], "errors": [], "attempts": attempts}

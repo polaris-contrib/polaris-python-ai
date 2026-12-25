@@ -207,7 +207,8 @@ POLARIS_PUSHGATEWAY_ADDRESS='http://<pushgateway>:9091' \
    `push-agent.accepted.json` 和 `push-mcp.accepted.json`。
 6. 运行器等待两类接受标记齐全，按 `(instance_type, sdk_context_id, batch_id)`
    合并已接受批次，再按 Push 标签要求断言 7 项指标、样本数、失败码和耗时关系。
-   旧版 v1 `/metrics/job/polaris-client/instance/...` 请求仅返回 202，不参与断言。
+   旧版 v1 `/metrics/job/polaris-client/instance/...` 请求返回 HTTP 410 并记录告警，
+   不会被误认为已接受；v2 中继会串行化同一批次并设置 3 秒上游超时。
 
 云端 `run-e2e.sh` 默认以 Push 模式执行本用例，`run-monitoring-e2e.sh` 也可单独
 执行；云端完整步骤、选择规则和清理方式见 [`cloud/test.md`](cloud/test.md)。

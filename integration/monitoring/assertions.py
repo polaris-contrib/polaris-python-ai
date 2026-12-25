@@ -146,6 +146,10 @@ def _series_key(labels: dict[str, str], *, push: bool):
         labels.get("callee_result", ""),
         labels.get("callee_result_code", ""),
         labels.get("callee_instance", ""),
+        labels.get("caller_namespace", ""),
+        labels.get("caller_service", ""),
+        labels.get("caller_ip", ""),
+        labels.get("caller_labels", ""),
     )
 
 
@@ -322,7 +326,12 @@ def verify_metrics(
     push: bool = False,
     instance_type: str = "",
 ) -> int:
-    """Assert the exact v2 series/samples; return the number of verified series."""
+    """Assert the exact v2 series/samples; return the number of verified series.
+
+    This verifier models the deterministic single-caller monitoring scenario.
+    Series from multiple caller identities are rejected explicitly rather than
+    being merged or misreported as duplicate callee series.
+    """
     expected = expected_series(
         scenario,
         agent_service,
@@ -338,6 +347,20 @@ def verify_metrics(
         labels_by_series = {
             key: labels_by_series[key] for key in series
         }
+    caller_dimensions = {
+        (
+            labels.get("caller_namespace", ""),
+            labels.get("caller_service", ""),
+            labels.get("caller_ip", ""),
+            labels.get("caller_labels", ""),
+        )
+        for labels in labels_by_series.values()
+    }
+    if len(caller_dimensions) > 1:
+        raise AssertionError(
+            "verify_metrics supports a single caller; found caller dimensions: "
+            f"{sorted(caller_dimensions)}"
+        )
     total_series = sum(1 for values in series.values() if "upstream_rq_total" in values)
     total_samples = sum(len(values) for values in series.values())
     if total_series != len(expected):

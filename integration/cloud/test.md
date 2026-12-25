@@ -166,7 +166,7 @@ cd <package>
 | `--server ADDRESS` | Polaris 注册中心地址，默认读取 `POLARIS_SERVER_ADDRESS` |
 | `--namespace NS` | 使用的 namespace，默认读取 `POLARIS_E2E_NAMESPACE` 或 `polaris-python-ai-integration` |
 | `--pushgateway-address URL` | 监控 Pushgateway 地址，默认 `http://<server-host>:9091` |
-| `--timeout SEC` | E2E 每个 case 的超时，同时作为监控注册与验证超时 |
+| `--timeout SEC` | E2E 每个 case 的超时，同时作为监控每个阶段的验证超时 |
 | `--fixture-timeout SEC` | 每个 fixture 的可见、可下载、可发现等待时间，默认 `60` |
 | `--prepare-fixtures` | 强制准备缺失的 E2E fixture |
 | `--no-prepare-fixtures` | 不自动创建 fixture，只使用已有资源或环境变量 |
@@ -200,6 +200,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
 `mixed`）、`--pushgateway-address`、`--timeout`（默认 `90`）、`--keep-remote`、
 `--run-id`、`--ownership-id`、`--runs-root`、`--no-archive`。`--run-id` 决定运行
 目录，`--ownership-id` 决定服务名和归属 metadata，默认与 `--run-id` 相同。
+显式 `--run-dir` 必须不存在、为空，或只包含云端 wrapper 预写的
+`manifest.json`/`console.log`，避免复用旧 receipt 导致假通过。
 `--mode pull` 会被拒绝；
 `--mode push` 是唯一允许的值。
 
@@ -330,8 +332,9 @@ feature 明细时严格校验 `disabled_tool`，若服务端只返回契约身�
 8. 验证结束或失败后停止 Caller、Provider 和中继，反注册实例，删除本次创建的
    MCP Service Contract、`AI_AGENT` 服务和 `MCP_SERVER` 服务；namespace 保留。
 
-旧版 v1 `/metrics/job/polaris-client/instance/...` 请求仅返回 HTTP 202，不参与
-v2 指标断言。
+旧版 v1 `/metrics/job/polaris-client/instance/...` 请求返回 HTTP 410 并记录告警，
+不会被当作已接受批次。中继通过同一临界区串行化同一批次的查重、转发和记录，
+默认以 3 秒超时访问 Pushgateway，低于 SDK 的 5 秒请求超时。
 
 ### 场景与预期
 

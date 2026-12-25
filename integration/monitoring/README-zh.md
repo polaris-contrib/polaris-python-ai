@@ -45,6 +45,8 @@ POLARIS_PUSHGATEWAY_ADDRESS=http://<pushgateway>:9091 \
 服务 metadata 记录运行归属。验证结束后只删除带匹配归属标记的资源。
 `--run-id` 决定运行目录，`--ownership-id` 决定服务名和归属 metadata；后者默认
 与前者相同，云端统一入口会显式使用 `${RUN_ID}-monitoring`。
+显式 `--run-dir` 必须不存在、为空，或只包含云端 wrapper 预写的
+`manifest.json`/`console.log`；不会复用包含旧 receipt 的目录。
 
 Token 只从环境变量读取：
 `POLARIS_TOKEN`、`POLARIS_SERVICE_TOKEN`、`POLARIS_CONSOLE_TOKEN`、
@@ -80,7 +82,10 @@ Push 模式下，SDK 配置 `reportVersion: 2`，目标地址为脚本启动的
 - 验证器等待两类接受记录齐全，合并全部已接受批次，断言 Push 正文不含
   `callee_instance_type` 和 `metric_name`，并核对 8 组/56 样本（`mixed`）
   或 4 组/28 样本（`success`）。
-- v1 `/metrics/job/polaris-client/instance/...` 请求返回 202，不参与 v2 断言。
+- v1 `/metrics/job/polaris-client/instance/...` 请求返回 HTTP 410 并记录告警，
+  不会被误认为已接受。中继串行化同一批次的查重、转发和记录，默认上游超时
+  3 秒，低于 SDK 的 5 秒请求超时。
+- `--verify-timeout` 是每个串行阶段各自的超时；超时报错会带上阶段名称和已耗时。
 
 ## 自动清理
 

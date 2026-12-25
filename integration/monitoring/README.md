@@ -51,6 +51,9 @@ and cleanup refuses to delete services whose ownership does not match.
 `--run-id` selects the run directory while `--ownership-id` selects service
 names and ownership metadata; it defaults to `--run-id`, and the unified cloud
 entrypoint explicitly uses `${RUN_ID}-monitoring`.
+An explicit `--run-dir` must not exist, be empty, or contain only the cloud
+wrapper's initial `manifest.json`/`console.log`; directories with old receipts
+are rejected.
 
 Tokens come only from `POLARIS_TOKEN`, `POLARIS_SERVICE_TOKEN`,
 `POLARIS_CONSOLE_TOKEN`, `POLARIS_E2E_SERVICE_TOKEN`, and
@@ -86,7 +89,11 @@ markers.
 The verifier waits for both acceptance markers, merges all accepted batches, asserts
 Push labels omit `callee_instance_type` and `metric_name`, and checks the
 exact seven metrics for Agent and MCP. Legacy v1 `/instance/...` requests
-return 202 and are ignored by the v2 assertions.
+return HTTP 410 with a warning and are never treated as accepted. The relay
+serializes lookup, forwarding, and receipt recording for one batch and uses a
+3-second upstream timeout below the SDK's 5-second request timeout.
+`--verify-timeout` applies to each serial stage, and timeout errors include the
+stage name and elapsed time.
 
 ## Cleanup and Artifacts
 
