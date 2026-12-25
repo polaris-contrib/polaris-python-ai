@@ -3,7 +3,16 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
+if [[ -f "${SCRIPT_DIR}/pyproject.toml" ]]; then
+    REPO_ROOT="$SCRIPT_DIR"
+elif [[ -f "${SCRIPT_DIR}/../../pyproject.toml" ]]; then
+    REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
+elif [[ -f "${SCRIPT_DIR}/../pyproject.toml" ]]; then
+    REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+else
+    echo "ERROR: cannot locate package root" >&2
+    exit 1
+fi
 OUTPUT_ROOT="${REPO_ROOT}/integration/.logs/imported"
 FORCE=false
 

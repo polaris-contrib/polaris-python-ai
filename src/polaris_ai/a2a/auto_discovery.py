@@ -416,6 +416,21 @@ def _is_ascii_word_char(char: str) -> bool:
     return char.isascii() and (char.isalnum() or char == "_")
 
 
+def _bounded_text_in_text(needle: str, text: str) -> bool:
+    """Report whether ``needle`` appears outside an ASCII word in ``text``."""
+    if not needle or not text:
+        return False
+    start = text.find(needle)
+    while start != -1:
+        before = text[start - 1] if start > 0 else ""
+        end = start + len(needle)
+        after = text[end] if end < len(text) else ""
+        if not _is_ascii_word_char(before) and not _is_ascii_word_char(after):
+            return True
+        start = text.find(needle, start + 1)
+    return False
+
+
 def _name_in_query(name: str, query: str) -> bool:
     """Report whether the whole name appears in the query outside an ASCII word.
 
@@ -424,15 +439,7 @@ def _name_in_query(name: str, query: str) -> bool:
     short names from dominating, while Chinese names still match inside a
     sentence because Han characters are not ASCII word characters.
     """
-    start = query.find(name)
-    while start != -1:
-        before = query[start - 1] if start > 0 else ""
-        end = start + len(name)
-        after = query[end] if end < len(query) else ""
-        if not _is_ascii_word_char(before) and not _is_ascii_word_char(after):
-            return True
-        start = query.find(name, start + 1)
-    return False
+    return _bounded_text_in_text(name, query)
 
 
 def _query_features(query: str) -> _QueryFeatures:
@@ -469,6 +476,40 @@ def _query_features(query: str) -> _QueryFeatures:
     return _QueryFeatures(normalized, tuple(tokens), tuple(bigrams))
 
 
+def _text_words(text: str) -> frozenset[str]:
+    """Split normalized text into separator-delimited words."""
+    words = set()
+    current = []
+    for char in text + " ":
+        if _is_separator(char):
+            if current:
+                words.add("".join(current))
+                current = []
+            continue
+        current.append(char)
+    return frozenset(words)
+
+
+def _token_matches_text(token: str, text: str, words: frozenset[str]) -> bool:
+    """Match tokens without letting substrings cross word boundaries.
+
+    ASCII tokens must equal a whole word. Alphabetic tokens of at least three
+    characters may also prefix a longer word, so ``refund`` still matches
+    ``refunds``. Non-ASCII tokens keep substring matching for CJK text.
+    """
+    if not token or not text:
+        return False
+    if not token.isascii():
+        return token in text
+    if token in words:
+        return True
+    return (
+        len(token) >= 3
+        and token.isalpha()
+        and any(word.startswith(token) for word in words)
+    )
+
+
 def _score_candidate(features: _QueryFeatures, service: _CatalogService) -> int:
     query = features.normalized
     name = _normalize_text(service.name).strip()
@@ -477,25 +518,37 @@ def _score_candidate(features: _QueryFeatures, service: _CatalogService) -> int:
     description = _normalize_text(service.description)
     skill_names = tuple(_normalize_text(item.name) for item in service.skills if item.name)
     tags = tuple(_normalize_text(item) for item in service.tags)
-    exact_targets = (name,) + skill_names + tags
+    name_words = _text_words(name)
+    description_words = _text_words(description)
+    skill_or_tag_groups = tuple(
+        (item, _text_words(item)) for item in skill_names + tags
+    )
     if query == name or query in skill_names or query in tags:
         return 1000
-    if query in name or (len(name) >= MIN_NAME_IN_QUERY_CHARS and _name_in_query(name, query)):
+    if (_bounded_text_in_text(query, name)
+            or _token_matches_text(query, name, name_words)
+            or (len(name) >= MIN_NAME_IN_QUERY_CHARS and _name_in_query(name, query))):
         return 500
     score = 0
     for token in features.tokens:
-        if token in name:
+        if _token_matches_text(token, name, name_words):
             score += 100
-        if token in skill_names or token in tags:
+        if any(
+            _token_matches_text(token, item, words)
+            for item, words in skill_or_tag_groups
+        ):
             score += 80
-        if description and token in description:
+        if description and _token_matches_text(token, description, description_words):
             score += 30
     for bigram in features.bigrams:
-        if bigram in name:
+        if _token_matches_text(bigram, name, name_words):
             score += 10
-        if any(bigram in item for item in skill_names) or any(bigram in item for item in tags):
+        if any(
+            _token_matches_text(bigram, item, words)
+            for item, words in skill_or_tag_groups
+        ):
             score += 8
-        if description and bigram in description:
+        if description and _token_matches_text(bigram, description, description_words):
             score += 3
     return score
 

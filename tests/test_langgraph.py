@@ -297,6 +297,59 @@ def test_native_langgraph_remote_graph_type_is_importable():
     assert graph.assistant_id == "review-graph"
 
 
+def test_owned_reporter_is_closed_with_the_graph():
+    class Consumer:
+        def __init__(self):
+            self.results = []
+
+        def sync_update_service_call_result(self, result):
+            self.results.append(result)
+
+    resolver = FakeResolver()
+    resolver.consumer = Consumer()
+    graph = PolarisRemoteGraph(
+        resolver,
+        "review-graph",
+        service="review-service",
+        graph_factory=lambda *_args, **_kwargs: FakeNativeGraph(),
+    )
+    graph.invoke({"input": "hello"})
+    reporter = graph._reporter
+    graph.close()
+
+    assert len(resolver.consumer.results) == 1
+    assert reporter.stats()["closed"] is True
+    assert reporter.stats()["worker_alive"] is False
+
+
+def test_borrowed_reporter_is_not_closed_with_the_graph():
+    class Reporter:
+        def __init__(self):
+            self.closed = False
+
+        def report_sync(self, **_kwargs):
+            return None
+
+        async def report(self, **_kwargs):
+            return None
+
+        def close(self, timeout=1.0):
+            self.closed = True
+            return True
+
+    reporter = Reporter()
+    graph = PolarisRemoteGraph(
+        FakeResolver(),
+        "review-graph",
+        service="review-service",
+        graph_factory=lambda *_args, **_kwargs: FakeNativeGraph(),
+        reporter=reporter,
+    )
+    graph.invoke({"input": "hello"})
+    graph.close()
+    assert reporter.closed is False
+
+
 def test_remote_graph_reports_async_success_and_timeout():
     async def run():
         resolver = FakeResolver()

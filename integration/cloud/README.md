@@ -1,16 +1,28 @@
-# Polaris Python AI Cloud Deployment and A2A Auto Discovery
+# Polaris Python AI Cloud Deployment, Auto Discovery, and Call Monitoring
 
 [中文](README-zh.md)
 
-These scripts package the local `feat/a2a-auto-discovery` SDK, examples, and
-integration verification into a self-contained bundle for a cloud test host.
-The default run registers two A2A Agents, searches the AI Agent catalog, resolves
-the selected service instances, and performs a real A2A invocation.
+These scripts package the local SDK, examples, and integration verification into
+a self-contained bundle for a cloud test host. The bundle supports two
+independent suites:
+
+- `run-e2e.sh`: unified cloud entrypoint. By default it runs every AgentScope
+  E2E case plus `agentscope/monitoring` in cloud Push mode.
+- `run-monitoring-e2e.sh`: A2A/MCP v2 call monitoring in Push mode registers
+  deterministic Agent and MCP endpoints, forwards batches through a loopback
+  relay to the Pushgateway, and verifies HTTP 200/202 acceptance plus all seven
+  metrics.
 
 The package does not deploy Polaris Server. The target test environment must
 already support AI Agent catalog queries, token-filtered visibility, and
 one-shot instance discovery. Unsupported servers fail explicitly instead of
 falling back to the offline stub.
+
+For the complete cloud test procedure, default 16-case selection, fixture
+lifecycle, pass criteria, and recovery steps, see `integration/cloud/test.md`
+(Chinese) inside the repository and the extracted deployment package. This
+README focuses on packaging, upload, run options, resource cleanup, and log
+transfer.
 
 ## Build Locally
 
@@ -27,8 +39,13 @@ feature checkouts:
 ../polaris-python-ai
 ```
 
+The builder uses only `../polaris-python` by default. A different feature
+worktree must be selected explicitly with `--polaris-python-root` or
+`POLARIS_PYTHON_ROOT`, so package contents never depend on a developer's local
+directory naming.
+
 The script builds and validates both local wheels. It fails when either wheel
-does not contain the A2A auto-discovery modules.
+does not contain the auto-discovery or monitoring modules.
 
 Useful options:
 
@@ -62,21 +79,37 @@ POLARIS_TOKEN=<optional-sdk-token> \
 ./run-e2e.sh --server <polaris-host>:8091
 ```
 
-The default selection is `agentscope/a2a-auto-discovery` and creates no extra
-resources. Use `--only` for a comma-separated list or `--all` for every
-registered case:
+The default selection is every registered case: all 15 AgentScope E2E cases
+plus `agentscope/monitoring` in Push mode. Monitoring uses
+`http://<polaris-host>:9091` by default; override it with
+`--pushgateway-address` or `POLARIS_PUSHGATEWAY_ADDRESS`. Use `--only` for a
+comma-separated list or `--all` for the same full selection:
 
 ```bash
+# Specific E2E cases or groups
+./run-e2e.sh \
+  --server <polaris-host>:8091 \
+  --only agentscope/a2a,agentscope/a2a-auto-discovery
+
+# Monitoring only (Push mode, default mixed scenario)
+./run-e2e.sh \
+  --server <polaris-host>:8091 \
+  --only agentscope/monitoring \
+  --pushgateway-address http://<pushgateway>:9091
+
+# Explicit --all is equivalent to the default full run
 ./run-e2e.sh \
   --server <polaris-host>:8091 \
   --namespace polaris-python-integration \
   --all
 ```
 
-When `--all` is used, or `--only` selects a case that needs Skill or MCP
-resources (`agentscope/mcp`, `agentscope/skill`, `agentscope/runtime`,
-`agentscope/agent_service`, mounted Skill cases, and their parent groups),
-`run-e2e.sh` calls `integration/cloud/fixtures.py` first. It creates and
+The default full run, `--all`, or `--only` selecting a case that needs Skill or
+MCP resources (`agentscope/mcp`, `agentscope/skill`, `agentscope/runtime`,
+`agentscope/agent_service`, mounted Skill cases, and their parent groups)
+calls `integration/cloud/fixtures.py` first. Selections that do not need those
+resources (for example `agentscope/a2a-auto-discovery` or
+`agentscope/monitoring`) create no fixtures. Fixture preparation creates and
 verifies in the target namespace:
 
 1. A published, downloadable multi-file Skill.
@@ -109,12 +142,61 @@ directly with `./fixtures.sh prepare ...` and
 Credentials are read only from environment variables. The runner records only
 whether each token was set.
 
+## Cloud Push Monitoring Verification
+
+`run-e2e.sh` includes the monitoring case by default, while
+`run-monitoring-e2e.sh` remains available for monitoring-only runs. Cloud
+monitoring supports Push only and defaults its gateway to
+`http://<polaris-host>:9091`:
+
+```bash
+POLARIS_SERVICE_TOKEN=<optional-service-token> \
+POLARIS_TOKEN=<optional-sdk-token> \
+./run-monitoring-e2e.sh \
+  --server <polaris-host>:8091
+```
+
+Useful options:
+
+```bash
+# success: 4 series / 28 samples
+./run-monitoring-e2e.sh \
+  --server <polaris-host>:8091 \
+  --pushgateway-address http://<pushgateway>:9091 \
+  --scenario success
+
+# Custom namespace, timeout, and run directory
+./run-monitoring-e2e.sh \
+  --server <polaris-host>:8091 \
+  --pushgateway-address http://<pushgateway>:9091 \
+  --namespace polaris-python-ai-integration \
+  --timeout 120 --runs-root /data/monitoring-runs
+```
+
+- `mixed` is the default and yields 8 series / 56 samples, covering Agent
+  `SendMessage`, `SendStreamingMessage`, MCP `search`/`lookup`, HTTP 403/503,
+  and an HTTP 200 Tool Error.
+- `--mode pull` is rejected; local Pull verification uses
+  `integration/monitoring/run-local.sh` and defaults to Pull.
+- The SDK sends v2 batches to a loopback relay that forwards to the configured
+  Pushgateway. The batch succeeds when the gateway returns HTTP 200/202; a
+  non-empty `X-Polaris-Metrics-Accepted-Batch-ID` must match the request batch ID.
+- The runner creates and deletes run-owned `AI_AGENT` and `MCP_SERVER` services
+  plus the MCP Service Contract. With `--keep-remote`, use
+  `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` to remove only owned
+  resources; see
+  [Clean Monitoring Verification Resources](#clean-monitoring-verification-resources).
+- Artifacts include `provider.log`, `caller.log`, `push-relay.log`,
+  `push-agent.accepted.json`, `push-mcp.accepted.json`, `push-receipts/`,
+  `push.agent.metrics`, `push.mcp.metrics`, `summary.json`, and `analysis.txt`.
+
 ## Test Cases
 
-`./run-e2e.sh --all` runs the following 15 real Polaris cases in order. Each
-case runs in its own subprocess with `--real`. See the case overview in
-[integration/test.md](../test.md) and the linked `test.md` for full assertions
-and resource details.
+By default, `./run-e2e.sh` (and explicit `--all`) runs the following 15 real
+Polaris E2E cases in order, followed by the `agentscope/monitoring` Push case.
+Each E2E case runs in its own subprocess with `--real`. See the case overview
+in [integration/test.md](../test.md) and the linked `test.md` for full
+assertions and resource details.
 
 | Order | Case | What It Verifies | Auto-Prepared Fixture |
 | ---: | --- | --- | --- |
@@ -133,10 +215,11 @@ and resource details.
 | 13 | `agentscope/skill/mounted` | Load a mounted Skill from AI Agent service extended metadata | `POLARIS_AGENT_SERVICE` |
 | 14 | `agentscope/skill/console_agent` | Console Agent loads a Skill and answers `/skill-list` and `/skill <name>` | Published Skill |
 | 15 | `agentscope/agent_service` | Agent Service `/health`, multi-session `/chat` and deregistration | Published Skill |
+| 16 | `agentscope/monitoring` | A2A/MCP v2 seven-metric cloud Push verification (default `mixed`, 8 series / 56 samples) | None |
 
 `agentscope/a2a/provider` and `agentscope/a2a/consumer` are subselectors of the
 `agentscope/a2a` group and are not duplicated as separate entries in the
-default 15-case list. Per-case documentation lives under
+default 16-case list. Per-case documentation lives under
 `integration/cases/agentscope/<case>/test.md`.
 
 ## Results and Logs
@@ -156,6 +239,19 @@ cloud-runs/<run-id>/
 ├── fixtures-cleanup.log
 ├── fixtures-sdk/
 ├── logs/
+│   └── agentscope/a2a-auto-discovery/verify-e2e-.../
+├── monitoring/
+│   ├── manifest.json
+│   ├── summary.json
+│   ├── analysis.txt
+│   ├── console.log
+│   ├── run.log
+│   ├── push-relay.log
+│   ├── push-receipts/
+│   ├── push-agent.accepted.json
+│   ├── push-mcp.accepted.json
+│   ├── push.agent.metrics
+│   └── push.mcp.metrics
 └── runtime-records/
 ```
 
@@ -211,15 +307,62 @@ When a new package is built successfully with the default package name,
 timestamped packages in `dist` with the same version and commit are removed.
 Build with `--name` or `--keep-old` to retain the old packages.
 
-### Clean Remote Polaris Resources
+### Clean Monitoring Verification Resources
 
-Verification scenarios deregister the Provider instances they start, but remote
-service objects remain by default. Remote cleanup in the deployment package
-only handles resources with run ownership records. Before cleaning, point to
-the registry and namespace used by the verification run, and enter the same
-extracted package directory that ran that `run-e2e.sh` (the cleanup script
-reads ownership records from `integration/cases/**/.runtime/resources` under
-that directory):
+Monitoring runs (`agentscope/monitoring`) record their Agent/MCP services and
+MCP Service Contract in each run's `resources.json`. Use
+`cleanup-monitoring.sh` to clean these resources; `./cleanup.sh --delete-services`
+only handles regular E2E cases.
+
+Normal monitoring runs (including failed verification) deregister instances and
+delete owned services automatically. Manual cleanup is only needed when you ran
+`./run-monitoring-e2e.sh --keep-remote`, or when a run was interrupted before
+automatic cleanup completed. Run the commands below from the same extracted
+deployment package directory used for that verification.
+
+Preview first. A standalone `run-monitoring-e2e.sh` run lives in
+`cloud-runs/<run-id>`; when launched by `run-e2e.sh`, the monitoring sub-run
+lives in `cloud-runs/<run-id>/monitoring`:
+
+```bash
+# Scan every monitoring run with resources.json under cloud-runs
+./cleanup-monitoring.sh --dry-run
+
+# Or preview one run
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring
+```
+
+After confirming the preview, remove `--dry-run`:
+
+```bash
+./cleanup-monitoring.sh
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring
+```
+
+The script reads `manifest.json` and `resources.json`, deletes only Agent/MCP
+services and MCP Service Contracts whose ownership metadata matches, and writes
+`cleanup-result.json` into the run directory. It never deletes the namespace,
+external services, logs, or the `cloud-runs/` directory; repeating it after the
+services are gone is safe.
+
+The script prefers `server` and `console_address` from `manifest.json`; if those
+fields are missing, set `POLARIS_SERVER_ADDRESS` and/or
+`POLARIS_CONSOLE_ADDRESS` in the environment. When authentication is enabled,
+provide the same `POLARIS_CONSOLE_TOKEN`, `POLARIS_SERVICE_TOKEN` (or
+`POLARIS_E2E_SERVICE_TOKEN`), and `POLARIS_TOKEN` used for the verification run.
+
+### Clean Remote Polaris Resources for Regular E2E
+
+Regular AgentScope E2E cases deregister the Provider instances they start, but
+remote service objects remain by default. Monitoring resources are handled by
+`cleanup-monitoring.sh` above. Remote cleanup here only handles resources with
+ownership records from regular E2E runs. Before cleaning, point to the registry
+and namespace used by the verification run, and enter the same extracted
+package directory that ran that `run-e2e.sh` (the cleanup script reads
+ownership records from `integration/cases/**/.runtime/resources` under that
+directory):
 
 ```bash
 cd <deployment-package-directory-used-for-the-run>
@@ -286,10 +429,10 @@ through `POLARIS_SKILL_NAME`, `POLARIS_AGENT_SERVICE` or
 return non-zero and are recorded in `fixtures.json` under `cleanup.errors`, so
 the same command can be retried.
 
-Neither `./cleanup.sh` nor `./fixtures.sh cleanup` deletes `cloud-runs/`, log
-archives or the extracted deployment package. After downloading and verifying
-the logs and cleaning remote resources as required, remove the specific run's
-artifacts so other runs are not affected:
+Neither `./cleanup.sh`, `./cleanup-monitoring.sh`, nor `./fixtures.sh cleanup`
+deletes `cloud-runs/`, log archives or the extracted deployment package. After
+downloading and verifying the logs and cleaning remote resources as required,
+remove the specific run's artifacts so other runs are not affected:
 
 ```bash
 rm -rf cloud-runs/<run-id>
@@ -307,7 +450,7 @@ rm -rf <package-dir>
 ## Source-Only Mode
 
 `--without-runtime` ships source, both local wheels, and locked third-party
-requirements. On first run, `run-e2e.sh` creates a `uv` environment, installs
-the third-party dependencies, and installs both local wheels with `--no-deps`.
-This preserves the feature-branch SDK without relying on the published
-`polaris-python` version constraint.
+requirements. On first run, `run-e2e.sh` or `run-monitoring-e2e.sh` creates a
+`uv` environment, installs the third-party dependencies, and installs both
+local wheels with `--no-deps`. This preserves the feature-branch SDK without
+relying on the published `polaris-python` version constraint.

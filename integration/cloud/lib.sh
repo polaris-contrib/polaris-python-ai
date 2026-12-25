@@ -75,6 +75,28 @@ raise SystemExit(0 if sys.version_info[:2] >= (3, 12) else 1)
     return 1
 }
 
+cloud_derive_pushgateway_address() {
+    local server="$1"
+    local python_bin="$2"
+    "$python_bin" - "$server" <<'PY'
+import sys
+from urllib.parse import urlsplit
+
+value = sys.argv[1].strip().split(",", 1)[0].strip()
+if not value:
+    raise SystemExit("server address is empty")
+if "://" not in value:
+    value = "http://" + value
+parsed = urlsplit(value)
+host = parsed.hostname or ""
+if not host:
+    raise SystemExit(f"cannot derive Pushgateway host from {sys.argv[1]!r}")
+if ":" in host and not host.startswith("["):
+    host = f"[{host}]"
+print(f"http://{host}:9091")
+PY
+}
+
 cloud_single_wheel() {
     local directory="$1"
     local pattern="$2"
@@ -97,8 +119,13 @@ cloud_verify_feature_imports() {
 import importlib
 
 importlib.import_module("polaris.api.agent_discovery")
+importlib.import_module("polaris.pkg.config.stat_reporter")
+importlib.import_module("polaris.plugin.stat_reporter.v2")
 importlib.import_module("polaris_ai.a2a.auto_discovery")
+importlib.import_module("polaris_ai.a2a.observation")
 importlib.import_module("polaris_ai.agentscope.auto_discovery")
+importlib.import_module("polaris_ai.agentscope.mcp_observation")
+importlib.import_module("polaris_ai.monitoring")
 PY
 }
 
@@ -118,7 +145,7 @@ cloud_prepare_runtime() {
         export PYTHONPATH="${runtime_dir}:${root}${PYTHONPATH:+:${PYTHONPATH}}"
         if [[ "$verify_features" == true ]]; then
             cloud_verify_feature_imports "$python_bin" ||
-                cloud_die "bundled runtime does not contain the A2A auto-discovery feature"
+                cloud_die "bundled runtime does not contain the required auto-discovery and monitoring features"
         fi
         return 0
     fi
@@ -149,6 +176,6 @@ cloud_prepare_runtime() {
     export PYTHONPATH="${root}/src:${root}${PYTHONPATH:+:${PYTHONPATH}}"
     if [[ "$verify_features" == true ]]; then
         cloud_verify_feature_imports "$venv_python" ||
-            cloud_die "source-only runtime does not contain the A2A auto-discovery feature"
+            cloud_die "source-only runtime does not contain the required auto-discovery and monitoring features"
     fi
 }

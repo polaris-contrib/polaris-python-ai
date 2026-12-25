@@ -275,6 +275,7 @@ Skill 行为：
 - `PolarisA2AAgent` 每次调用前刷新发现结果，比较实例、接口和卡片内容；相同则复用客户端，变化则重建并保持业务错误不切换。
 - 网络失败且尚未收到 A2A 协议响应时，跳过失败实例并优先使用兼容副本；单实例服务允许最后重试该实例。重试保留本轮输入和已观察消息，不迁移远端会话或任务 ID。切换 tenant 时也不迁移远端会话。
 - 调用上报使用本次实际尝试的注册实例身份；官方 `A2AClientTimeoutError` 按 timeout 指标上报。
+- A2A 调用以 `SendMessage` / `SendStreamingMessage` 为 method 上报，并携带最后一次实际 Send POST 的 `http_status`、完成时间 `completed_at` 与纳秒耗时 `delay_ns`。
 - `PolarisA2AAgent` 支持 `caller_key`、`protocol_binding` 和 `refresh_interval`（0 表示每次调用都刷新）。
 
 ## 8. MCP 配置
@@ -307,7 +308,7 @@ MCP 行为：
 - `idle_timeout > 0` 时 Runtime 回收空闲物理连接和发现订阅，保留逻辑客户端和已发布 Tool；下次调用重新发现并校验。
 - 多个 Toolkit 共享同一逻辑客户端时使用 `retain()`/`release()` 计数，最后一个引用释放后关闭其自有连接池。Runtime 关闭时会主动关闭它创建的池和 watch，即使仍有 Toolkit 引用。
 - 本地 stdio 使用 `PolarisStdioMCPClient` 或 `runtime.create_stdio_client()`，只管理子进程启动、超时和关闭，不构造 Polaris 网络实例。
-- MCP Tool 调用按原 Tool 名和 `instance_type="mcp"` 上报。
+- MCP Tool 调用以 `tools/call`、`tool_name=<原 Tool 名>` 和 `instance_type="mcp"` 上报；`http_status` 取最后一次实际 `tools/call` POST 的状态，无效或超长 Tool 名分别归并为 `__invalid__` / `__overflow__`。
 
 ### 8.1 完整 MCP 契约
 

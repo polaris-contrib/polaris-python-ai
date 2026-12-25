@@ -54,3 +54,6 @@ Provider 可用 `--skill-source published|mounted` 切换 Skill 驱动模式，
 已发布 Skill 通过 `--name` 和 `--version` 筛选；挂载 Skill 通过
 `--service` 读取服务元数据。临时资源在 loader 关闭时删除。
 验证条件与产物记录在 `integration/cases/agentscope/`。
+
+`agentscope/monitoring` 提供无需模型密钥的 A2A/MCP 确定性调用场景，用于验证
+Core SDK v2 七项调用监控指标；见 [`monitoring/README-zh.md`](monitoring/README-zh.md)。

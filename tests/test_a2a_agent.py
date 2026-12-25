@@ -25,6 +25,7 @@ from a2a.types import AgentCapabilities, AgentCard, AgentInterface
 from agentscope.agent import A2AAgent
 from agentscope.event import ReplyStartEvent
 from agentscope.message import Msg, TextBlock, UserMsg
+from polaris.pkg.model.service import RetStatus
 
 from polaris_ai.a2a.resolver import ResolvedAgentCard
 from polaris_ai.agentscope import PolarisA2AAgent
@@ -405,11 +406,76 @@ class PolarisA2AAgentTests(IsolatedAsyncioTestCase):
         await agent.reply("hello")
         await agent.aclose()
         self.assertEqual(1, len(reporter.calls))
-        self.assertEqual("message/send", reporter.calls[0]["method"])
+        self.assertEqual("SendMessage", reporter.calls[0]["method"])
         self.assertEqual("a2a", reporter.calls[0]["instance_type"])
         self.assertEqual("10.0.0.1", reporter.calls[0]["host"])
         self.assertEqual(1, reporter.calls[0]["port"])
         self.assertTrue(reporter.calls[0]["success"])
+
+    async def test_kwargs_factory_that_ignores_client_reports_success(self):
+        resolver = FakeResolver([resolved(native_card())])
+        reporter = FakeReporter()
+
+        def factory(card, **_kwargs):
+            return FakeAgent(card)
+
+        agent = PolarisA2AAgent(
+            resolver,
+            "weather-agent",
+            agent_factory=factory,
+            reporter=reporter,
+        )
+        await agent.reply("hello")
+        await agent.aclose()
+
+        self.assertEqual(1, len(reporter.calls))
+        self.assertTrue(reporter.calls[0]["success"])
+        self.assertEqual(RetStatus.RetSuccess, reporter.calls[0]["ret_status"])
+
+    async def test_owned_reporter_is_closed_with_the_agent(self):
+        class Consumer:
+            def __init__(self):
+                self.results = []
+
+            def sync_update_service_call_result(self, result):
+                self.results.append(result)
+
+        resolver = FakeResolver([resolved(native_card())])
+        resolver.consumer = Consumer()
+        agent = PolarisA2AAgent(
+            resolver,
+            "weather-agent",
+            agent_factory=lambda card: FakeAgent(card),
+        )
+        await agent.reply("hello")
+        reporter = agent._reporter
+        await agent.aclose()
+
+        self.assertEqual(1, len(resolver.consumer.results))
+        self.assertTrue(reporter.stats()["closed"])
+        self.assertFalse(reporter.stats()["worker_alive"])
+
+    async def test_borrowed_reporter_is_not_closed_with_the_agent(self):
+        class Reporter(FakeReporter):
+            def __init__(self):
+                super().__init__()
+                self.closed = False
+
+            def close(self, timeout=1.0):
+                self.closed = True
+                return True
+
+        resolver = FakeResolver([resolved(native_card())])
+        reporter = Reporter()
+        agent = PolarisA2AAgent(
+            resolver,
+            "weather-agent",
+            agent_factory=lambda card: FakeAgent(card),
+            reporter=reporter,
+        )
+        await agent.reply("hello")
+        await agent.aclose()
+        self.assertFalse(reporter.closed)
 
     async def test_cancelled_aclose_completes_client_and_resolver_cleanup(self):
         first = BlockingCloseAgent()

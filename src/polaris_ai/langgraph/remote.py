@@ -24,26 +24,12 @@ from polaris.pkg.model.service import InstanceType
 
 from polaris_ai._async import await_completion
 from polaris_ai.log import get_ai_logger
-from polaris_ai.metrics import PolarisCallReporter
-
-
-def _is_timeout(error: BaseException) -> bool:
-    seen = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, (TimeoutError, asyncio.TimeoutError)):
-            return True
-        if current.__class__.__name__ in {
-            "TimeoutException",
-            "ReadTimeout",
-            "ConnectTimeout",
-            "WriteTimeout",
-            "PoolTimeout",
-        }:
-            return True
-        current = current.__cause__ or current.__context__
-    return False
+from polaris_ai.metrics import (
+    PolarisCallReporter,
+    close_reporter,
+    close_reporter_sync,
+)
+from polaris_ai.monitoring import is_timeout_error
 
 
 class PolarisRemoteGraph:
@@ -67,6 +53,7 @@ class PolarisRemoteGraph:
         caller_service: str = "",
         labels: str = "",
         owns_resolver: bool = False,
+        reporter_close_timeout: float = 1.0,
         logger=None,
     ):
         if resolver is None:
@@ -85,6 +72,9 @@ class PolarisRemoteGraph:
         self._closed = False
         self.logger = logger if logger is not None else get_ai_logger("langgraph")
         self._reporter = reporter
+        self._owns_reporter = False
+        self._reporter_closed = False
+        self._reporter_close_timeout = max(0.0, float(reporter_close_timeout))
         if self._reporter is None and getattr(resolver, "consumer", None) is not None:
             self._reporter = PolarisCallReporter(
                 resolver.consumer,
@@ -93,6 +83,7 @@ class PolarisRemoteGraph:
                 labels=labels,
                 logger=self.logger,
             )
+            self._owns_reporter = True
 
     def _check_open(self):
         if self._closed:
@@ -170,7 +161,7 @@ class PolarisRemoteGraph:
                 started_at,
                 method="langgraph.invoke",
                 success=False,
-                timeout=_is_timeout(error),
+                timeout=is_timeout_error(error),
             )
             raise
         self._report_sync(endpoint, started_at, method="langgraph.invoke", success=True)
@@ -192,7 +183,7 @@ class PolarisRemoteGraph:
                 started_at,
                 method="langgraph.invoke",
                 success=False,
-                timeout=_is_timeout(error),
+                timeout=is_timeout_error(error),
             )
             raise
         await self._report(endpoint, started_at, method="langgraph.invoke", success=True)
@@ -214,7 +205,7 @@ class PolarisRemoteGraph:
                 started_at,
                 method="langgraph.stream",
                 success=False,
-                timeout=_is_timeout(error),
+                timeout=is_timeout_error(error),
             )
             raise
         self._report_sync(endpoint, started_at, method="langgraph.stream", success=True)
@@ -236,7 +227,7 @@ class PolarisRemoteGraph:
                 started_at,
                 method="langgraph.stream",
                 success=False,
-                timeout=_is_timeout(error),
+                timeout=is_timeout_error(error),
             )
             raise
         await self._report(endpoint, started_at, method="langgraph.stream", success=True)
@@ -279,26 +270,55 @@ class PolarisRemoteGraph:
         if self._closed:
             return
         self._closed = True
-        self._close_sync_graph(self._graph)
-        self._graph = None
-        self._graph_url = ""
-        if self._owns_resolver:
-            self._resolver.close()
+        try:
+            self._close_sync_graph(self._graph)
+            self._graph = None
+            self._graph_url = ""
+            if self._owns_resolver:
+                self._resolver.close()
+        finally:
+            self._close_reporter_sync()
 
     async def aclose(self):
         if self._closed:
             return
-        if self._owns_resolver:
-            await await_completion(self._resolver.async_close())
+        self._closed = True
+        try:
+            if self._owns_resolver:
+                await await_completion(self._resolver.async_close())
             await self._close_async_graph(self._graph)
-            self._closed = True
             self._graph = None
             self._graph_url = ""
-        else:
-            await self._close_async_graph(self._graph)
-            self._closed = True
-            self._graph = None
-            self._graph_url = ""
+        finally:
+            await self._close_reporter()
+
+    def _close_reporter_sync(self):
+        if self._reporter_closed or not self._owns_reporter or self._reporter is None:
+            return
+        try:
+            self._reporter_closed = close_reporter_sync(
+                self._reporter, self._reporter_close_timeout,
+            )
+        except Exception as error:
+            self.logger.warning_throttled(
+                ("close-reporter", self.graph_id),
+                "Failed to close LangGraph call reporter: graph=%s error=%r",
+                self.graph_id, error,
+            )
+
+    async def _close_reporter(self):
+        if self._reporter_closed or not self._owns_reporter or self._reporter is None:
+            return
+        try:
+            self._reporter_closed = await close_reporter(
+                self._reporter, self._reporter_close_timeout,
+            )
+        except Exception as error:
+            self.logger.warning_throttled(
+                ("close-reporter", self.graph_id),
+                "Failed to close LangGraph call reporter: graph=%s error=%r",
+                self.graph_id, error,
+            )
 
     def __enter__(self):
         self._check_open()
