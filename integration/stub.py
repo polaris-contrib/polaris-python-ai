@@ -30,6 +30,7 @@ class RegistryStub:
     def __init__(self, namespace):
         self.namespace = namespace
         self.instances = {}
+        self.contracts = {}
         self.calls = []
         self.revision = 0
         self.lock = threading.RLock()
@@ -58,7 +59,13 @@ class RegistryStub:
             self.revision += 1
             instance = service_pb2.Instance()
             instance.CopyFrom(request)
-            instance.id.value = f"ai-instance-{self.revision}"
+            identity = (request.namespace.value, request.service.value,
+                        request.host.value, request.port.value)
+            old = next((
+                row for row in self.instances.values()
+                if (row.namespace.value, row.service.value, row.host.value, row.port.value) == identity
+            ), None)
+            instance.id.value = old.id.value if old is not None else f"ai-instance-{self.revision}"
             instance.healthy.value = True
             self.instances[instance.id.value] = instance
             return response_pb2.Response(code={"value": 200000}, instance=instance)
@@ -75,9 +82,21 @@ class RegistryStub:
             self.revision += 1
         return response_pb2.Response(code={"value": 200000})
 
+    async def ReportServiceContract(self, request, **kwargs):
+        key = (request.namespace, request.service, request.name, request.protocol, request.version)
+        with self.lock:
+            self.calls.append(("report_contract", request))
+            self.contracts[key] = contract_pb2.ServiceContract()
+            self.contracts[key].CopyFrom(request)
+        return response_pb2.Response(code={"value": 200000})
+
     async def GetServiceContract(self, request, **kwargs):
+        key = (request.namespace, request.service, request.name, request.protocol, request.version)
         with self.lock:
             self.calls.append(("get_contract", request))
+            published = self.contracts.get(key)
+        if published is not None:
+            return response_pb2.Response(code={"value": 200000}, serviceContract=published)
         contract = contract_pb2.ServiceContract(
             namespace=request.namespace,
             service=request.service,

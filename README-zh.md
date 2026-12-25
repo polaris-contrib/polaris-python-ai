@@ -46,6 +46,7 @@ uv run python -m pytest
 pip install "polaris-python-ai[a2a]"
 pip install "polaris-python-ai[agentscope]"
 pip install "polaris-python-ai[langgraph]"
+pip install "polaris-python-ai[langgraph,langgraph-mcp,langgraph-skill]"
 pip install "polaris-python-ai[mcp]"
 ```
 
@@ -318,6 +319,24 @@ Polaris 实例。Resolver 只选择对应 graph 的健康、未隔离实例，�
 `POLARIS_SERVER_ADDRESS`、`POLARIS_TOKEN`、`POLARIS_SERVICE_TOKEN` 和
 `POLARIS_NAMESPACE` 作为回退。
 
+基础注册、`RemoteGraph` 调用和已知 A2A 服务调用示例见
+[examples/langgraph](examples/langgraph/README-zh.md)。
+
+### LangGraph MCP、Skill 和 AgentCard
+
+`PolarisLangGraphMCPClient` 通过 Polaris 发现 MCP 服务，并将工具交给原生
+`ToolNode`。 `PolarisLangGraphSkillLoader` 加载已发布或由服务挂载的 Skill，
+每轮图调用使用自己的快照。 `PolarisLangGraphTools` 把这些工具与 A2A 自动发现
+接入同一张图。运行命令见 [LangGraph 示例](examples/langgraph/README-zh.md)。
+
+### LangGraph A2A 自动搜索
+
+安装 `polaris-python-ai[langgraph,a2a]`，确保 `langgraph-prebuilt>=1.0.2`，
+再设置 `POLARIS_AI_LANGGRAPH_A2A_AUTO_DISCOVERY_ENABLED=true`。
+适配器在当前 Polaris 命名空间提供 `discover_agents` 和 `invoke_agent`。
+参考协调图优先派发已配置的静态目标，动态候选仅在本轮图运行中有效。
+[运行示例与配置](examples/langgraph/a2a-auto-discovery/README-zh.md)
+
 ## 验证
 
 ```bash
@@ -326,13 +345,17 @@ uv build
 ./integration/verify.sh
 ./integration/verify.sh --only agentscope/a2a/skill
 ./integration/verify.sh --only agentscope/mcp
+./integration/verify.sh --only langgraph/a2a
+./integration/verify.sh --only langgraph/a2a-auto-discovery
+./integration/verify.sh --only langgraph/remote_graph
+./integration/verify.sh --only langgraph/mcp,langgraph/skill,langgraph/a2a/agentcard
 ./integration/verify_e2e.sh --only agentscope/a2a
 ```
 
 已验证原生 Toolkit、官方 A2A 类型、公开 SDK 包装器，以及本地 JSON-RPC/SSE 调用。
-单元测试使用确定性 SDK 替身。integration 离线验证使用真实 SDK 和 AgentScope，
+单元测试使用确定性 SDK 替身。integration 离线验证使用真实 SDK、AgentScope 和 LangGraph，
 仅替换 Polaris gRPC 边界；真实注册中心验证由 verify_e2e.sh 显式运行。
 运行参数、前置资源、日志和清理见 [integration/README.md](integration/README.md)。
-可运行的已发布 Skill、挂载 Skill、A2A provider / consumer 和 Skill 驱动 A2A 示例见
-[examples/agentscope](examples/agentscope/README.md)，A2A Echo 示例无需模型密钥。
-真实 MCP Server E2E、远端 Controller 治理和 Skill 写操作暂不在当前范围。
+可运行的 AgentScope 与 LangGraph 示例见
+[examples](examples/README-zh.md)，基础 A2A 和 RemoteGraph 示例无需模型密钥。
+真实环境的 LangGraph 用例覆盖 MCP 发现和调用、Skill 下载与挂载和同实例卡片更新。

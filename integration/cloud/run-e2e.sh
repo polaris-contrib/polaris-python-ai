@@ -33,14 +33,17 @@ usage() {
     cat <<EOF
 Usage: $0 --server HOST:8091 [options] [-- extra verify_e2e args]
 
-By default, run all registered AgentScope E2E cases and
+By default, run all registered E2E cases and
 agentscope/monitoring in cloud Push mode.
 
 Options:
   --server ADDRESS       Polaris registry address; default: POLARIS_SERVER_ADDRESS
   --namespace NS         E2E namespace; default: ${NAMESPACE}
   --only LIST            Comma-separated cases or groups (examples:
-                         agentscope/a2a-auto-discovery, agentscope/monitoring)
+                         agentscope/a2a-auto-discovery,
+                         langgraph/a2a, langgraph/remote_graph,
+                         langgraph/a2a-auto-discovery, langgraph/a2a/agentcard,
+                         langgraph/mcp, langgraph/skill, agentscope/monitoring)
                          default: all registered cases
   --all                  Run every registered case and prepare fixtures (default)
   --pushgateway-address URL
@@ -201,6 +204,9 @@ selection_needs_fixtures() {
     local IFS=','
     for item in $selection; do
         case "${item// /}" in
+            langgraph|langgraph/a2a|langgraph/a2a/agentcard|langgraph/mcp|langgraph/skill|langgraph/skill/*)
+                return 0
+                ;;
             agentscope|agentscope/a2a|agentscope/a2a/skill|agentscope/a2a/dynamic_skill|agentscope/mcp|agentscope/runtime|agentscope/runtime/multi_agent|agentscope/skill|agentscope/skill/published|agentscope/skill/mounted|agentscope/skill/console_agent|agentscope/agent_service)
                 return 0
                 ;;
@@ -227,6 +233,31 @@ PYTHON_BIN="$(cloud_find_python "$PYTHON_REQUEST" "$TARGET_PYTHON" "$BUNDLED")" 
     cloud_die "Python >=3.12 is required"
 }
 cloud_prepare_runtime "$ROOT" "$PYTHON_BIN" "$TARGET_PYTHON"
+if [[ "$ALL" == true || "$ONLY" == *langgraph* ]]; then
+    "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph' ||
+        cloud_die "runtime does not contain the LangGraph integration"
+fi
+if [[ "$ALL" == true || ",${ONLY}," == *",langgraph,"* || \
+      ",${ONLY}," == *",langgraph/a2a-auto-discovery,"* ]]; then
+    "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph._auto_discovery_tools' ||
+        cloud_die "runtime does not contain the LangGraph A2A auto-discovery tools"
+fi
+
+if [[ "$ALL" == true || ",${ONLY}," == *",langgraph,"* ||
+      ",${ONLY}," == *",langgraph/a2a,"* || "$ONLY" == *langgraph/a2a/agentcard* ]]; then
+    "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph.a2a' ||
+        cloud_die "runtime does not contain the LangGraph A2A provider"
+fi
+if [[ "$ALL" == true || ",${ONLY}," == *",langgraph,"* || "$ONLY" == *langgraph/mcp* ||
+      ",${ONLY}," == *",langgraph/a2a,"* || "$ONLY" == *langgraph/a2a/agentcard* ]]; then
+    "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph.mcp' ||
+        cloud_die "runtime does not contain the LangGraph MCP integration"
+fi
+if [[ "$ALL" == true || ",${ONLY}," == *",langgraph,"* || "$ONLY" == *langgraph/skill* ||
+      ",${ONLY}," == *",langgraph/a2a,"* || "$ONLY" == *langgraph/a2a/agentcard* ]]; then
+    "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph.skill' ||
+        cloud_die "runtime does not contain the LangGraph Skill integration"
+fi
 
 if [[ "$RUN_MONITORING" == true && -z "$PUSHGATEWAY" ]]; then
     PUSHGATEWAY="$(cloud_derive_pushgateway_address "$SERVER" "$PYTHON_BIN")" ||

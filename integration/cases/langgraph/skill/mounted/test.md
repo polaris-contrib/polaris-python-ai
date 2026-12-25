@@ -1,0 +1,10 @@
+# 加载挂载 Skill
+
+```bash
+./integration/verify.sh --only langgraph/skill/mounted
+./integration/verify_e2e.sh --only langgraph/skill/mounted
+```
+
+读取服务快照中的挂载列表，按挂载版本下载。离线验证只读取匹配命名空间的挂载。真实模式使用 `POLARIS_AGENT_SERVICE`。
+
+`console.log`、`verification.log`、`result.json` 与 SDK 日志保存在本用例的 `.logs/`。独占实例由用例反注册，真实服务的资源归属按集成运行器记录。

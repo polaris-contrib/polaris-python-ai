@@ -60,11 +60,15 @@ def server_address(args):
     return addresses[0]
 
 
-def context(args, *, entry=None, component=None):
+def context(args, *, entry=None, component=None, connector_token=None, addresses=None):
     config = Configuration.from_file(args.config) if args.config else Configuration.from_env()
     config.set_default()
     if args.address:
-        config.global_config.server_connector.addresses = [args.address]
+        addresses = [args.address]
+    if addresses is not None:
+        config.get_global().get_server_connector().addresses = list(addresses)
+    if connector_token is not None:
+        config.get_global().get_server_connector().token = connector_token
     skill_address = args.skill_address
     if not skill_address and args.address:
         from polaris.pkg.model.util import get_ip_from_int_with_port

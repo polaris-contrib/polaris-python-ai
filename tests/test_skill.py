@@ -116,11 +116,11 @@ class SkillTests(IsolatedAsyncioTestCase):
         self.download()
         self.download(version="v2")
         loader = self.loader()
-        with patch("polaris_ai.agentscope.skill.time.monotonic", return_value=10):
+        with patch("polaris_ai._skill.time.monotonic", return_value=10):
             first = (await loader.list_skills())[0]
-        with patch("polaris_ai.agentscope.skill.time.monotonic", return_value=39):
+        with patch("polaris_ai._skill.time.monotonic", return_value=39):
             self.assertIs(first, (await loader.list_skills())[0])
-        with patch("polaris_ai.agentscope.skill.time.monotonic", return_value=40):
+        with patch("polaris_ai._skill.time.monotonic", return_value=40):
             self.assertIsNot(first, (await loader.list_skills())[0])
 
     async def test_configured_names_skip_list_and_active_key_is_distinct(self):
@@ -239,12 +239,12 @@ class SkillTests(IsolatedAsyncioTestCase):
         loader = self.loader(names=["weather"], version="v1", cache_max_age=10)
         first = (await loader.list_skills())[0]
         self.engine.downloads[("weather", "v1")] = RuntimeError("offline")
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 11):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 11):
             self.assertIs(first, (await loader.list_skills())[0])
         self.download(version="v1", data=skill_zip(markdown=(
             "---\nname: weather\ndescription: refreshed\n---\nUse weather.txt.\n"
         )))
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 12):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 12):
             second = (await loader.list_skills())[0]
         self.assertIsNot(first, second)
         self.assertEqual("refreshed", second.description)
@@ -266,7 +266,7 @@ class SkillTests(IsolatedAsyncioTestCase):
                 "---\nname: weather\ndescription: refreshed\n---\nUse weather.txt.\n"
             )),
         )
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 6):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 6):
             second = (await loader.list_skills())[0]
         self.assertIsNot(first, second)
         self.assertEqual("refreshed", second.description)
@@ -281,7 +281,7 @@ class SkillTests(IsolatedAsyncioTestCase):
         )
         loader = self.loader(names=["weather"], cache_max_age=5, failure_threshold=0)
         first = (await loader.list_skills())[0]
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 6):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 6):
             for data in (b"not a ZIP file", b""):
                 self.engine.downloads[("weather", "")] = SkillDownloadResponse(
                     version="v1", content_type="application/zip", data=data,
@@ -297,13 +297,13 @@ class SkillTests(IsolatedAsyncioTestCase):
         first = (await loader.list_skills())[0]
 
         self.engine.downloads[("weather", "")] = RuntimeError("download offline")
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 6):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 6):
             self.assertIs(first, (await loader.list_skills())[0])
 
         self.engine.downloads[("weather", "")] = SkillDownloadResponse(
             version="v2", content_type="application/zip", data=b"not a ZIP file",
         )
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 7):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 7):
             self.assertIs(first, (await loader.list_skills())[0])
 
     async def test_fixed_version_failure_does_not_fallback_to_active(self):
@@ -450,7 +450,7 @@ class SkillTests(IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             await loader.async_get_skill("weather")
         self.download()
-        with patch("polaris_ai.agentscope.skill._MAX_ARCHIVE_BYTES", 10):
+        with patch("polaris_ai._skill._MAX_ARCHIVE_BYTES", 10):
             with self.assertRaisesRegex(ValueError, "limit"):
                 await loader.async_get_skill("weather")
 

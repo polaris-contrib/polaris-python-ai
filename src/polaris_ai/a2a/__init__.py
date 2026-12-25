@@ -35,11 +35,18 @@ from .auto_discovery import (
     validate_query,
     validate_task,
 )
+from .cards import (
+    PolarisAgentCardDocument,
+    PolarisAgentCardTemplate,
+    build_agent_card,
+    build_agent_card_document,
+    listener_url,
+)
 from .chain import (
     CHAIN_ID_HEADER,
     HOP_COUNT_HEADER,
-    MAX_HOPS_HEADER,
     MAX_CHAIN_HOPS,
+    MAX_HOPS_HEADER,
     A2AChainContext,
     A2AChainMiddleware,
     ChainHeaderError,
@@ -63,7 +70,7 @@ from .resolver import (
     normalize_protocol_binding,
     select_interface,
 )
-from .server import PolarisA2AServerRegistration, wrap_agent_asgi_app
+from .server import AgentCardUpdateResult, PolarisA2AServerRegistration, wrap_agent_asgi_app
 
 __all__ = [
     "A2ATransport",
@@ -78,6 +85,12 @@ __all__ = [
     "ResolvedAgentCard",
     "UnsupportedProtocolBindingError",
     "PolarisA2AServerRegistration",
+    "AgentCardUpdateResult",
+    "PolarisAgentCardDocument",
+    "PolarisAgentCardTemplate",
+    "build_agent_card",
+    "build_agent_card_document",
+    "listener_url",
     "wrap_agent_asgi_app",
     "normalize_protocol_binding",
     "select_interface",

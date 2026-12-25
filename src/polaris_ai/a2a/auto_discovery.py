@@ -25,7 +25,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from threading import RLock
 
@@ -330,12 +330,14 @@ class AutoDiscoveryRun:
         deadline: float | None = None,
         static_matched: bool = False,
         self_service: str = "",
+        credential_validator: Callable[[tuple[str, str, str]], bool] | None = None,
     ):
         self.run_id = str(uuid.uuid4())
         self.namespace = namespace
         self.root_task = root_task
         self.chain = chain
         self.credential = credential
+        self._credential_validator = credential_validator
         self.principal = principal
         self.tenant = tenant
         self.caller_key = caller_key or self.run_id
@@ -349,12 +351,20 @@ class AutoDiscoveryRun:
     def credential_key(self):
         return (self.credential, self.principal, self.tenant)
 
+    def credentials_current(self) -> bool:
+        validator = self._credential_validator
+        if validator is None or validator(self.credential_key()):
+            return True
+        self.close()
+        return False
+
     def invalidate_candidates(self):
         self.pool.invalidate()
 
     def close(self):
         self.active = False
         self.closed = True
+        self._credential_validator = None
         self.pool.clear()
 
 
@@ -757,7 +767,7 @@ class _LimitedAsyncStream(httpx.AsyncByteStream):
 class _SendAdmission:
     """Single-send admission gate applied at the final HTTP transport."""
 
-    def __init__(self, run: AutoDiscoveryRun, search: _CandidateSearch | None,
+    def __init__(self, run: AutoDiscoveryRun | None, search: _CandidateSearch | None,
                  outbound_chain: A2AChainContext, deadline: float | None):
         self.run = run
         self.search = search
@@ -773,27 +783,35 @@ class _SendAdmission:
                 raise _AdmissionDenied(STATUS_INVOCATION_FAILED,
                                        "remote Agent request was already sent")
             run = self.run
-            if run is None or run.closed or not run.active:
-                raise _AdmissionDenied(STATUS_CANDIDATE_EXPIRED,
-                                       "agent discovery run has ended")
-            if run.static_matched:
-                raise _AdmissionDenied(STATUS_CANDIDATE_UNAUTHORIZED,
-                                       "dynamic Agent discovery is disabled")
+            # The configured-static entry point has no candidate run.
+            if run is not None:
+                if run.closed or not run.active:
+                    raise _AdmissionDenied(STATUS_CANDIDATE_EXPIRED,
+                                           "agent discovery run has ended")
+                if run.static_matched:
+                    raise _AdmissionDenied(STATUS_CANDIDATE_UNAUTHORIZED,
+                                           "dynamic Agent discovery is disabled")
             if self.deadline is not None and time.monotonic() >= self.deadline:
                 raise _AdmissionDenied(STATUS_INVOCATION_FAILED,
                                        "Agent invocation deadline exceeded")
-            if self.search is not None:
-                if not run.pool.current(self.search):
-                    raise _AdmissionDenied(
-                        STATUS_CANDIDATE_EXPIRED,
-                        "candidate is no longer current, run discover_agents again",
-                    )
-                if run.credential_key() != self.search.credential:
+            if run is not None:
+                if not run.credentials_current():
                     raise _AdmissionDenied(STATUS_CANDIDATE_UNAUTHORIZED,
                                            "catalog credentials changed, run discover_agents again")
-            if run.chain.hop_count >= run.chain.max_hops:
-                raise _AdmissionDenied(STATUS_HOP_LIMIT_EXCEEDED,
-                                       "remote Agent hop limit reached")
+                if self.search is not None:
+                    if not run.pool.current(self.search):
+                        raise _AdmissionDenied(
+                            STATUS_CANDIDATE_EXPIRED,
+                            "candidate is no longer current, run discover_agents again",
+                        )
+                    if run.credential_key() != self.search.credential:
+                        raise _AdmissionDenied(
+                            STATUS_CANDIDATE_UNAUTHORIZED,
+                            "catalog credentials changed, run discover_agents again",
+                        )
+                if run.chain.hop_count >= run.chain.max_hops:
+                    raise _AdmissionDenied(STATUS_HOP_LIMIT_EXCEEDED,
+                                           "remote Agent hop limit reached")
             headers = request.headers
             for name in CHAIN_HEADERS:
                 for key in [key for key in list(headers.keys())
@@ -836,6 +854,20 @@ class HttpClientA2AInvoker:
         self.logger = logger if logger is not None else get_ai_logger("a2a")
         self.metrics = metrics if metrics is not None else get_ai_metrics()
 
+    async def send_static(
+        self, resolved: ResolvedAgentCard, task: str, chain: A2AChainContext, *,
+        deadline: float | None = None,
+    ) -> InvocationResult:
+        """Send once to a configured Agent whose card was resolved by the application."""
+        try:
+            outbound = chain.next_hop()
+        except ChainHopLimitError:
+            return InvocationResult(
+                status=STATUS_HOP_LIMIT_EXCEEDED, message="remote Agent hop limit reached",
+            )
+        admission = _SendAdmission(None, None, outbound, deadline)
+        return await self.send("", resolved, validate_task(task), admission)
+
     async def send(self, candidate_id: str, resolved: ResolvedAgentCard, task: str,
                    admission: _SendAdmission) -> InvocationResult:
         from a2a.client import ClientCallContext, ClientConfig, ClientFactory
@@ -868,7 +900,9 @@ class HttpClientA2AInvoker:
                 role=Role.ROLE_USER,
                 parts=[Part(text=task)],
             ))
-            context = ClientCallContext(timeout=timeout)
+            context = ClientCallContext(
+                timeout=timeout, service_parameters=admission.outbound_chain.headers(),
+            )
             return await self._consume(candidate_id, a2a_client, request, context)
         except asyncio.CancelledError:
             raise
@@ -889,7 +923,7 @@ class HttpClientA2AInvoker:
                     message="remote Agent endpoint rejected the request credentials",
                 )
             self.logger.warning_throttled(
-                ("auto-discovery-send", candidate.namespace, candidate.service),
+                ("auto-discovery-send", resolved.card.name),
                 "Polaris A2A auto discovery invocation failed: candidate=%s error=%r",
                 candidate_id, error,
             )
@@ -1097,6 +1131,7 @@ class PolarisAutoDiscovery:
         deadline: float | None = None,
         static_matched: bool | None = None,
         self_service: str = "",
+        credential_validator: Callable[[tuple[str, str, str]], bool] | None = None,
     ) -> AutoDiscoveryRun:
         self._check_open()
         if static_matched is None:
@@ -1113,6 +1148,7 @@ class PolarisAutoDiscovery:
             deadline=deadline,
             static_matched=static_matched,
             self_service=self_service,
+            credential_validator=credential_validator,
         )
         with self._lock:
             self._runs.add(run)
@@ -1204,7 +1240,7 @@ class PolarisAutoDiscovery:
                 self.namespace, internal_reason or visible, elapsed,
             )
             return DiscoverResult((), visible, None, internal_reason)
-        if not run.pool.commit(search, candidates, credential):
+        if not run.credentials_current() or not run.pool.commit(search, candidates, credential):
             candidates = []
             reason = REASON_SEARCH_SUPERSEDED
         outcome = internal_reason or reason or "success"
@@ -1299,7 +1335,7 @@ class PolarisAutoDiscovery:
                 self.namespace,
             )
             return None
-        if not run.pool.admit_fallback(search):
+        if not run.credentials_current() or not run.pool.admit_fallback(search):
             return None
         candidate = AgentCandidate(
             candidate_id="", namespace=target.namespace, service=target.service,
@@ -1321,6 +1357,11 @@ class PolarisAutoDiscovery:
                                 task: str,
                                 search: _CandidateSearch | None) -> InvocationResult:
         candidate_id = candidate.candidate_id
+        if not run.credentials_current():
+            return InvocationResult(
+                candidate_id=candidate_id, status=STATUS_CANDIDATE_UNAUTHORIZED,
+                message="catalog credentials changed, run discover_agents again",
+            )
         revalidation_status = (STATUS_REVALIDATION_FAILED if search is not None
                                else STATUS_INVOCATION_FAILED)
         if self._deadline_expired(run):
@@ -1346,6 +1387,11 @@ class PolarisAutoDiscovery:
         if search is not None:
             if not run.pool.current(search) or run.credential_key() != search.credential:
                 return self._candidate_expired(candidate_id)
+        if not run.credentials_current():
+            return InvocationResult(
+                candidate_id=candidate_id, status=STATUS_CANDIDATE_UNAUTHORIZED,
+                message="catalog credentials changed, run discover_agents again",
+            )
         if run.closed or not run.active:
             return self._candidate_expired(candidate_id)
         instances = [] if response is None else response.get_instances()
