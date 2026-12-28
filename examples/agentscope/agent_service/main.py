@@ -155,6 +155,7 @@ async def main(argv=None):
                 version="1.0.0",
                 protocol="http",
                 metadata={
+                    "ai-agent-name": args.service,
                     "framework": "agentscope",
                     "agent-service": "true",
                 },

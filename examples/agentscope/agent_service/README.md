@@ -17,6 +17,11 @@ and uses the selected local TCP source IP for both HTTP listening and instance
 registration. `--address`, environment variables, and `--config` all determine
 that server address; `--host` is only an explicit override.
 
+The registered instance carries `ai-agent-name=<service>` so Polaris classifies
+the service as an AI Agent, along with `framework=agentscope` and
+`agent-service=true`. It does not publish an A2A AgentCard because it only
+exposes the custom `/health` and `/chat` HTTP endpoints.
+
 ```bash
 curl http://127.0.0.1:8000/health
 curl -X POST http://127.0.0.1:8000/chat \

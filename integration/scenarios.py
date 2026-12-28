@@ -1858,6 +1858,27 @@ async def verify_agent_service(address, namespace, stub):
         assert descriptor["host"] == host
         if ownership is not None:
             record_ownership(ownership, instance_id)
+        probe = _common.context(
+            _common.parser("Service probe").parse_args(sdk_arguments(address, namespace)),
+            component="service-probe",
+        )
+        consumer = ConsumerAPI(probe)
+
+        async def registered():
+            snapshot = await consumer.async_get_all_instances(
+                GetAllInstancesRequest(
+                    namespace=namespace,
+                    service=service,
+                    timeout=1000,
+                )
+            )
+            return next(
+                (item for item in snapshot.get_instances() if item.get_id() == instance_id),
+                None,
+            )
+
+        instance = await eventually(registered, task=task)
+        assert instance.get_metadata().get("ai-agent-name") == service
         endpoint = descriptor["endpoint"]
         health = await asyncio.to_thread(_json_request, f"{endpoint}/health")
         assert health["status"] == "ok"
@@ -1883,10 +1904,11 @@ async def verify_agent_service(address, namespace, stub):
         try:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-            probe = _common.context(
-                _common.parser("Service probe").parse_args(sdk_arguments(address, namespace)),
-                component="service-probe",
-            )
+            if probe is None:
+                probe = _common.context(
+                    _common.parser("Service probe").parse_args(sdk_arguments(address, namespace)),
+                    component="service-probe",
+                )
             if instance_id is not None:
                 consumer = ConsumerAPI(probe)
 
