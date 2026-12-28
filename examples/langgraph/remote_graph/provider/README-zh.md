@@ -13,6 +13,13 @@ uv run --no-sync python -m examples.langgraph.remote_graph.provider.main \
   --port 8123
 ```
 
-HTTP 服务启动后，示例通过 `PolarisLangGraphRegistrar` 注册实际监听端口和
-`langgraph.graph-id`、`langgraph.path`、`langgraph.protocol` metadata。这个最小
-端点用于离线演示和验证；生产环境应把注册逻辑指向真实 LangGraph Server。
+HTTP 服务启动后，示例通过 `PolarisLangGraphRegistrar` 注册实际监听端口，写入
+`ai-agent-name` 和 `langgraph.graph-id`、`langgraph.path`、`langgraph.protocol`。
+允许自动建服务时，Polaris 将新服务登记为 `AI_AGENT`。同名服务沿用已登记的类型，
+原先登记为微服务的部署可迁到新建的 `AI_AGENT` 服务名并更新调用方配置。
+
+示例仅开放 Runs。应用也可在 Runs 和 A2A 端点就绪后，调用
+`register(service, transports, agent_card=card)` 或 `async_register()`，同时写入
+`ai-agent-card` 和 `ai-a2a-version=1.0`。Card 的名称须与服务名一致，接口须使用
+注册实例的 IP，A2A 可使用独立端口。部署侧可在服务目录发布
+`ai-agent-protocols=langgraph` 或 `ai-agent-protocols=langgraph,a2a`，用于 A2A 搜索。

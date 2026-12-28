@@ -14,8 +14,16 @@ uv run --no-sync python -m examples.langgraph.remote_graph.provider.main \
   --port 8123
 ```
 
-After HTTP startup it registers the listening port plus
-`langgraph.graph-id`, `langgraph.path`, and `langgraph.protocol` metadata
-through `PolarisLangGraphRegistrar`. This minimal endpoint is for the example
-and offline verification; production applications should register a real
-LangGraph Server endpoint.
+After HTTP startup, `PolarisLangGraphRegistrar` registers the listening port
+with `ai-agent-name`, `langgraph.graph-id`, `langgraph.path`, and
+`langgraph.protocol`. With service auto-creation enabled, Polaris creates new
+services as `AI_AGENT`. Existing service names retain their registered type.
+Deployments registered as microservices can move to a new `AI_AGENT` service
+name and update their consumers.
+
+This example serves Runs only. Once both Runs and A2A endpoints are ready,
+applications can pass `agent_card=card` to `register()` or `async_register()`
+to publish `ai-agent-card` and `ai-a2a-version=1.0`. The card name must match
+the service name and its interfaces must use the registered IP address.
+A2A can use a separate port. Publish `ai-agent-protocols=langgraph` or
+`ai-agent-protocols=langgraph,a2a` in the service catalog for A2A discovery.

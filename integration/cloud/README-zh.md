@@ -6,7 +6,7 @@
 上传到测试环境后连接真实 Polaris 完成两套云端验证：
 
 - `run-e2e.sh`：统一云端入口。默认运行全部 24 个 E2E 用例（含 9 个 LangGraph
-  用例），并包含 `agentscope/monitoring` 监控验证；
+  用例），并包含 `agentscope/monitoring` 和 `langgraph/monitoring` 监控验证；
   监控在云端默认使用 Push 模式。
 - `run-monitoring-e2e.sh`：A2A/MCP v2 调用监控 Push 验证。注册确定性的
   Agent 与 MCP Provider，经回环中继把批次推送到真实 Pushgateway，校验批次接收结果
@@ -18,7 +18,7 @@
 目录查询、按 token 过滤可见服务，以及选中服务的一次性实例查询；否则场景会
 明确失败，不会回退到离线 Stub。
 
-完整云端测试流程、默认 25 项用例、fixture 生命周期、判定标准和异常清理见
+完整云端测试流程、默认 26 项用例、fixture 生命周期、判定标准和异常清理见
 部署包内（与仓库路径相同）的 `integration/cloud/test.md`。本文档重点说明
 打包、上传、运行选项、资源清理和日志回传。
 
@@ -131,6 +131,9 @@ POLARIS_TOKEN=<optional-sdk-token> \
   --timeout 120 --runs-root /data/monitoring-runs
 ```
 
+- 只验证 LangGraph 可运行 `./run-e2e.sh --only langgraph/monitoring --server '<host>:8091'`。
+  独立入口使用 `--framework langgraph`。LangGraph 的 `mixed` 输出 10 组 / 70 个样本，
+  `success` 输出 6 组 / 42 个样本。
 - 默认场景为 `mixed`，产生 8 组序列 / 56 个样本，覆盖 Agent
   `SendMessage`、`SendStreamingMessage`、MCP `search`/`lookup`、HTTP 403/503
   和 HTTP 200 Tool Error。
@@ -149,8 +152,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
 
 ## 云端运行
 
-默认运行全部用例（15 个 AgentScope 和 9 个 LangGraph E2E 用例 +
-`agentscope/monitoring` 监控 Push 验证）：
+默认运行 15 个 AgentScope 和 9 个 LangGraph E2E 用例，再执行两个框架的
+监控 Push 用例。
 
 ```bash
 POLARIS_SERVICE_TOKEN=<optional-service-token> \
@@ -161,7 +164,7 @@ POLARIS_TOKEN=<optional-sdk-token> \
 监控在云端默认使用 Push 模式，Pushgateway 地址默认取
 `http://<polaris-host>:9091`，可通过 `--pushgateway-address` 或
 `POLARIS_PUSHGATEWAY_ADDRESS` 覆盖。`--only` 可手动指定部分用例或分组，
-也支持单独选择 `agentscope/monitoring`：
+也支持单独选择 `agentscope/monitoring` 或 `langgraph/monitoring`。
 
 ```bash
 # 只运行指定 E2E 用例或分组
@@ -173,7 +176,7 @@ POLARIS_TOKEN=<optional-sdk-token> \
 # 只运行监控（云端固定 Push，默认 mixed 场景）
 ./run-e2e.sh \
   --server <polaris-host>:8091 \
-  --only agentscope/monitoring \
+  --only langgraph/monitoring \
   --pushgateway-address http://<pushgateway>:9091
 
 # 显式指定 --all 与默认行为相同：运行全部 E2E 用例和监控 Push 验证
@@ -254,7 +257,7 @@ POLARIS_E2E_NAMESPACE=polaris-python-integration \
 ## 用例总览
 
 `./run-e2e.sh` 默认（以及显式 `--all`）按以下顺序运行 24 个真实 Polaris
-E2E 用例和 1 个云端 Push 监控用例；E2E 用例在独立子进程中执行并追加
+E2E 用例和 2 个云端 Push 监控用例。E2E 用例在独立子进程中执行并追加
 `--real`。用例的完整断言与资源说明见 [总说明的用例总览](../test.md)
 及每个用例链接的 `test.md`。
 
@@ -285,15 +288,17 @@ E2E 用例和 1 个云端 Push 监控用例；E2E 用例在独立子进程中执
 | 23 | `langgraph/skill/console_agent` | 在同一张图上运行多次 Skill 读取 | 已发布 Skill |
 | 24 | `langgraph/a2a/agentcard` | 动态 Skill、显式 AgentCard 发布、跨框架多协议调用及 MCP 回包 | 已发布 Skill |
 | 25 | `agentscope/monitoring` | A2A/MCP v2 七项调用指标云端 Push 验证（默认 `mixed`，8 组/56 样本） | 无 |
+| 26 | `langgraph/monitoring` | A2A/MCP/RemoteGraph v2 七项调用指标云端 Push 验证（默认 `mixed`，10 组/70 样本） | 无 |
 
 单独运行 LangGraph 用例可执行
 `./run-e2e.sh --server <host>:8091 --only langgraph`，或用
 `--only langgraph/a2a`、`--only langgraph/a2a-auto-discovery`、
-`--only langgraph/remote_graph` 选择单项。用例自行启动 Provider。
+`--only langgraph/remote_graph` 或 `--only langgraph/monitoring` 选择单项。
+用例自行启动 Provider。
 [LangGraph 验证步骤](../cases/langgraph/test.md)
 
 `agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是 `agentscope/a2a`
-分组的子选择器，不在默认 25 项中单独重复执行。各 E2E 用例的详细文档位于
+分组的子选择器，不在默认 26 项中单独重复执行。各 E2E 用例的详细文档位于
 `integration/cases/<framework>/<case>/test.md`。
 
 ## 运行产物
@@ -314,7 +319,8 @@ cloud-runs/<run-id>/
 ├── fixtures-sdk/
 ├── logs/
 │   └── agentscope/a2a-auto-discovery/verify-e2e-.../
-├── monitoring/
+├── monitoring-agentscope/
+├── monitoring-langgraph/
 │   ├── manifest.json
 │   ├── summary.json
 │   ├── analysis.txt
@@ -382,7 +388,7 @@ integration/cloud/.build/  # 临时构建目录、wheel、requirements 和 stagi
 
 ### 清理监控验证资源
 
-监控用例（`agentscope/monitoring`）创建的 Agent/MCP 服务和 MCP Service
+两个监控用例创建的 Agent/MCP 服务和 MCP Service
 Contract 记录在对应运行目录的 `resources.json` 中，由
 `cleanup-monitoring.sh` 清理；普通 E2E 用例的
 `./cleanup.sh --delete-services` 不处理这些资源。
@@ -401,8 +407,8 @@ Contract 记录在对应运行目录的 `resources.json` 中，由
 # 单独运行 run-monitoring-e2e.sh 时，运行目录为 cloud-runs/<run-id>
 ./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>
 
-# 通过 run-e2e.sh 统一运行时，监控子运行目录为 cloud-runs/<run-id>/monitoring
-./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring
+# 通过 run-e2e.sh 运行 LangGraph 时，子目录为 monitoring-langgraph。AgentScope 为 monitoring-agentscope
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
 
 确认预览结果后去掉 `--dry-run` 执行删除：
@@ -410,7 +416,7 @@ Contract 记录在对应运行目录的 `resources.json` 中，由
 ```bash
 ./cleanup-monitoring.sh
 ./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>
-./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
 
 `cleanup-monitoring.sh` 会读取运行目录中的 `manifest.json` 和

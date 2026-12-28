@@ -26,7 +26,7 @@ import time
 import unicodedata
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from threading import RLock
 
 import httpx
@@ -36,27 +36,28 @@ from polaris.pkg.model.agent_discovery import (
     GetAgentServicesRequest,
 )
 from polaris.pkg.model.error import ErrorCode, SDKError, ServerCode
+from polaris.pkg.model.service import InstanceType, RetStatus
 
-from polaris_ai.a2a._card import (
-    META_AGENT_CARD,
-    META_AGENT_NAME,
-    prepare_agent_card,
-)
+from polaris_ai._async import await_completion
 from polaris_ai.a2a.chain import (
     CHAIN_HEADERS,
     A2AChainContext,
     ChainHopLimitError,
 )
+from polaris_ai.a2a.observation import (
+    A2ACallObservation,
+    classify_a2a_call,
+    classify_a2a_request,
+)
 from polaris_ai.a2a.resolver import (
-    AgentCardNotFoundError,
     PolarisA2AResolver,
     ResolvedAgentCard,
-    normalize_protocol_binding,
-    select_interface,
     _stable_index,
+    normalize_protocol_binding,
 )
 from polaris_ai.log import get_ai_logger
 from polaris_ai.metrics import get_ai_metrics
+from polaris_ai.monitoring import ret_code_for_status
 
 DISCOVER_AGENTS_TOOL_NAME = "discover_agents"
 INVOKE_AGENT_TOOL_NAME = "invoke_agent"
@@ -83,6 +84,7 @@ DEFAULT_INVOCATION_TIMEOUT_SECONDS = 30.0
 META_PUBLIC_DESCRIPTION = "ai-agent-description"
 META_PUBLIC_CARD_URL = "ai-agent-card-url"
 META_PUBLIC_SKILLS = "ai-agent-skills"
+META_PUBLIC_PROTOCOLS = "ai-agent-protocols"
 PUSH_EMPTY_PROTECTION_METADATA = "internal-empty-protection"
 
 REASON_NO_ELIGIBLE_MATCH = "no_eligible_match"
@@ -239,6 +241,7 @@ class _CatalogService:
     skills: tuple[AgentSkillSummary, ...] = ()
     tags: tuple[str, ...] = ()
     agent_card_url: str = ""
+    supports_a2a: bool = True
 
 
 @dataclass(frozen=True)
@@ -628,6 +631,11 @@ def _normalize_catalog_service(service) -> _CatalogService:
     tags = tuple(dict.fromkeys(
         tag for item in skills for tag in item.tags
     ))
+    raw_protocols = metadata.get(META_PUBLIC_PROTOCOLS, "")
+    protocols = (
+        {value.strip().lower() for value in raw_protocols.split(",") if value.strip()}
+        if isinstance(raw_protocols, str) else set()
+    )
     return _CatalogService(
         namespace=getattr(service, "namespace", ""),
         name=getattr(service, "name", ""),
@@ -635,6 +643,7 @@ def _normalize_catalog_service(service) -> _CatalogService:
         skills=tuple(skills),
         tags=tags,
         agent_card_url=card_url,
+        supports_a2a=not protocols or "a2a" in protocols,
     )
 
 
@@ -658,7 +667,7 @@ def rank_services(
     if len(services) > MAX_AGENT_CATALOG_SERVICES:
         return []
     for service in services:
-        if service.namespace != namespace or not service.name:
+        if service.namespace != namespace or not service.name or not service.supports_a2a:
             continue
         if service.name == self_service or not _valid_candidate_name(service.name):
             continue
@@ -823,14 +832,29 @@ class _SendAdmission:
 
 
 class _AdmissionTransport(httpx.AsyncBaseTransport):
-    def __init__(self, admission: _SendAdmission):
+    def __init__(self, admission: _SendAdmission, observation: A2ACallObservation | None):
         self._admission = admission
+        self._observation = observation
         self._inner = httpx.AsyncHTTPTransport()
+        self.started_ns: int | None = None
+        self.transport_error: Exception | None = None
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self._admission.authorize(request)
-        response = await self._inner.handle_async_request(request)
+        observation = self._observation
+        if observation is not None:
+            operation = classify_a2a_request(request)
+            if operation is not None:
+                observation.record_operation(operation)
+                self.started_ns = time.monotonic_ns()
+        try:
+            response = await self._inner.handle_async_request(request)
+        except Exception as error:
+            self.transport_error = error
+            raise
         self._admission.response_status = response.status_code
+        if observation is not None and self.started_ns is not None:
+            observation.record_status(response.status_code)
         return httpx.Response(
             response.status_code,
             headers=response.headers,
@@ -847,12 +871,13 @@ class HttpClientA2AInvoker:
     """Perform one bounded A2A SendMessage call for one resolved instance card."""
 
     def __init__(self, *, timeout_seconds: float = DEFAULT_INVOCATION_TIMEOUT_SECONDS,
-                 logger=None, metrics=None):
+                 logger=None, metrics=None, reporter=None):
         if not isinstance(timeout_seconds, (int, float)) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         self.timeout_seconds = float(timeout_seconds)
         self.logger = logger if logger is not None else get_ai_logger("a2a")
         self.metrics = metrics if metrics is not None else get_ai_metrics()
+        self._reporter = reporter
 
     async def send_static(
         self, resolved: ResolvedAgentCard, task: str, chain: A2AChainContext, *,
@@ -882,11 +907,13 @@ class HttpClientA2AInvoker:
                     message="Agent invocation deadline exceeded",
                 )
             timeout = min(timeout, remaining)
-        transport = _AdmissionTransport(admission)
+        observation = A2ACallObservation() if self._reporter is not None else None
+        transport = _AdmissionTransport(admission, observation)
         client = httpx.AsyncClient(
             transport=transport, follow_redirects=False, timeout=timeout,
         )
         a2a_client = None
+        failure = None
         try:
             config = ClientConfig(
                 streaming=bool(resolved.card.capabilities.streaming),
@@ -903,10 +930,12 @@ class HttpClientA2AInvoker:
             context = ClientCallContext(
                 timeout=timeout, service_parameters=admission.outbound_chain.headers(),
             )
-            return await self._consume(candidate_id, a2a_client, request, context)
-        except asyncio.CancelledError:
+            return await self._consume(candidate_id, a2a_client, request, context, observation)
+        except asyncio.CancelledError as error:
+            failure = error
             raise
         except BaseException as error:
+            failure = transport.transport_error or error
             denied = _find_admission_denied(error)
             if denied is not None:
                 return InvocationResult(
@@ -932,17 +961,54 @@ class HttpClientA2AInvoker:
                 message="remote Agent invocation failed",
             )
         finally:
-            if a2a_client is not None:
-                try:
-                    await a2a_client.close()
-                except Exception:
-                    pass
             try:
-                await client.aclose()
+                if transport.started_ns is not None:
+                    await self._report(resolved, observation, transport.started_ns, failure)
+            finally:
+                await await_completion(self._close_clients(a2a_client, client))
+
+    @staticmethod
+    async def _close_clients(a2a_client, http_client):
+        try:
+            if a2a_client is not None:
+                await a2a_client.close()
+        except Exception:
+            pass
+        finally:
+            try:
+                await http_client.aclose()
             except Exception:
                 pass
 
-    async def _consume(self, candidate_id, client, request, context) -> InvocationResult:
+    async def _report(self, resolved, observation, started_ns, error):
+        completed_at = time.time()
+        delay_ns = time.monotonic_ns() - started_ns
+        status = classify_a2a_call(observation, error)
+        try:
+            await self._reporter.report(
+                service=resolved.card.name,
+                host=resolved.host,
+                port=resolved.port,
+                method=observation.operation,
+                instance_type=InstanceType.A2A,
+                started_at=started_ns / 1_000_000_000,
+                success=status == RetStatus.RetSuccess,
+                timeout=status == RetStatus.RetTimeout,
+                ret_status=status,
+                ret_code=ret_code_for_status(status, observation.http_status),
+                http_status=observation.http_status,
+                completed_at=completed_at,
+                delay_ns=delay_ns,
+            )
+        except Exception as report_error:
+            self.logger.warning_throttled(
+                ("auto-discovery-report", resolved.card.name),
+                "Failed to report A2A invocation for %s: %r",
+                resolved.card.name, report_error,
+            )
+
+    async def _consume(self, candidate_id, client, request, context,
+                       observation=None) -> InvocationResult:
         from a2a.types import TaskState
 
         final_message = None
@@ -951,6 +1017,8 @@ class HttpClientA2AInvoker:
         texts = []
         saw_payload = False
         async for response in client.send_message(request, context=context):
+            if observation is not None:
+                observation.observe_result(response)
             payload = response.WhichOneof("payload")
             if payload == "message":
                 final_message = response.message
@@ -1463,7 +1531,8 @@ class PolarisAutoDiscovery:
                 )
             except (ValueError, TypeError, LookupError):
                 continue
-            usable.append(resolved)
+            if resolved is not None:
+                usable.append(resolved)
         if not usable:
             return None
         usable.sort(key=lambda item: item.instance_id)

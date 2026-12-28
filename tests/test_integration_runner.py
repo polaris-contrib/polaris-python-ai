@@ -53,7 +53,7 @@ def test_default_case_registry_matches_runner_and_cloud_manifest_order():
         "langgraph/skill/console_agent",
         "langgraph/a2a/agentcard",
     ]
-    assert DEFAULT_CLOUD_CASES == DEFAULT_E2E_CASES + ("agentscope/monitoring",)
+    assert DEFAULT_CLOUD_CASES == DEFAULT_E2E_CASES + ("agentscope/monitoring", "langgraph/monitoring")
 
 
 @pytest.fixture
@@ -167,6 +167,66 @@ def test_runner_sets_retain_environment_only_when_requested(example_tree, monkey
         for run in (directory / ".logs").iterdir()
     }
     assert outputs == {"1\n", "missing\n"}
+
+
+def test_runner_detaches_when_retained_child_reports_ready(example_tree):
+    import time
+
+    directory = example_tree / "agentscope/a2a"
+    entry = directory / "verify.py"
+    entry.write_text(
+        "import json, os, pathlib, time\n"
+        "pathlib.Path(os.environ['POLARIS_E2E_RETAIN_READY_FILE']).write_text("
+        "json.dumps({'ready': True}), encoding='utf-8')\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    started = time.monotonic()
+    try:
+        assert manager.run_process(directory, entry, [], "verify-e2e", 3, retain=True) == 0
+        assert time.monotonic() - started < 2
+        (run,) = (directory / ".logs").iterdir()
+        result = json.loads((run / "result.json").read_text(encoding="utf-8"))
+        assert result["retained"] is True
+        process = psutil.Process(result["pid"])
+        assert process.is_running()
+    finally:
+        if "result" in locals() and result.get("pid"):
+            try:
+                psutil.Process(result["pid"]).kill()
+            except psutil.NoSuchProcess:
+                pass
+
+
+def test_e2e_group_retain_accepts_framework_selectors(example_tree, monkeypatch):
+    called = []
+
+    def run(directory, *args, **kwargs):
+        called.append((directory.relative_to(example_tree).as_posix(), kwargs.get("retain")))
+        return 0
+
+    monkeypatch.setattr(manager, "run_process", run)
+    monkeypatch.setattr(manager, "track_process", lambda *args: None)
+    for framework in ("agentscope", "langgraph"):
+        called.clear()
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "manage",
+                "--directory",
+                str(example_tree),
+                "verify-e2e",
+                "--only",
+                framework,
+                "--retain",
+            ],
+        )
+        assert manager.main() == 0
+        assert [name for name, retained in called] == [
+            case for case in manager.DEFAULT_E2E_CASES if case.startswith(framework + "/")
+        ]
+        assert all(retained is True for _, retained in called)
 
 
 def test_e2e_namespace_defaults_to_dedicated_namespace(monkeypatch):

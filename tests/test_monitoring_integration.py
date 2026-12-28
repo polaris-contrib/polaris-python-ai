@@ -35,6 +35,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase, skipUnless
 from unittest.mock import patch
 
 import httpx
+import psutil
 
 from examples.agentscope.monitoring.caller import (
     NonStreamingResolverView,
@@ -58,6 +59,7 @@ from integration.monitoring.assertions import (
 )
 from integration.monitoring.relay import PushRelay
 from integration.monitoring import run as monitoring_run
+from integration.monitoring import cleanup as monitoring_cleanup
 from integration.monitoring.run import (
     _load_receipts,
     _validate_accepted,
@@ -527,6 +529,43 @@ class MonitoringRunLifecycleTests(TestCase):
             "--polaris-server", "127.0.0.1:8091",
         ])
         self.assertEqual(MCP_PROTOCOL_VERSION, args.protocol_version)
+
+    def test_retain_parser_and_monitoring_cleanup_stops_owned_process(self):
+        args = monitoring_run.parser().parse_args([
+            "--polaris-server", "127.0.0.1:8091",
+            "--retain",
+        ])
+        self.assertTrue(args.retain)
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+        )
+        try:
+            owned = psutil.Process(process.pid)
+            with tempfile.TemporaryDirectory() as directory:
+                run_dir = Path(directory)
+                (run_dir / "retained-processes.json").write_text(
+                    json.dumps({
+                        "processes": [{
+                            "name": "provider",
+                            "pid": owned.pid,
+                            "created": owned.create_time(),
+                            "command": owned.cmdline(),
+                        }],
+                    }),
+                    encoding="utf-8",
+                )
+                monitoring_cleanup._stop_retained_processes(run_dir, True)
+                self.assertTrue(process.poll() is None)
+                result = monitoring_cleanup._stop_retained_processes(run_dir, False)
+                self.assertFalse(process.wait(timeout=5) is None)
+                self.assertEqual(
+                    [{"name": "provider", "pid": owned.pid}],
+                    result["stopped"],
+                )
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
 
     def test_explicit_run_dir_refuses_stale_verification_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:

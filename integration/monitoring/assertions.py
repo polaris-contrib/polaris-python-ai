@@ -52,6 +52,7 @@ def expected_series(
     mcp_service: str,
     *,
     instance_type: str = "",
+    remote_service: str = "",
 ) -> list[ExpectedSeries]:
     """Return the exact series expected for one deterministic scenario."""
     if scenario not in ("success", "mixed"):
@@ -114,6 +115,11 @@ def expected_series(
                 1, 0, 0, 0, "single",
             ),
         ]
+    if remote_service:
+        agent.extend(
+            ExpectedSeries(remote_service, "agent", method, "", "success", 0, 1, 1, 0, 0, "single")
+            for method in ("langgraph.invoke", "langgraph.stream")
+        )
     result = agent + mcp
     if instance_type:
         if instance_type not in ("agent", "mcp"):
@@ -325,6 +331,7 @@ def verify_metrics(
     mcp_service: str,
     push: bool = False,
     instance_type: str = "",
+    remote_service: str = "",
 ) -> int:
     """Assert the exact v2 series/samples; return the number of verified series.
 
@@ -337,6 +344,7 @@ def verify_metrics(
         agent_service,
         mcp_service,
         instance_type=instance_type,
+        remote_service=remote_service,
     )
     series, labels_by_series = _collect_series(text, push=push)
     if not push:

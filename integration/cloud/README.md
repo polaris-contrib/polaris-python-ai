@@ -7,8 +7,8 @@ integration verification into a self-contained bundle for a cloud test host.
 The bundle supports two independent suites:
 
 - `run-e2e.sh`: unified cloud entrypoint. By default it runs all 24 E2E cases
-  (including nine LangGraph cases) plus `agentscope/monitoring` in
-  cloud Push mode.
+  (including nine LangGraph cases) plus `agentscope/monitoring` and
+  `langgraph/monitoring` in cloud Push mode.
 - `run-monitoring-e2e.sh`: A2A/MCP v2 call monitoring in Push mode registers
   deterministic Agent and MCP endpoints, forwards batches through a loopback
   relay to the Pushgateway, and verifies HTTP 200/202 acceptance plus all seven
@@ -80,8 +80,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
 ./run-e2e.sh --server <polaris-host>:8091
 ```
 
-The default selection is every registered case: all 24 E2E cases (15 AgentScope
-and 9 LangGraph) plus `agentscope/monitoring` in Push mode. Monitoring uses
+The default selection includes 24 E2E cases (15 AgentScope and 9 LangGraph)
+plus `agentscope/monitoring` and `langgraph/monitoring` in Push mode. Monitoring uses
 `http://<polaris-host>:9091` by default; override it with
 `--pushgateway-address` or `POLARIS_PUSHGATEWAY_ADDRESS`. Use `--only` for a
 comma-separated list or `--all` for the same full selection:
@@ -95,7 +95,7 @@ comma-separated list or `--all` for the same full selection:
 # Monitoring only (Push mode, default mixed scenario)
 ./run-e2e.sh \
   --server <polaris-host>:8091 \
-  --only agentscope/monitoring \
+  --only langgraph/monitoring \
   --pushgateway-address http://<pushgateway>:9091
 
 # Explicit --all is equivalent to the default full run
@@ -174,6 +174,9 @@ Useful options:
   --timeout 120 --runs-root /data/monitoring-runs
 ```
 
+- Use `./run-e2e.sh --only langgraph/monitoring --server '<host>:8091'` to select LangGraph only.
+  The standalone entrypoint takes `--framework langgraph`. Counts are 10 series / 70 samples
+  for `mixed` and 6 series / 42 samples for `success`.
 - `mixed` is the default and yields 8 series / 56 samples, covering Agent
   `SendMessage`, `SendStreamingMessage`, MCP `search`/`lookup`, HTTP 403/503,
   and an HTTP 200 Tool Error.
@@ -194,7 +197,7 @@ Useful options:
 ## Test Cases
 
 By default, `./run-e2e.sh` (and explicit `--all`) runs the following 24 real
-Polaris E2E cases in order, followed by the `agentscope/monitoring` Push case.
+Polaris E2E cases in order, followed by both frameworks' monitoring Push cases.
 Each E2E case runs in its own subprocess with `--real`. See the case overview
 in [integration/test.md](../test.md) and the linked `test.md` for full
 assertions and resource details.
@@ -226,11 +229,13 @@ assertions and resource details.
 | 23 | `langgraph/skill/console_agent` | Read Skills across turns on the same graph | Published Skill |
 | 24 | `langgraph/a2a/agentcard` | Dynamic Skill mount, explicit card publication, cross-framework calls and MCP output | Published Skill |
 | 25 | `agentscope/monitoring` | A2A/MCP v2 seven-metric cloud Push verification (default `mixed`, 8 series / 56 samples) | None |
+| 26 | `langgraph/monitoring` | A2A/MCP/RemoteGraph v2 seven-metric cloud Push verification (default `mixed`, 10 series / 70 samples) | None |
 
 Run the LangGraph group with
 `./run-e2e.sh --server <host>:8091 --only langgraph`, or select one case with
 `--only langgraph/a2a`, `--only langgraph/a2a-auto-discovery`, or
-`--only langgraph/remote_graph`. Each case starts its own Providers.
+`--only langgraph/remote_graph` or `--only langgraph/monitoring`.
+Each case starts its own providers.
 [LangGraph verification](../cases/langgraph/test.md)
 
 `agentscope/a2a/provider` and `agentscope/a2a/consumer` are subselectors of the
@@ -256,7 +261,8 @@ cloud-runs/<run-id>/
 ├── fixtures-sdk/
 ├── logs/
 │   └── agentscope/a2a-auto-discovery/verify-e2e-.../
-├── monitoring/
+├── monitoring-agentscope/
+├── monitoring-langgraph/
 │   ├── manifest.json
 │   ├── summary.json
 │   ├── analysis.txt
@@ -325,7 +331,7 @@ Build with `--name` or `--keep-old` to retain the old packages.
 
 ### Clean Monitoring Verification Resources
 
-Monitoring runs (`agentscope/monitoring`) record their Agent/MCP services and
+Both monitoring cases record their Agent/MCP services and
 MCP Service Contract in each run's `resources.json`. Use
 `cleanup-monitoring.sh` to clean these resources; `./cleanup.sh --delete-services`
 only handles regular E2E cases.
@@ -338,7 +344,8 @@ deployment package directory used for that verification.
 
 Preview first. A standalone `run-monitoring-e2e.sh` run lives in
 `cloud-runs/<run-id>`; when launched by `run-e2e.sh`, the monitoring sub-run
-lives in `cloud-runs/<run-id>/monitoring`:
+lives under `cloud-runs/<run-id>/monitoring-agentscope` or
+`cloud-runs/<run-id>/monitoring-langgraph`:
 
 ```bash
 # Scan every monitoring run with resources.json under cloud-runs
@@ -346,7 +353,7 @@ lives in `cloud-runs/<run-id>/monitoring`:
 
 # Or preview one run
 ./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>
-./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
 
 After confirming the preview, remove `--dry-run`:
@@ -354,7 +361,7 @@ After confirming the preview, remove `--dry-run`:
 ```bash
 ./cleanup-monitoring.sh
 ./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>
-./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
 
 The script reads `manifest.json` and `resources.json`, deletes only Agent/MCP

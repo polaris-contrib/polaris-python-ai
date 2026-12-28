@@ -34,7 +34,7 @@ usage() {
 Usage: $0 --server HOST:8091 [options] [-- extra verify_e2e args]
 
 By default, run all registered E2E cases and
-agentscope/monitoring in cloud Push mode.
+agentscope/monitoring and langgraph/monitoring in cloud Push mode.
 
 Options:
   --server ADDRESS       Polaris registry address; default: POLARIS_SERVER_ADDRESS
@@ -43,7 +43,8 @@ Options:
                          agentscope/a2a-auto-discovery,
                          langgraph/a2a, langgraph/remote_graph,
                          langgraph/a2a-auto-discovery, langgraph/a2a/agentcard,
-                         langgraph/mcp, langgraph/skill, agentscope/monitoring)
+                         langgraph/mcp, langgraph/skill, agentscope/monitoring,
+                         langgraph/monitoring)
                          default: all registered cases
   --all                  Run every registered case and prepare fixtures (default)
   --pushgateway-address URL
@@ -167,9 +168,13 @@ fi
 E2E_ONLY=""
 RUN_E2E=true
 RUN_MONITORING=true
+MONITOR_AGENTSCOPE=true
+MONITOR_LANGGRAPH=true
 if [[ "$ALL" == false ]]; then
     RUN_E2E=false
     RUN_MONITORING=false
+    MONITOR_AGENTSCOPE=false
+    MONITOR_LANGGRAPH=false
     e2e_items=()
     IFS=',' read -r -a selection_items <<< "$ONLY"
     for item in "${selection_items[@]}"; do
@@ -177,12 +182,19 @@ if [[ "$ALL" == false ]]; then
         token="${token%"${token##*[![:space:]]}"}"
         [[ -n "$token" ]] || continue
         case "$token" in
-            agentscope/monitoring)
+            agentscope/monitoring|agentscope)
                 RUN_MONITORING=true
+                MONITOR_AGENTSCOPE=true
+                if [[ "$token" == agentscope ]]; then
+                    e2e_items+=("$token")
+                fi
                 ;;
-            agentscope)
+            langgraph/monitoring|langgraph)
                 RUN_MONITORING=true
-                e2e_items+=("$token")
+                MONITOR_LANGGRAPH=true
+                if [[ "$token" == langgraph ]]; then
+                    e2e_items+=("$token")
+                fi
                 ;;
             *)
                 e2e_items+=("$token")
@@ -473,7 +485,15 @@ if [[ "$PREPARE_OK" == true ]]; then
             EXIT_CODE="$E2E_EXIT_CODE"
         fi
     fi
-    if [[ "$RUN_MONITORING" == true ]]; then
+    monitoring_frameworks=()
+    if [[ "$MONITOR_AGENTSCOPE" == true ]]; then
+        monitoring_frameworks+=(agentscope)
+    fi
+    if [[ "$MONITOR_LANGGRAPH" == true ]]; then
+        monitoring_frameworks+=(langgraph)
+    fi
+    for framework in "${monitoring_frameworks[@]+"${monitoring_frameworks[@]}"}"; do
+        monitoring_run_id="monitoring-${framework}"
         MONITORING_COMMAND=(
             "${ROOT}/integration/cloud/run-monitoring-e2e.sh"
             --server "$SERVER"
@@ -482,8 +502,9 @@ if [[ "$PREPARE_OK" == true ]]; then
             --mode push
             --python "$PYTHON_BIN"
             --runs-root "$RUN_DIR"
-            --run-id monitoring
-            --ownership-id "${RUN_ID}-monitoring"
+            --framework "$framework"
+            --run-id "$monitoring_run_id"
+            --ownership-id "${monitoring_run_id}-${RUN_ID}"
             --no-archive
         )
         if [[ -n "$TIMEOUT" ]]; then
@@ -496,7 +517,7 @@ if [[ "$PREPARE_OK" == true ]]; then
         if [[ "$MONITORING_EXIT_CODE" -ne 0 && "$EXIT_CODE" -eq 0 ]]; then
             EXIT_CODE="$MONITORING_EXIT_CODE"
         fi
-    fi
+    done
 else
     log "Skipping verification because fixture preparation failed."
 fi

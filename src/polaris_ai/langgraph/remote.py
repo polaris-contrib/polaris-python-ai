@@ -18,9 +18,13 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
+from contextlib import aclosing, closing, contextmanager, nullcontext
+from contextvars import ContextVar
+from urllib.parse import urlsplit
 
-from polaris.pkg.model.service import InstanceType
+from polaris.pkg.model.service import InstanceType, RetStatus
 
 from polaris_ai._async import await_completion
 from polaris_ai.log import get_ai_logger
@@ -29,7 +33,63 @@ from polaris_ai.metrics import (
     close_reporter,
     close_reporter_sync,
 )
-from polaris_ai.monitoring import is_timeout_error
+from polaris_ai.monitoring import (
+    is_timeout_error,
+    ret_code_for_status,
+    stat_reporting_enabled,
+)
+
+_run_observation = ContextVar("polaris_langgraph_run_observation", default=None)
+_RUN_STREAM_PATH = re.compile(r"(?:/threads/[^/]+)?/runs/stream/?")
+_END = object()
+
+
+class _RunObservation:
+    def __init__(self, endpoint):
+        self.base_path = urlsplit(endpoint.url).path.rstrip("/")
+        self.started_ns = time.monotonic_ns()
+        self.http_status = 0
+
+    @contextmanager
+    def active(self):
+        token = _run_observation.set(self)
+        try:
+            yield
+        finally:
+            _run_observation.reset(token)
+
+    def observe(self, response, request):
+        if self.http_status or request.method != "POST":
+            return
+        path = request.url.path
+        if path.startswith(self.base_path) and _RUN_STREAM_PATH.fullmatch(
+            path[len(self.base_path):],
+        ):
+            self.http_status = response.status_code
+
+    def status_from_error(self, error):
+        seen = set()
+        while error is not None and not self.http_status and id(error) not in seen:
+            seen.add(id(error))
+            response = getattr(error, "response", None)
+            if response is not None:
+                try:
+                    request = response.request
+                except (AttributeError, RuntimeError):
+                    request = getattr(error, "request", None)
+                if request is not None:
+                    self.observe(response, request)
+            error = error.__cause__ or error.__context__
+
+
+def _observe_run_response(response):
+    observation = _run_observation.get()
+    if observation is not None:
+        observation.observe(response, response.request)
+
+
+async def _observe_async_run_response(response):
+    _observe_run_response(response)
 
 
 class PolarisRemoteGraph:
@@ -75,9 +135,12 @@ class PolarisRemoteGraph:
         self._owns_reporter = False
         self._reporter_closed = False
         self._reporter_close_timeout = max(0.0, float(reporter_close_timeout))
-        if self._reporter is None and getattr(resolver, "consumer", None) is not None:
+        consumer = getattr(resolver, "consumer", None)
+        context = getattr(consumer, "context", None)
+        enabled = context is None or stat_reporting_enabled(context)
+        if self._reporter is None and consumer is not None and enabled:
             self._reporter = PolarisCallReporter(
-                resolver.consumer,
+                consumer,
                 getattr(resolver, "namespace", "default"),
                 caller_service=caller_service,
                 labels=labels,
@@ -120,6 +183,14 @@ class PolarisRemoteGraph:
             api_key=self._api_key or None,
             headers=self._headers or None,
         )
+        if self._reporter is not None:
+            for name, hook in (("sync_client", _observe_run_response),
+                               ("client", _observe_async_run_response)):
+                sdk_client = getattr(self._graph, name, None)
+                http_client = getattr(getattr(sdk_client, "http", None), "client", None)
+                hooks = getattr(http_client, "event_hooks", None)
+                if hooks is not None and hook not in hooks["response"]:
+                    hooks["response"].append(hook)
         self._graph_url = endpoint.url
         return self._graph, previous
 
@@ -149,115 +220,134 @@ class PolarisRemoteGraph:
         """Execute a synchronous graph call and report its Polaris outcome."""
         self._check_open()
         endpoint = self._resolver.resolve(self.graph_id, self.service)
-        started_at = time.monotonic()
+        graph, previous = self._select_graph(endpoint)
+        if previous is not None:
+            self._close_sync_graph(previous)
+        observation = _RunObservation(endpoint)
+        error = None
         try:
-            graph, previous = self._select_graph(endpoint)
-            if previous is not None:
-                self._close_sync_graph(previous)
-            result = graph.invoke(input, config, **kwargs)
-        except BaseException as error:
-            self._report_sync(
-                endpoint,
-                started_at,
-                method="langgraph.invoke",
-                success=False,
-                timeout=is_timeout_error(error),
-            )
+            with observation.active():
+                return graph.invoke(input, config, **kwargs)
+        except BaseException as failure:
+            error = failure
             raise
-        self._report_sync(endpoint, started_at, method="langgraph.invoke", success=True)
-        return result
+        finally:
+            self._report_sync(endpoint, observation, "langgraph.invoke", error)
 
     async def ainvoke(self, input, config=None, **kwargs):
         """Execute an asynchronous graph call and report its Polaris outcome."""
         self._check_open()
         endpoint = await self._resolver.async_resolve(self.graph_id, self.service)
-        started_at = time.monotonic()
+        graph, previous = self._select_graph(endpoint)
+        if previous is not None:
+            await self._close_async_graph(previous)
+        observation = _RunObservation(endpoint)
+        error = None
         try:
-            graph, previous = self._select_graph(endpoint)
-            if previous is not None:
-                await self._close_async_graph(previous)
-            result = await graph.ainvoke(input, config, **kwargs)
-        except BaseException as error:
-            await self._report(
-                endpoint,
-                started_at,
-                method="langgraph.invoke",
-                success=False,
-                timeout=is_timeout_error(error),
-            )
+            with observation.active():
+                return await graph.ainvoke(input, config, **kwargs)
+        except BaseException as failure:
+            error = failure
             raise
-        await self._report(endpoint, started_at, method="langgraph.invoke", success=True)
-        return result
+        finally:
+            await self._report(endpoint, observation, "langgraph.invoke", error)
 
     def stream(self, input, config=None, **kwargs):
-        """Stream a synchronous graph call, reporting after completion or failure."""
+        """Stream a synchronous graph call and report its outcome once."""
         self._check_open()
         endpoint = self._resolver.resolve(self.graph_id, self.service)
-        started_at = time.monotonic()
+        graph, previous = self._select_graph(endpoint)
+        if previous is not None:
+            self._close_sync_graph(previous)
+        observation = _RunObservation(endpoint)
+        error = None
         try:
-            graph, previous = self._select_graph(endpoint)
-            if previous is not None:
-                self._close_sync_graph(previous)
-            yield from graph.stream(input, config, **kwargs)
-        except BaseException as error:
-            self._report_sync(
-                endpoint,
-                started_at,
-                method="langgraph.stream",
-                success=False,
-                timeout=is_timeout_error(error),
-            )
+            chunks = iter(graph.stream(input, config, **kwargs))
+            with closing(chunks) if hasattr(chunks, "close") else nullcontext(chunks):
+                while True:
+                    with observation.active():
+                        chunk = next(chunks, _END)
+                    if chunk is _END:
+                        break
+                    yield chunk
+        except BaseException as failure:
+            error = failure
             raise
-        self._report_sync(endpoint, started_at, method="langgraph.stream", success=True)
+        finally:
+            self._report_sync(endpoint, observation, "langgraph.stream", error)
 
     async def astream(self, input, config=None, **kwargs):
-        """Asynchronously stream a graph call, reporting after completion or failure."""
+        """Stream an asynchronous graph call and report its outcome once."""
         self._check_open()
         endpoint = await self._resolver.async_resolve(self.graph_id, self.service)
-        started_at = time.monotonic()
+        graph, previous = self._select_graph(endpoint)
+        if previous is not None:
+            await self._close_async_graph(previous)
+        observation = _RunObservation(endpoint)
+        error = None
         try:
-            graph, previous = self._select_graph(endpoint)
-            if previous is not None:
-                await self._close_async_graph(previous)
-            async for chunk in graph.astream(input, config, **kwargs):
-                yield chunk
-        except BaseException as error:
-            await self._report(
-                endpoint,
-                started_at,
-                method="langgraph.stream",
-                success=False,
-                timeout=is_timeout_error(error),
-            )
+            chunks = aiter(graph.astream(input, config, **kwargs))
+            async with aclosing(chunks) if hasattr(chunks, "aclose") else nullcontext(chunks):
+                while True:
+                    with observation.active():
+                        chunk = await anext(chunks, _END)
+                    if chunk is _END:
+                        break
+                    yield chunk
+        except BaseException as failure:
+            error = failure
             raise
-        await self._report(endpoint, started_at, method="langgraph.stream", success=True)
+        finally:
+            await self._report(endpoint, observation, "langgraph.stream", error)
 
-    def _report_sync(self, endpoint, started_at, *, method, success, timeout=False):
-        if self._reporter is None:
-            return
-        self._reporter.report_sync(
+    @staticmethod
+    def _report_fields(endpoint, observation, method, error):
+        completed_at = time.time()
+        delay_ns = time.monotonic_ns() - observation.started_ns
+        if error is None:
+            status = RetStatus.RetSuccess
+        elif isinstance(error, (asyncio.CancelledError, GeneratorExit)):
+            status = RetStatus.RetUnknown
+        elif is_timeout_error(error):
+            status = RetStatus.RetTimeout
+        else:
+            status = RetStatus.RetFail
+        observation.status_from_error(error)
+        return dict(
             service=endpoint.service,
             host=endpoint.host,
             port=endpoint.port,
             method=method,
-            instance_type=InstanceType.LANGGRAPH,
-            started_at=started_at,
-            success=success,
-            timeout=timeout,
+            instance_type=InstanceType.AGENT,
+            started_at=observation.started_ns / 1_000_000_000,
+            success=status == RetStatus.RetSuccess,
+            timeout=status == RetStatus.RetTimeout,
+            ret_code=ret_code_for_status(status, observation.http_status),
+            ret_status=status,
+            http_status=observation.http_status,
+            completed_at=completed_at,
+            delay_ns=delay_ns,
         )
 
-    async def _report(self, endpoint, started_at, *, method, success, timeout=False):
-        if self._reporter is None:
-            return
-        await self._reporter.report(
-            service=endpoint.service,
-            host=endpoint.host,
-            port=endpoint.port,
-            method=method,
-            instance_type=InstanceType.LANGGRAPH,
-            started_at=started_at,
-            success=success,
-            timeout=timeout,
+    def _report_sync(self, endpoint, observation, method, error):
+        if self._reporter is not None:
+            try:
+                self._reporter.report_sync(**self._report_fields(endpoint, observation, method, error))
+            except Exception as failure:
+                self._warn_report_failure(failure)
+
+    async def _report(self, endpoint, observation, method, error):
+        if self._reporter is not None:
+            try:
+                await self._reporter.report(**self._report_fields(endpoint, observation, method, error))
+            except Exception as failure:
+                self._warn_report_failure(failure)
+
+    def _warn_report_failure(self, failure):
+        self.logger.warning_throttled(
+            ("report", self.graph_id),
+            "Failed to report LangGraph call: graph=%s error=%r",
+            self.graph_id, failure,
         )
 
     def invalidate(self):
@@ -283,14 +373,20 @@ class PolarisRemoteGraph:
         if self._closed:
             return
         self._closed = True
+        await await_completion(self._release_async())
+
+    async def _release_async(self):
+        graph = self._graph
+        self._graph = None
+        self._graph_url = ""
         try:
-            if self._owns_resolver:
-                await await_completion(self._resolver.async_close())
-            await self._close_async_graph(self._graph)
-            self._graph = None
-            self._graph_url = ""
+            await self._close_async_graph(graph)
         finally:
-            await self._close_reporter()
+            try:
+                if self._owns_resolver:
+                    await self._resolver.async_close()
+            finally:
+                await self._close_reporter()
 
     def _close_reporter_sync(self):
         if self._reporter_closed or not self._owns_reporter or self._reporter is None:

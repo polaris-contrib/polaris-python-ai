@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -253,6 +254,8 @@ def verification_targets(name, only, groups=None):
 
 
 def run_process(directory, entry, arguments, action, timeout, retain=False):
+    if retain:
+        return _run_retained_process(directory, entry, arguments, action, timeout)
     run = new_run_directory(directory, action)
     work = run / "work"
     work.mkdir()
@@ -383,6 +386,138 @@ def run_process(directory, entry, arguments, action, timeout, retain=False):
         flush=True,
     )
     return 128 + interrupted if interrupted else 124 if timed_out else code
+
+
+def _run_retained_process(directory, entry, arguments, action, timeout):
+    """Start one verifier and detach it after it reports a retained process."""
+    run = new_run_directory(directory, action)
+    work = run / "work"
+    work.mkdir()
+    ready_path = run / "retained.ready.json"
+    env = os.environ.copy()
+    env.update(
+        POLARIS_DEMO_RUN_DIR=str(run),
+        POLARIS_DEMO_DIRECTORY=str(directory),
+        POLARIS_E2E_RETAIN="1",
+        POLARIS_E2E_RETAIN_READY_FILE=str(ready_path),
+        PYTHONUNBUFFERED="1",
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(REPO / "src"), str(REPO), env.get("PYTHONPATH", "")])
+    )
+    print(f"{action.upper()} {directory.relative_to(CASES_ROOT) or '.'}", flush=True)
+    print(f"Run: {run}", flush=True)
+    print(f"Logs: {run / 'polaris' / 'log'}", flush=True)
+    print(f"AI logs: {run / 'polaris' / 'log' / 'ai'}", flush=True)
+    print(f"Backups: {run / 'polaris' / 'backup'}", flush=True)
+    command = [sys.executable, str(entry), *arguments]
+    process_options = (
+        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        if os.name == "nt"
+        else {"start_new_session": True}
+    )
+    log_path = run / "console.log"
+    logfile = log_path.open("w", encoding="utf-8")
+    process = subprocess.Popen(
+        command,
+        cwd=work,
+        env=env,
+        stdout=logfile,
+        stderr=subprocess.STDOUT,
+        text=True,
+        **process_options,
+    )
+    timed_out = False
+    interrupted = None
+    code = None
+    retained = False
+
+    def stop_tree(force=False):
+        if os.name == "nt":
+            try:
+                root = psutil.Process(process.pid)
+                try:
+                    targets = root.children(recursive=True) + [root]
+                except (psutil.AccessDenied, psutil.NoSuchProcess):
+                    targets = [root]
+                for target in targets:
+                    try:
+                        target.kill() if force else target.terminate()
+                    except (psutil.AccessDenied, psutil.NoSuchProcess):
+                        pass
+            except psutil.NoSuchProcess:
+                pass
+            return
+        try:
+            os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    def interrupt(signum, _frame):
+        nonlocal interrupted
+        interrupted = signum
+        stop_tree()
+
+    old_handlers = {
+        value: signal.signal(value, interrupt) for value in (signal.SIGINT, signal.SIGTERM)
+    }
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            if ready_path.is_file():
+                try:
+                    payload = json.loads(ready_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    payload = None
+                if isinstance(payload, dict) and process.poll() is None:
+                    retained = True
+                    code = 0
+                    break
+            code = process.poll()
+            if code is not None:
+                break
+            if interrupted is not None:
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                stop_tree()
+                break
+            time.sleep(0.05)
+    finally:
+        for value, handler in old_handlers.items():
+            signal.signal(value, handler)
+        logfile.close()
+        if not retained and process.poll() is None:
+            stop_tree()
+            try:
+                process.wait(timeout=TERMINATE_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                stop_tree(force=True)
+                process.wait()
+    if code is None:
+        code = process.wait()
+    if interrupted is not None:
+        code = 128 + interrupted
+    elif timed_out:
+        code = 124
+    result = {
+        "entry": str(entry.relative_to(REPO)),
+        "exit_code": code,
+        "timed_out": timed_out,
+        "interrupted": interrupted,
+        "action": action,
+        "retained": retained,
+    }
+    if retained:
+        result["pid"] = process.pid
+    (run / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    suffix = f" (retained pid {process.pid})" if retained else ""
+    print(
+        f"{'PASS' if code == 0 and not timed_out and not interrupted else 'FAIL'} {directory.relative_to(CASES_ROOT)}{suffix}",
+        flush=True,
+    )
+    return code
 
 
 def log_files(scope):
@@ -745,6 +880,8 @@ def cleanup(scope, args):
         except psutil.NoSuchProcess:
             pass
     psutil.wait_procs(alive, timeout=2)
+    for _, record in processes:
+        record.unlink(missing_ok=True)
     if services is not None and safe_services:
         address = services[0]
         deleted, changed = delete_test_services(address, safe_services)
@@ -788,7 +925,7 @@ def main():
     verify_e2e.add_argument(
         "--retain",
         action="store_true",
-        help="keep the A2A provider process running after successful verification",
+        help="keep provider or server processes running until cleanup",
     )
     logs = commands.add_parser("logs", help="list retained console and SDK logs")
     logs.add_argument("--tail", type=int, default=0, help="show the last N lines of each file")
@@ -836,11 +973,6 @@ def main():
             parser.error("--timeout must be between 0 and 3600 seconds")
         if args.action == "verify-e2e":
             targets = verification_targets(name, args.only, groups=REAL_GROUPS)
-            if args.retain and targets not in (
-                ["agentscope/a2a"],
-                ["agentscope/a2a/provider"],
-            ):
-                parser.error("--retain requires exactly one A2A provider target")
             failed = []
             for target in targets:
                 arguments = REAL_VERIFIERS[target]

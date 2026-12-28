@@ -94,10 +94,11 @@ Consumer、State Resume、A2A Skill、A2A Dynamic Skill。它们按顺序各启�
 但不在默认分组中增加两次运行。
 
 离线使用进程内 RegistryStub；真实 Polaris、Skill 服务和 Pushgateway 不由
-case 启动。状态恢复两次创建客户端，不启动第二个 OS 进程。结束时取消 Provider
-任务、关闭监听器和 SDK Context，不保留业务进程。唯一例外是
-`--only agentscope/a2a/provider --retain`：Provider 作为独立进程登记到
-`.runtime/processes`，验证进程退出后继续运行，由 cleanup 停止。
+case 启动。状态恢复两次创建客户端，不启动第二个 OS 进程。默认结束时取消 Provider
+任务、关闭监听器和 SDK Context，不保留业务进程。使用 `--retain` 时，标准 A2A
+Provider 作为独立进程登记到 `.runtime/processes`，验证进程退出后继续运行，
+由 cleanup 停止；该行为也支持 `--only agentscope --retain` 或
+`--only langgraph --retain` 对整个框架分组启用。
 
 ## 注册服务与实例
 

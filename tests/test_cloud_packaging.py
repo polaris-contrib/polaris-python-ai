@@ -213,6 +213,7 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
         "polaris-python-ai-cloud-test/examples/langgraph/a2a-auto-discovery/provider/main.py",
         "polaris-python-ai-cloud-test/examples/langgraph/remote_graph/provider/main.py",
         "polaris-python-ai-cloud-test/examples/langgraph/remote_graph/consumer/main.py",
+        "polaris-python-ai-cloud-test/examples/langgraph/monitoring/caller.py",
         "polaris-python-ai-cloud-test/integration/cases/langgraph/a2a/test.md",
         "polaris-python-ai-cloud-test/integration/cases/langgraph/a2a-auto-discovery/test.md",
         "polaris-python-ai-cloud-test/integration/cases/langgraph/remote_graph/test.md",
@@ -323,44 +324,47 @@ def write_staged_package(root: Path):
     verify.chmod(0o755)
     monitoring = cloud / "run-monitoring-e2e.sh"
     monitoring.write_text(
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        "if [[ -n \"${FAKE_MONITORING_ARGS_FILE:-}\" ]]; then\n"
-        "  printf '%s\\n' \"$@\" > \"${FAKE_MONITORING_ARGS_FILE}\"\n"
-        "fi\n"
-        "runs_root=\"\"\n"
-        "run_id=\"\"\n"
-        "previous=\"\"\n"
-        "for argument in \"$@\"; do\n"
-        "  if [[ \"$previous\" == \"--runs-root\" ]]; then runs_root=\"$argument\"; fi\n"
-        "  if [[ \"$previous\" == \"--run-id\" ]]; then run_id=\"$argument\"; fi\n"
-        "  previous=\"$argument\"\n"
-        "done\n"
-        "[[ -n \"$runs_root\" && -n \"$run_id\" ]]\n"
-        "run_dir=\"${runs_root}/${run_id}\"\n"
-        "mkdir -p \"$run_dir\"\n"
-        "exit_code=\"${FAKE_MONITORING_EXIT_CODE:-0}\"\n"
-        "if [[ \"$exit_code\" -eq 0 ]]; then\n"
-        "  cat > \"${run_dir}/summary.json\" <<'JSON'\n"
-        "{\"mode\": \"push\", \"scenario\": \"mixed\", \"metrics_verified\": true, "
-        "\"series\": 8, \"samples\": 56, \"passed\": 1, \"failed\": 0, \"results\": "
-        "[{\"scenario\": \"agentscope/monitoring\", \"run\": \"monitoring\", "
-        "\"path\": \"summary.json\", \"entry\": \"monitoring\", \"code\": 0, "
-        "\"timed_out\": false, \"interrupted\": null, \"invalid\": false, "
-        "\"status\": \"passed\"}]}\n"
-        "JSON\n"
-        "else\n"
-        "  cat > \"${run_dir}/summary.json\" <<'JSON'\n"
-        "{\"mode\": \"push\", \"scenario\": \"mixed\", \"metrics_verified\": false, "
-        "\"series\": 0, \"samples\": 0, \"passed\": 0, \"failed\": 1, \"results\": "
-        "[{\"scenario\": \"agentscope/monitoring\", \"run\": \"monitoring\", "
-        "\"path\": \"summary.json\", \"entry\": \"monitoring\", \"code\": 1, "
-        "\"timed_out\": false, \"interrupted\": null, \"invalid\": false, "
-        "\"status\": \"failed\"}]}\n"
-        "JSON\n"
-        "fi\n"
-        "printf 'fake monitoring\\n' > \"${run_dir}/console.log\"\n"
-        "exit \"$exit_code\"\n",
+        """#!/usr/bin/env bash
+set -euo pipefail
+args=("$@")
+runs_root=""
+run_id=""
+framework="agentscope"
+while [[ $# -ge 2 ]]; do
+    case "$1" in
+        --runs-root) runs_root="$2"; shift ;;
+        --run-id) run_id="$2"; shift ;;
+        --framework) framework="$2"; shift ;;
+    esac
+    shift
+done
+[[ -n "$runs_root" && -n "$run_id" ]]
+run_dir="${runs_root}/${run_id}"
+mkdir -p "$run_dir"
+if [[ -n "${FAKE_MONITORING_ARGS_FILE:-}" ]]; then
+    printf '%s\n' "${args[@]}" > "${FAKE_MONITORING_ARGS_FILE}"
+    cp "${FAKE_MONITORING_ARGS_FILE}" "${run_dir}/arguments.txt"
+fi
+exit_code="${FAKE_MONITORING_EXIT_CODE:-0}"
+rc=false
+series=0
+passed=0
+status=failed
+if [[ "$exit_code" -eq 0 ]]; then
+    rc=true
+    series=8
+    if [[ "$framework" == langgraph ]]; then series=10; fi
+    passed=1
+    status=passed
+fi
+cat > "${run_dir}/summary.json" <<JSON
+{"mode":"push","scenario":"mixed","metrics_verified":$rc,
+ "series":$series,"samples":$((series * 7)),"passed":$passed,"failed":$((1 - passed)),
+ "results":[{"scenario":"$framework/monitoring","run":"$run_id","path":"summary.json",
+             "entry":"monitoring","code":$exit_code,"status":"$status"}]}
+JSON
+exit "$exit_code"
+""",
         encoding="utf-8",
     )
     monitoring.chmod(0o755)
@@ -444,18 +448,22 @@ def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
     assert calls.read_text(encoding="utf-8").splitlines() == ["prepare", "cleanup"]
 
     run = root / "cloud-runs" / "run-test"
-    monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
-    assert monitored == [
-        "--server", "registry:8091",
-        "--namespace", "polaris-python-ai-integration",
-        "--pushgateway-address", "http://registry:9091",
-        "--mode", "push",
-        "--python", sys.executable,
-        "--runs-root", str(run),
-        "--run-id", "monitoring",
-        "--ownership-id", "run-test-monitoring",
-        "--no-archive",
-    ]
+    for framework in ("agentscope", "langgraph"):
+        child = run / f"monitoring-{framework}"
+        monitored = (child / "arguments.txt").read_text(encoding="utf-8").splitlines()
+        assert monitored == [
+            "--server", "registry:8091",
+            "--namespace", "polaris-python-ai-integration",
+            "--pushgateway-address", "http://registry:9091",
+            "--mode", "push",
+            "--python", sys.executable,
+            "--runs-root", str(run),
+            "--framework", framework,
+            "--run-id", f"monitoring-{framework}",
+            "--ownership-id", f"monitoring-{framework}-run-test",
+            "--no-archive",
+        ]
+        assert (child / "summary.json").is_file()
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert manifest["exit_code"] == 0
@@ -464,15 +472,16 @@ def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
     assert manifest["run_e2e"] is True
     assert manifest["monitoring"] is True
     assert manifest["prepare_fixtures"] is True
-    assert summary["passed"] == 2
+    assert summary["passed"] == 3
     assert summary["failed"] == 0
     assert {item["scenario"] for item in summary["results"]} == {
         "agentscope/a2a-auto-discovery",
         "agentscope/monitoring",
+        "langgraph/monitoring",
     }
     assert summary["metrics_verified"] is True
-    assert summary["series"] == 8
-    assert summary["samples"] == 56
+    assert summary["series"] == 18
+    assert summary["samples"] == 126
     assert (
         run
         / "logs"
@@ -490,15 +499,15 @@ def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
         / "resources"
         / "owned.json"
     ).is_file()
-    assert (run / "monitoring" / "summary.json").is_file()
     analysis = (run / "analysis.txt").read_text(encoding="utf-8")
-    assert "2 passed, 0 failed" in analysis
+    assert "3 passed, 0 failed" in analysis
     assert "agentscope/monitoring" in analysis
     assert "Metrics verified: True" in analysis
-    assert "8 / 56" in analysis
+    assert "18 / 126" in analysis
 
 
-def test_cloud_runner_only_monitoring_defaults_to_push_and_no_fixtures(tmp_path):
+@pytest.mark.parametrize("framework", ["agentscope", "langgraph"])
+def test_cloud_runner_only_monitoring_defaults_to_push_and_no_fixtures(tmp_path, framework):
     root = write_staged_package(tmp_path / "package")
     arguments = tmp_path / "arguments.txt"
     monitoring_arguments = tmp_path / "monitoring-arguments.txt"
@@ -511,7 +520,7 @@ def test_cloud_runner_only_monitoring_defaults_to_push_and_no_fixtures(tmp_path)
         "--server",
         "10.0.0.7:8091",
         "--only",
-        "agentscope/monitoring",
+        f"{framework}/monitoring",
         "--python",
         sys.executable,
         "--run-id",
@@ -528,15 +537,16 @@ def test_cloud_runner_only_monitoring_defaults_to_push_and_no_fixtures(tmp_path)
     monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
     assert monitored[monitored.index("--pushgateway-address") + 1] == "http://10.0.0.7:9091"
     assert monitored[monitored.index("--mode") + 1] == "push"
+    assert monitored[monitored.index("--framework") + 1] == framework
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["only"] == "agentscope/monitoring"
+    assert manifest["only"] == f"{framework}/monitoring"
     assert manifest["prepare_fixtures"] is False
     assert manifest["run_e2e"] is False
     assert manifest["monitoring"] is True
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert summary["passed"] == 1
     assert summary["failed"] == 0
-    assert summary["results"][0]["scenario"] == "agentscope/monitoring"
+    assert summary["results"][0]["scenario"] == f"{framework}/monitoring"
     assert summary["metrics_verified"] is True
     assert not (run / "fixtures.json").exists()
 

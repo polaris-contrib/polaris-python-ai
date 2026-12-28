@@ -23,13 +23,13 @@ import json
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from examples._monitoring import MCP_PROTOCOL_VERSION as MCP_PROTOCOL_VERSION
 from examples.agentscope.a2a.provider.server import create_server
 
 FAST_DELAY_SECONDS = 0.020
 SLOW_DELAY_SECONDS = 0.120
 ERROR_DELAY_SECONDS = 0.040
 
-MCP_PROTOCOL_VERSION = "2025-06-18"
 MCP_PROTOCOL = "mcp-streamable-http"
 MCP_VERSION = "1.0.0"
 MCP_ENDPOINT_PATH = "/mcp"

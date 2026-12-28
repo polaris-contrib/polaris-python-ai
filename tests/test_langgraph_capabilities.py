@@ -331,3 +331,73 @@ async def test_authenticated_extended_card_uses_optional_authorization_hook():
         client = ClientFactory(ClientConfig(httpx_client=http)).create(public)
         card = await client.get_extended_agent_card(GetExtendedAgentCardRequest())
         assert [skill.id for skill in card.skills] == ["private"]
+
+
+@pytest.mark.parametrize("protocol", ["mcp-streamable-http", "mcp-sse"])
+@pytest.mark.parametrize(("status", "http_status"), [("forbidden", 403), ("unavailable", 503)])
+@async_test
+async def test_mcp_monitoring_observes_http_and_sse_post_status(
+    monkeypatch, protocol, status, http_status,
+):
+    import asyncio
+    import socket
+
+    import uvicorn
+    from polaris.pkg.model.service import RetStatus
+
+    from examples.agentscope.monitoring.scenario import (
+        ScenarioMCPMiddleware,
+        create_scenario_mcp_app,
+        create_scenario_mcp_server,
+    )
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        consumer = FakeConsumer([instance(port=port, protocol=protocol)])
+        monkeypatch.setattr("polaris_ai._mcp.ConsumerAPI", lambda _: consumer)
+        reporter = FakeReporter()
+        fixture = create_scenario_mcp_server("search-mcp")
+        if protocol == "mcp-sse":
+            app = fixture.sse_app()
+            app.add_middleware(ScenarioMCPMiddleware)
+        else:
+            app = create_scenario_mcp_app(fixture, host="127.0.0.1")
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    if serving.done():
+                        await serving
+                        pytest.fail("MCP fixture did not start")
+                    await asyncio.sleep(0.01)
+            async with PolarisLangGraphContext(sdk_context=FakeContext(FakeEngine())) as polaris:
+                async with PolarisLangGraphMCPClient(
+                    polaris, "search-mcp", allow_tools=("search", "lookup"),
+                    reporter=reporter, timeout=2,
+                ) as client:
+                    assert await client.list_tools()
+                    assert reporter.calls == []
+                    replies = await asyncio.gather(
+                        client.call_tool("search", {"status": "fast"}),
+                        client.call_tool("search", {"status": "slow"}),
+                    )
+                    assert all(not reply.is_error for reply in replies)
+                    result = await client.call_tool("lookup", {"status": "tool-error"})
+                    assert result.is_error
+                    with pytest.raises(Exception):
+                        await client.call_tool("search", {"status": status})
+            assert len(reporter.calls) == 4
+            ok_code = 202 if protocol == "mcp-sse" else 200
+            assert [(row["tool_name"], row["http_status"]) for row in reporter.calls] == [
+                ("search", ok_code), ("search", ok_code), ("lookup", ok_code), ("search", http_status),
+            ]
+            assert [row["ret_status"] for row in reporter.calls[:3]] == [
+                RetStatus.RetSuccess, RetStatus.RetSuccess, RetStatus.RetFail,
+            ]
+            assert reporter.calls[2]["ret_code"] == -1
+            assert reporter.calls[3]["ret_code"] == http_status
+            assert all(row["port"] == port for row in reporter.calls)
+        finally:
+            server.should_exit = True
+            await serving

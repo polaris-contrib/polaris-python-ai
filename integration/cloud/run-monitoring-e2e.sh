@@ -19,6 +19,7 @@ SERVER="${POLARIS_SERVER_ADDRESS:-${POLARIS_SERVER:-}}"
 NAMESPACE="${POLARIS_E2E_NAMESPACE:-polaris-python-ai-integration}"
 PUSHGATEWAY="${POLARIS_PUSHGATEWAY_ADDRESS:-}"
 SCENARIO="mixed"
+FRAMEWORK="agentscope"
 MODE="push"
 VERIFY_TIMEOUT="90"
 PYTHON_REQUEST="${CLOUD_PYTHON:-}"
@@ -41,6 +42,7 @@ Options:
                          POLARIS_PUSHGATEWAY_ADDRESS or
                          http://<server-host>:9091
   --namespace NS         Isolated Polaris namespace; default: ${NAMESPACE}
+  --framework NAME       agentscope or langgraph (default: agentscope)
   --scenario NAME        success or mixed (default: mixed)
   --mode MODE            Monitoring runs only support push (the default)
   --timeout SECONDS      Per-stage registration/metric verification timeout; default: ${VERIFY_TIMEOUT}
@@ -57,10 +59,10 @@ Credentials are read only from environment variables:
   POLARIS_TOKEN, POLARIS_SERVICE_TOKEN, POLARIS_CONSOLE_TOKEN,
   POLARIS_E2E_SERVICE_TOKEN, PUSHGATEWAY_TOKEN
 
-The package registers real deterministic A2A and MCP endpoints, invokes them
-through one Polaris SDK context, forwards v2 Push batches through a loopback
-relay, and verifies that the configured Pushgateway accepts both Agent and MCP
-batches with HTTP 200/202 responses.
+The package registers A2A and MCP endpoints. The langgraph option also
+registers a native Runs endpoint. One Polaris SDK context issues the calls
+and sends v2 Push batches through a loopback relay. The runner verifies
+HTTP 200/202 acceptance for both Agent and MCP batches.
 EOF
 }
 
@@ -79,6 +81,11 @@ while [[ $# -gt 0 ]]; do
         --pushgateway-address)
             [[ $# -ge 2 ]] || cloud_die "$1 requires a value"
             PUSHGATEWAY="$2"
+            shift 2
+            ;;
+        --framework)
+            [[ $# -ge 2 ]] || cloud_die "$1 requires a value"
+            FRAMEWORK="$2"
             shift 2
             ;;
         --scenario)
@@ -148,6 +155,8 @@ if [[ -n "$PUSHGATEWAY" &&
 fi
 [[ "$MODE" == "push" ]] ||
     cloud_die "run-monitoring-e2e.sh only supports --mode push"
+[[ "$FRAMEWORK" == "agentscope" || "$FRAMEWORK" == "langgraph" ]] ||
+    cloud_die "--framework must be agentscope or langgraph"
 [[ "$SCENARIO" == "success" || "$SCENARIO" == "mixed" ]] ||
     cloud_die "--scenario must be success or mixed"
 [[ "$VERIFY_TIMEOUT" =~ ^[1-9][0-9]*$ ]] ||
@@ -175,7 +184,7 @@ if [[ -z "$PUSHGATEWAY" ]]; then
         cloud_die "cannot derive Pushgateway address from server ${SERVER}"
 fi
 
-RUN_ID="${RUN_ID:-monitoring-$(date '+%Y%m%d-%H%M%S')-$$}"
+RUN_ID="${RUN_ID:-monitoring-${FRAMEWORK}-$(date '+%Y%m%d-%H%M%S')-$$}"
 OWNERSHIP_ID="${OWNERSHIP_ID:-$RUN_ID}"
 mkdir -p "$RUNS_ROOT"
 RUNS_ROOT="$(cd -- "$RUNS_ROOT" && pwd)"
@@ -185,7 +194,7 @@ mkdir -p "$RUN_DIR"
 STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
 "$PYTHON_BIN" - "$ROOT" "$RUN_DIR" "$RUN_ID" "$SERVER" "$NAMESPACE" "$SCENARIO" \
-    "$STARTED_AT" "$PUSHGATEWAY" "$OWNERSHIP_ID" <<'PY'
+    "$STARTED_AT" "$PUSHGATEWAY" "$OWNERSHIP_ID" "$FRAMEWORK" <<'PY'
 import json
 import pathlib
 import sys
@@ -207,7 +216,8 @@ manifest = {
     "scenario": sys.argv[6],
     "server": sys.argv[4],
     "namespace": sys.argv[5],
-    "only": "agentscope/monitoring",
+    "only": f"{sys.argv[10]}/monitoring",
+    "framework": sys.argv[10],
     "started_at": sys.argv[7],
     "pushgateway": sys.argv[8],
     "package_build": package_build,
@@ -226,6 +236,7 @@ COMMAND=(
     --polaris-server "$SERVER"
     --namespace "$NAMESPACE"
     --pushgateway-address "$PUSHGATEWAY"
+    --framework "$FRAMEWORK"
     --scenario "$SCENARIO"
     --verify-timeout "$VERIFY_TIMEOUT"
     --run-id "$RUN_ID"
@@ -269,7 +280,7 @@ if not summary_path.is_file():
         "failed": 0 if exit_code == 0 else 1,
         "metrics_verified": False,
         "results": [{
-            "scenario": "agentscope/monitoring",
+            "scenario": manifest["only"],
             "run": manifest.get("run_id", run.name),
             "path": "summary.json",
             "entry": "monitoring",

@@ -160,6 +160,7 @@ for relative in \
     src/polaris_ai/agentscope/mcp_observation.py \
     examples/agentscope/monitoring/provider.py \
     examples/agentscope/monitoring/caller.py \
+    examples/langgraph/monitoring/caller.py \
     integration/monitoring/run.py \
     integration/monitoring/run-cloud-push.sh; do
     [[ -f "${REPO_ROOT}/${relative}" ]] ||
@@ -658,7 +659,7 @@ Upload:
 On the cloud host:
   tar xzf $(basename "$ARCHIVE")
   cd ${PACKAGE_NAME}
-  # Default: all E2E cases + agentscope/monitoring in Push mode.
+  # Default: all E2E cases plus both monitoring cases in Push mode.
   ./run-e2e.sh --server <polaris-host>:8091
   # Monitoring-only run (Push gateways default to http://<polaris-host>:9091):
   ./run-monitoring-e2e.sh --server <polaris-host>:8091

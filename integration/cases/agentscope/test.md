@@ -8,7 +8,8 @@
 ```bash
 ./integration/verify.sh --only agentscope
 ./integration/verify_e2e.sh --only agentscope
-./integration/verify_e2e.sh --only agentscope/a2a/provider --retain
+./integration/verify_e2e.sh --only agentscope --retain
+./integration/verify_e2e.sh --only langgraph --retain
 ./integration/logs.sh --latest --tail 50
 ./integration/cleanup.sh --dry-run
 ```
@@ -98,8 +99,9 @@ Probe、Uvicorn 与本地 Agent 都在该子进程内。A2A、MCP Agent 和 Agen
 
 Polaris、Skill 服务、Pushgateway 及前置 MCP/挂载服务由外部环境提供，
 不会自动启动。验证结束关闭自建监听器、客户端及 SDK Context，不保留业务进程。
-唯一例外是 A2A Provider 的 `--retain` 模式：Provider 作为独立进程登记 PID，
-验证进程退出后继续心跳，等待 cleanup 停止。
+真实验证传入 `--retain` 时，带服务的用例会保留 Provider/Server 进程并登记 PID，
+直到 cleanup 停止；标准 A2A Provider 使用独立多协议进程，其他同进程 Provider/
+Server 由保留的验证进程承载，MCP Agent 使用独立 `--serve-only` 进程。
 
 ## 注册服务与实例
 

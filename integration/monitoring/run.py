@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+import psutil
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -58,7 +60,6 @@ from integration.monitoring.resources import (  # noqa: E402
     prepare_resources,
 )
 
-SCENARIO_NAME = "agentscope/monitoring"
 LOG_BASE = REPO_ROOT / "integration" / "monitoring" / ".logs"
 
 
@@ -199,19 +200,33 @@ class ChildProcess:
                 pass
 
 
-def start_child(name: str, command: list[str], log_path: Path) -> ChildProcess:
+def start_child(
+    name: str,
+    command: list[str],
+    log_path: Path,
+    *,
+    new_session: bool = False,
+) -> ChildProcess:
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = str(REPO_ROOT) + (os.pathsep + existing if existing else "")
     log_path.parent.mkdir(parents=True, exist_ok=True)
     stream = log_path.open("wb")
+    options = {}
+    if new_session:
+        options = (
+            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            if os.name == "nt"
+            else {"start_new_session": True}
+        )
     process = subprocess.Popen(
         command,
         cwd=str(REPO_ROOT),
         env=env,
         stdout=stream,
         stderr=subprocess.STDOUT,
+        **options,
     )
     return ChildProcess(name, process, stream, log_path)
 
@@ -351,6 +366,7 @@ def verify_pull(
                         namespace=args.namespace,
                         agent_service=agent_service,
                         mcp_service=mcp_service,
+                        remote_service=getattr(args, "remote_service", ""),
                     )
                 except AssertionError as error:
                     last_error = str(error)
@@ -478,6 +494,7 @@ def verify_push(
                     agent_service=agent_service,
                     mcp_service=mcp_service,
                     push=True,
+                    remote_service=getattr(args, "remote_service", ""),
                     instance_type="agent",
                 )
                 mcp_series = verify_metrics(
@@ -487,6 +504,7 @@ def verify_push(
                     agent_service=agent_service,
                     mcp_service=mcp_service,
                     push=True,
+                    remote_service=getattr(args, "remote_service", ""),
                     instance_type="mcp",
                 )
                 total_series = agent_series + mcp_series
@@ -542,6 +560,7 @@ def _environment_text(
         f"grpc_address={grpc_address}",
         f"console_address={console_address}",
         f"namespace={args.namespace}",
+        f"framework={getattr(args, 'framework', 'agentscope')}",
         f"mode={args.mode}",
         f"scenario={args.scenario}",
         f"verify_timeout={args.verify_timeout}",
@@ -553,6 +572,7 @@ def _environment_text(
         f"{str(bool(os.getenv('POLARIS_E2E_SERVICE_TOKEN'))).lower()}",
         f"POLARIS_CONSOLE_TOKEN_set={str(bool(os.getenv('POLARIS_CONSOLE_TOKEN'))).lower()}",
         f"PUSHGATEWAY_TOKEN_set={str(bool(os.getenv('PUSHGATEWAY_TOKEN'))).lower()}",
+        f"retain={str(bool(getattr(args, 'retain', False))).lower()}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -591,6 +611,7 @@ def _write_analysis(run_dir: Path, summary: dict, manifest: dict):
         f"- Run directory: {run_dir}",
         f"- Run ID: {manifest.get('run_id', '')}",
         f"- Ownership ID: {manifest.get('ownership_id', '')}",
+        f"- Framework: {manifest.get('framework', 'agentscope')}",
         f"- Mode: {manifest.get('mode', '')}",
         f"- Scenario: {manifest.get('scenario', '')}",
         f"- Polaris server: {manifest.get('server', '')}",
@@ -646,6 +667,13 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
     mcp_service = args.mcp_service or default_service_name(ownership_id, "mcp")
     args.agent_service = agent_service
     args.mcp_service = mcp_service
+    framework = getattr(args, "framework", "agentscope")
+    case_name = f"{framework}/monitoring"
+    remote_service = (
+        getattr(args, "remote_service", "") or default_service_name(ownership_id, "remote")
+        if framework == "langgraph" else ""
+    )
+    args.remote_service = remote_service
 
     started_at = utc_now()
     manifest = read_json(run_dir / "manifest.json", {}) or {}
@@ -658,9 +686,11 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
         "server": grpc_address,
         "console_address": console_address,
         "namespace": args.namespace,
-        "only": SCENARIO_NAME,
+        "only": case_name,
         "agent_service": agent_service,
         "mcp_service": mcp_service,
+        "remote_service": remote_service,
+        "framework": framework,
         "host": host,
         "started_at": started_at,
     })
@@ -701,6 +731,7 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
             agent_service,
             mcp_service,
             state_path=run_dir / "resources.json",
+            **({"remote_service": remote_service} if remote_service else {}),
         )
         print("Prepared owned namespace and services", flush=True)
 
@@ -745,8 +776,10 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
                 "--timeout-ms", str(args.timeout_ms),
                 "--run-dir", str(run_dir / "provider"),
                 "--ready-file", str(provider_ready_path),
+                *(["--remote-service", remote_service] if remote_service else []),
             ],
             run_dir / "provider.log",
+            new_session=bool(getattr(args, "retain", False)),
         )
         children.append(provider)
         provider_ready = wait_for_json(
@@ -770,7 +803,7 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
             else (args.metrics_port or pick_free_port())
         )
         caller_command = [
-            sys.executable, "-m", "examples.agentscope.monitoring.caller",
+            sys.executable, "-m", f"examples.{framework}.monitoring.caller",
             "--polaris-server", grpc_address,
             "--namespace", args.namespace,
             "--agent-service", agent_service,
@@ -785,11 +818,18 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
             "--run-dir", str(run_dir / "caller"),
             "--ready-file", str(caller_ready_path),
         ]
+        if remote_service:
+            caller_command += ["--remote-service", remote_service]
         if args.mode == "push":
             caller_command += ["--pushgateway-address", relay_address]
         else:
             caller_command += ["--hold"]
-        caller = start_child("caller", caller_command, run_dir / "caller.log")
+        caller = start_child(
+            "caller",
+            caller_command,
+            run_dir / "caller.log",
+            new_session=bool(getattr(args, "retain", False)),
+        )
         children.append(caller)
         if args.mode == "pull":
             poll_state = {}
@@ -873,14 +913,72 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
         _ignore_termination_signals()
         if resource_state is None:
             resource_state = read_json(run_dir / "resources.json")
-        for child in reversed(children):
-            try:
-                child.terminate()
-            except Exception as cleanup_error:
-                print(f"WARN: failed to stop {child.name}: {cleanup_error}", flush=True)
+        keep_processes = bool(
+            getattr(args, "retain", False) and error is None and metrics_verified
+        )
+        if keep_processes:
+            retained_processes = []
+            for child in children:
+                if child.name in ("provider", "caller") and child.poll() is None:
+                    try:
+                        process = psutil.Process(child.process.pid)
+                        retained_processes.append({
+                            "name": child.name,
+                            "pid": process.pid,
+                            "created": process.create_time(),
+                            "command": process.cmdline(),
+                        })
+                    except psutil.Error as process_error:
+                        print(
+                            f"WARN: failed to record retained {child.name}: {process_error}",
+                            flush=True,
+                        )
+                    try:
+                        child.stream.close()
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        child.terminate()
+                    except Exception as cleanup_error:
+                        print(
+                            f"WARN: failed to stop {child.name}: {cleanup_error}",
+                            flush=True,
+                        )
+            if retained_processes:
+                write_json(
+                    run_dir / "retained-processes.json",
+                    {"processes": retained_processes},
+                )
+            cleanup_result = {
+                "ok": True,
+                "retained": True,
+                "processes": retained_processes,
+                "remaining": [
+                    kind for kind in ("agent", "mcp", "remote")
+                    if kind != "remote" or getattr(args, "remote_service", "")
+                ],
+                "errors": [],
+                "attempts": {},
+            }
+            print(
+                f"Retained monitoring processes in {run_dir}: "
+                + ", ".join(
+                    f"{item['name']}={item['pid']}" for item in retained_processes
+                ),
+                flush=True,
+            )
+        else:
+            for child in reversed(children):
+                try:
+                    child.terminate()
+                except Exception as cleanup_error:
+                    print(f"WARN: failed to stop {child.name}: {cleanup_error}", flush=True)
         if pull_thread is not None and pull_thread.is_alive():
             pull_thread.join(timeout=2.0)
-        if resource_state and not args.keep_remote and console is not None:
+        if keep_processes:
+            pass
+        elif resource_state and not args.keep_remote and console is not None:
             try:
                 cleanup_result = cleanup_resources(
                     console,
@@ -900,13 +998,14 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
             cleanup_result = {
                 "ok": True,
                 "skipped": True,
-                "remaining": ["agent", "mcp"],
+                "remaining": [kind for kind in ("agent", "mcp", "remote")
+                              if kind != "remote" or getattr(args, "remote_service", "")],
                 "errors": [],
                 "attempts": {},
             }
             print(
                 f"Retained owned services in {args.namespace}: "
-                f"{agent_service}, {mcp_service}",
+                ", ".join(name for name in (agent_service, mcp_service, remote_service) if name),
                 flush=True,
             )
 
@@ -929,7 +1028,7 @@ def _execute(args, run_dir: Path, run_id: str) -> int:
         "passed": 1 if exit_code == 0 else 0,
         "failed": 0 if exit_code == 0 else 1,
         "results": [{
-            "scenario": SCENARIO_NAME,
+            "scenario": case_name,
             "run": run_id,
             "path": "summary.json",
             "entry": "monitoring",
@@ -972,6 +1071,7 @@ def _finalize_interrupted_run(
     args, run_dir: Path, run_id: str, signum: int,
 ) -> int:
     """Write cleanup and summary artifacts when a signal arrives before setup."""
+    case_name = f"{getattr(args, 'framework', 'agentscope')}/monitoring"
     _ignore_termination_signals()
     finished_at = utc_now()
     manifest = read_json(run_dir / "manifest.json", {}) or {}
@@ -984,7 +1084,7 @@ def _finalize_interrupted_run(
         "scenario": args.scenario,
         "server": args.polaris_server,
         "namespace": args.namespace,
-        "only": SCENARIO_NAME,
+        "only": case_name,
         "finished_at": finished_at,
         "exit_code": 128 + signum,
         "interrupted": signum,
@@ -1013,7 +1113,8 @@ def _finalize_interrupted_run(
         cleanup_result = {
             "ok": True,
             "skipped": True,
-            "remaining": ["agent", "mcp"],
+            "remaining": [kind for kind in ("agent", "mcp", "remote")
+                              if kind != "remote" or getattr(args, "remote_service", "")],
             "errors": [],
             "attempts": {},
         }
@@ -1029,7 +1130,7 @@ def _finalize_interrupted_run(
         "passed": 0,
         "failed": 1,
         "results": [{
-            "scenario": SCENARIO_NAME,
+            "scenario": case_name,
             "run": run_id,
             "path": "summary.json",
             "entry": "monitoring",
@@ -1088,6 +1189,8 @@ def parser() -> argparse.ArgumentParser:
         "--pushgateway-address",
         default=os.getenv("POLARIS_PUSHGATEWAY_ADDRESS", ""),
     )
+    result.add_argument("--framework", choices=("agentscope", "langgraph"), default="agentscope")
+    result.add_argument("--remote-service", default="")
     result.add_argument("--agent-service", default="")
     result.add_argument("--mcp-service", default="")
     result.add_argument("--host", default="")
@@ -1110,6 +1213,11 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument("--run-dir", type=Path)
     result.add_argument("--keep-remote", action="store_true")
+    result.add_argument(
+        "--retain",
+        action="store_true",
+        help="keep provider and caller processes running until monitoring cleanup",
+    )
     return result
 
 
@@ -1150,6 +1258,7 @@ def validate_args(args) -> argparse.Namespace:
     for name, value in (
         ("--agent-service", args.agent_service),
         ("--mcp-service", args.mcp_service),
+        ("--remote-service", args.remote_service),
     ):
         if value and (
             len(value) > 128

@@ -28,7 +28,6 @@ from threading import RLock
 
 from polaris.pkg.model.service import RetStatus
 
-
 _TIMEOUT_CLASS_NAMES = frozenset({
     "TimeoutException",
     "ReadTimeout",
@@ -116,6 +115,22 @@ def require_v2_monitoring_support():
             f"ServiceCallResult fields={missing_result_fields or 'none'}",
         )
     return v2.V2_METRICS, v2.V2_PULL_LABELS, v2.V2_PUSH_LABELS
+
+
+def stat_reporting_enabled(context) -> bool:
+    """Check SDK statistics configuration and the configured v2 contract."""
+    get_config = getattr(context, "get_config", None)
+    if not callable(get_config):
+        return False
+    reporter = get_config().get_global().get_stat_reporter()
+    if not reporter.enable:
+        return False
+    prometheus = reporter.plugin.get("prometheus", {})
+    version = (prometheus.get("reportVersion", 1) if isinstance(prometheus, dict)
+               else getattr(prometheus, "report_version", 1))
+    if str(version) == "2":
+        require_v2_monitoring_support()
+    return True
 
 
 def ret_code_for_status(status: int, http_status: int) -> int:

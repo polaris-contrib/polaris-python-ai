@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -25,6 +26,10 @@ from threading import RLock
 from typing import TYPE_CHECKING, Any
 
 from polaris.pkg.model.agent_discovery import agent_discovery_cache_scope
+
+from polaris_ai._async import await_completion
+from polaris_ai.metrics import PolarisCallReporter, close_reporter_sync
+from polaris_ai.monitoring import stat_reporting_enabled
 
 from .config import PolarisLangGraphConfig
 from .context import PolarisLangGraphContext
@@ -64,6 +69,7 @@ class PolarisLangGraphAutoDiscovery:
         protocol_binding: str = "",
         static_fallback=None,
         invocation_timeout: float = 30.0,
+        reporter=None,
     ):
         polaris._check_open()
         self._polaris = polaris
@@ -72,6 +78,7 @@ class PolarisLangGraphAutoDiscovery:
         self._closed = False
         self._controller = None
         self._api = None
+        self._owned_reporter = None
         self._turns: dict[AutoDiscoveryRun, TurnContext] = {}
         self.tools = ()
         self.tool_node = None
@@ -93,10 +100,16 @@ class PolarisLangGraphAutoDiscovery:
             ) from error
         from polaris.api.agent_discovery import create_agent_discovery_by_context
 
-        from polaris_ai.a2a import PolarisAutoDiscovery
+        from polaris_ai.a2a import HttpClientA2AInvoker, PolarisAutoDiscovery
 
         self._api = create_agent_discovery_by_context(polaris.context)
         try:
+            enabled = stat_reporting_enabled(polaris.context)
+            if reporter is None and enabled:
+                self._owned_reporter = reporter = PolarisCallReporter(
+                    polaris.consumer, polaris.namespace,
+                    caller_service=config.caller_service, labels=config.labels,
+                )
             self._controller = PolarisAutoDiscovery(
                 self._api,
                 polaris.namespace,
@@ -105,7 +118,9 @@ class PolarisLangGraphAutoDiscovery:
                 self_service=self_service,
                 protocol_binding=protocol_binding,
                 static_fallback=static_fallback,
-                invocation_timeout=invocation_timeout,
+                invoker=HttpClientA2AInvoker(
+                    timeout_seconds=invocation_timeout, reporter=reporter,
+                ),
             )
             self.tools, self.tool_node = build_tools(self._controller, self._require_run)
         except BaseException:
@@ -218,8 +233,21 @@ class PolarisLangGraphAutoDiscovery:
                 if self._controller is not None:
                     self._controller.close()
             finally:
-                if self._api is not None:
-                    self._api.close()
+                try:
+                    if self._api is not None:
+                        self._api.close()
+                finally:
+                    if self._owned_reporter is not None:
+                        close_reporter_sync(self._owned_reporter)
+
+    async def aclose(self):
+        await await_completion(asyncio.to_thread(self.close))
+
+    async def __aenter__(self):
+        return self.__enter__()
+
+    async def __aexit__(self, *_):
+        await self.aclose()
 
     def __enter__(self):
         self._check_open()

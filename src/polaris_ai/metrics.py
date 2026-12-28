@@ -235,7 +235,8 @@ class PolarisCallReporter:
             delay_ms = delay_ns_value // 1_000_000
         else:
             delay_ns_value = delay_ns
-            delay_ms = max(0, int((time.monotonic() - started_at) * 1000))
+            delay_ms = (delay_ns_value // 1_000_000 if delay_ns_value is not None
+                        else max(0, int((time.monotonic() - started_at) * 1000)))
         if completed_at is None:
             completed_at = time.time()
         return ServiceCallResult(

@@ -29,6 +29,17 @@ POLARIS_SERVER_ADDRESS=<host>:8091 \
 POLARIS_SERVER_ADDRESS=<host>:8091 \
 POLARIS_PUSHGATEWAY_ADDRESS=http://<pushgateway>:9091 \
   ./integration/monitoring/run-local.sh --mode push
+
+# 验证后保留 Provider 和 Pull Caller 进程，等待 cleanup 停止
+POLARIS_SERVER_ADDRESS=<host>:8091 \
+  ./integration/monitoring/run-local.sh --framework langgraph --retain
+```
+
+选择 `--framework langgraph` 可通过真实 `StateGraph` 和 `ToolNode` 验证静态 A2A 的非流式与流式调用、MCP Tool 调用和原生 RemoteGraph，不依赖 AI Agent 目录快照。原生服务按 `AI_AGENT` 登记并使用 `agent` 指标分组。LangGraph 的 `mixed` 场景输出 10 组 / 70 个样本，`success` 输出 6 组 / 42 个样本。
+
+```bash
+./integration/monitoring/run-local.sh --framework langgraph \
+  --polaris-server '<host>:8091' --scenario mixed
 ```
 
 云端包装脚本入口：
@@ -44,7 +55,7 @@ POLARIS_PUSHGATEWAY_ADDRESS=http://<pushgateway>:9091 \
 `--polaris-http-port` 覆盖）创建本次运行独占的 Agent/MCP 服务和命名空间，
 服务 metadata 记录运行归属。验证结束后只删除带匹配归属标记的资源。
 `--run-id` 决定运行目录，`--ownership-id` 决定服务名和归属 metadata；后者默认
-与前者相同，云端统一入口会显式使用 `${RUN_ID}-monitoring`。
+与前者相同。云端统一入口按框架设置运行目录和归属 ID。
 显式 `--run-dir` 必须不存在、为空，或只包含云端 wrapper 预写的
 `manifest.json`/`console.log`；不会复用包含旧 receipt 的目录。
 
@@ -91,7 +102,9 @@ Push 模式下，SDK 配置 `reportVersion: 2`，目标地址为脚本启动的
 
 正常运行（包括验证失败）会在退出时发送 SIGTERM 停止调用方和 Provider，
 等待 Provider 反注册实例，再删除本次运行创建的服务与 MCP Service Contract。
-`--keep-remote` 可保留远端资源，之后可执行：
+`--keep-remote` 保留远端资源，本地进程仍会停止。`--retain` 会同时保留
+Provider、Pull Caller 和远端资源，运行目录记录 `retained-processes.json`。
+之后可执行：
 
 ```bash
 ./integration/monitoring/cleanup.sh --dry-run
@@ -109,4 +122,6 @@ Push 模式下，SDK 配置 `reportVersion: 2`，目标地址为脚本启动的
   `pull.verify.log`
 - Push：`push-relay.log`、`push-receipts/`、`push-agent.accepted.json`、
   `push-mcp.accepted.json`、`push.agent.metrics`、`push.mcp.metrics`
+- Retain：`retained-processes.json`（cleanup 按 PID、创建时间和命令校验归属，
+  停止进程后写入 `cleanup-result.json`）
 - `resources.json` 归属记录

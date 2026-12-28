@@ -33,9 +33,20 @@ POLARIS_SERVER_ADDRESS=<host>:8091 \
 POLARIS_SERVER_ADDRESS=<host>:8091 \
 POLARIS_PUSHGATEWAY_ADDRESS=http://<pushgateway>:9091 \
   ./integration/monitoring/run-local.sh --mode push
+
+# Keep the provider and Pull caller processes alive for cleanup
+POLARIS_SERVER_ADDRESS=<host>:8091 \
+  ./integration/monitoring/run-local.sh --framework langgraph --retain
 ```
 
 Cloud wrappers invoke the same engine with Push forced:
+
+Use `--framework langgraph` to exercise configured non-streaming and streaming A2A calls, MCP tools and native RemoteGraph through LangGraph without requiring an AI Agent catalog snapshot. Native graph services register as `AI_AGENT` and report in the `agent` group. LangGraph verifies 10 series / 70 samples in `mixed` and 6 series / 42 samples in `success`.
+
+```bash
+./integration/monitoring/run-local.sh --framework langgraph \
+  --polaris-server '<host>:8091' --scenario mixed
+```
 
 ```bash
 ./integration/monitoring/run-cloud-push.sh \
@@ -50,7 +61,7 @@ or `--polaris-http-port`). Service metadata records the exact run ownership,
 and cleanup refuses to delete services whose ownership does not match.
 `--run-id` selects the run directory while `--ownership-id` selects service
 names and ownership metadata; it defaults to `--run-id`, and the unified cloud
-entrypoint explicitly uses `${RUN_ID}-monitoring`.
+entrypoint assigns a separate run directory and ownership ID to each framework.
 An explicit `--run-dir` must not exist, be empty, or contain only the cloud
 wrapper's initial `manifest.json`/`console.log`; directories with old receipts
 are rejected.
@@ -99,7 +110,9 @@ stage name and elapsed time.
 
 Normal completion, including failures, stops the caller and provider,
 deregisters instances, and deletes the owned services and MCP Service
-Contract. `--keep-remote` retains them for inspection; clean them later with:
+Contract. `--keep-remote` retains remote resources while stopping local
+processes. `--retain` keeps the provider, Pull caller, and remote resources
+alive, records `retained-processes.json`, and leaves cleanup to:
 
 ```bash
 ./integration/monitoring/cleanup.sh --dry-run
@@ -108,4 +121,5 @@ Contract. `--keep-remote` retains them for inspection; clean them later with:
 
 Run artifacts include `run.log`, `environment.txt`, `manifest.json`,
 `summary.json`, `analysis.txt`, `provider.log`, `caller.log`, Pull snapshots
-or Push receipts, and the `resources.json` ownership record.
+or Push receipts, `retained-processes.json` when retained, and the
+`resources.json` ownership record.

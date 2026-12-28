@@ -461,6 +461,8 @@ class PolarisA2AResolver:
                     instance.get_id(), agent_name, error,
                 )
             else:
+                if resolved is None:
+                    continue
                 available.append(resolved)
         if not available and rejected:
             self.logger.debug(
@@ -474,7 +476,7 @@ class PolarisA2AResolver:
         agent_name: str,
         binding: str,
         instance,
-    ) -> ResolvedAgentCard:
+    ) -> ResolvedAgentCard | None:
         metadata = instance.get_metadata()
         if metadata.get(META_AGENT_NAME, "") != agent_name:
             raise ValueError(
@@ -485,6 +487,8 @@ class PolarisA2AResolver:
             raise ValueError(
                 f"instance service is {instance.get_service()!r}, expected {agent_name!r}"
             )
+        if META_AGENT_CARD not in metadata and META_A2A_VERSION not in metadata:
+            return None
         payload = metadata.get(META_AGENT_CARD, "")
         prepared = prepare_agent_card(
             payload,

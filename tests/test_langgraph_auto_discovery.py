@@ -379,15 +379,22 @@ async def test_stream_and_cancellation_release_candidates(discovery_context, tra
 
 @async_test
 async def test_graph_uses_inbound_hops_and_terminal_fallback(discovery_context, transport):
+    from tests.test_mcp import FakeReporter
+
     polaris, core, _, _ = discovery_context
     fallback = Mock(return_value=StaticAgentTarget("ns", "billing-refunds"))
-    with PolarisLangGraphAutoDiscovery(polaris, CONFIG, static_fallback=fallback) as discovery:
+    reporter = FakeReporter()
+    reporter.close = Mock()
+    async with PolarisLangGraphAutoDiscovery(
+        polaris, CONFIG, static_fallback=fallback, reporter=reporter,
+    ) as discovery:
         graph = coordinator.build_coordinator_graph(coordinator.DiscoveryDemoModel(), discovery, None)
         with chain_context(A2AChainContext("inbound", 3, 5)):
             with discovery.turn(MESSAGE) as turn:
                 result = await graph.ainvoke({"messages": [HumanMessage(MESSAGE)]}, context=turn)
         assert result["reply"].startswith("hop_limit_exceeded:")
         assert core.calls == [("catalog", "ns")] and transport == []
+        assert reporter.calls == []
         fallback.assert_not_called()
 
         core.snapshots[:] = [SDKError(ErrorCode.ErrCodeNetworkError, "catalog unavailable")]
@@ -397,4 +404,8 @@ async def test_graph_uses_inbound_hops_and_terminal_fallback(discovery_context, 
         fallback.assert_called_once_with(MESSAGE)
         assert result == {"reply": f"fallback: billing-refunds: {MESSAGE}"}
         assert core.calls[-2:] == [("catalog", "ns"), ("instances", "ns", "billing-refunds")]
-        assert len(transport) == 1
+        assert len(transport) == len(reporter.calls) == 1
+        assert reporter.calls[0]["service"] == "billing-refunds"
+        assert reporter.calls[0]["method"] == "SendMessage"
+        assert reporter.calls[0]["http_status"] == 200
+    reporter.close.assert_not_called()

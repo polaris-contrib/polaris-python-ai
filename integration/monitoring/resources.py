@@ -128,7 +128,7 @@ def generate_run_id() -> str:
 
 
 def default_service_name(run_id: str, kind: str) -> str:
-    suffix = "agent" if kind == "agent" else "mcp"
+    suffix = kind
     safe = "".join(
         char if char.isalnum() or char in "-_" else "-"
         for char in run_id.strip()
@@ -258,6 +258,8 @@ def create_service(
     name: str,
     service_type: str,
     run_id: str,
+    *,
+    metadata=None,
 ):
     path = "/naming/v1/services"
     payload = [
@@ -267,6 +269,7 @@ def create_service(
             "service_type": service_type,
             "comment": "polaris-python-ai monitoring verification",
             "metadata": {
+                **(metadata or {}),
                 OWNER_KEY: OWNER,
                 RUN_KEY: run_id,
             },
@@ -296,6 +299,7 @@ def prepare_resources(
     mcp_service: str,
     *,
     state_path=None,
+    remote_service: str = "",
 ) -> dict:
     state = {
         "namespace": namespace,
@@ -305,34 +309,30 @@ def prepare_resources(
     if state_path is not None:
         _write_state(state_path, state)
     ensure_namespace(console, namespace)
-    state["agent"] = {
-        "namespace": namespace,
-        "name": agent_service,
-        "service_type": SERVICE_AI_AGENT,
-        "id": "",
-        "pending": True,
-    }
-    if state_path is not None:
-        _write_state(state_path, state)
-    state["agent"] = create_service(
-        console, namespace, agent_service, SERVICE_AI_AGENT, run_id,
-    )
-    if state_path is not None:
-        _write_state(state_path, state)
-    state["mcp"] = {
-        "namespace": namespace,
-        "name": mcp_service,
-        "service_type": SERVICE_MCP_SERVER,
-        "id": "",
-        "pending": True,
-    }
-    if state_path is not None:
-        _write_state(state_path, state)
-    state["mcp"] = create_service(
-        console, namespace, mcp_service, SERVICE_MCP_SERVER, run_id,
-    )
-    if state_path is not None:
-        _write_state(state_path, state)
+    services = [
+        ("agent", agent_service, SERVICE_AI_AGENT, None),
+        ("mcp", mcp_service, SERVICE_MCP_SERVER, None),
+    ]
+    if remote_service:
+        services.append(("remote", remote_service, SERVICE_AI_AGENT, {
+            "ai-agent-protocols": "langgraph",
+            "ai-agent-description": "LangGraph native monitoring fixture",
+        }))
+    for kind, name, service_type, metadata in services:
+        state[kind] = {
+            "namespace": namespace,
+            "name": name,
+            "service_type": service_type,
+            "id": "",
+            "pending": True,
+        }
+        if state_path is not None:
+            _write_state(state_path, state)
+        state[kind] = create_service(
+            console, namespace, name, service_type, run_id, metadata=metadata,
+        )
+        if state_path is not None:
+            _write_state(state_path, state)
     return state
 
 
@@ -545,7 +545,7 @@ def cleanup_resources(
     """
     deadline = time.monotonic() + timeout
     pending = [
-        kind for kind in ("mcp", "agent")
+        kind for kind in ("mcp", "agent", "remote")
         if isinstance(state.get(kind), dict) and state[kind].get("name")
     ]
     if not pending:

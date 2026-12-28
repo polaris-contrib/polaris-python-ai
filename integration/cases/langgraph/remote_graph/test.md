@@ -19,10 +19,15 @@
    `langgraph.path=/` 和 `langgraph.protocol=http`，版本为 `1.0.0`。
 2. Provider 兼容端点执行真实 `StateGraph`，对原生 `RemoteGraph` 返回
    `<service>: Hello RemoteGraph`。
-3. Consumer 每次调用通过 Polaris 解析健康实例，并上报 `instance_type="langgraph"`。
+3. Consumer 每次调用通过 Polaris 解析健康实例，并上报 `instance_type="agent"`。
 4. Provider 保持自动心跳；停止后实例被反注册，离线 Stub 无残留实例。
 5. `console.log`、`verification.log` 和 `result.json` 保留在运行目录，
    `result.json` 退出码为 0，未超时且未中断，AI 日志写入 `langgraph` 分类。
 6. 真实验证通过 `verify_e2e.sh` 执行，入口和资源清理范围与离线一致。
+
+本用例只依赖普通服务实例发现和实例 `langgraph.*` metadata，不查询 AI Agent 目录。
+AI Agent 目录可见性与自动搜索验证由独立的
+[`langgraph/a2a-auto-discovery`](../a2a-auto-discovery/test.md) 和
+[`agentscope/a2a-auto-discovery`](../../agentscope/a2a-auto-discovery/test.md) 用例覆盖。
 
 最小兼容端点只用于离线演示和验证；生产环境的 Provider 应为真实 LangGraph Server。

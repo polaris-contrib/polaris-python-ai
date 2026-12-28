@@ -67,8 +67,8 @@ from polaris_ai._mcp_observation import (
 from polaris_ai.log import get_ai_logger
 from polaris_ai.monitoring import (
     is_timeout_error,
-    require_v2_monitoring_support,
     ret_code_for_status,
+    stat_reporting_enabled,
 )
 
 from .context import PolarisLangGraphContext
@@ -397,14 +397,7 @@ class PolarisLangGraphMCPClient:
         polaris._check_open()
         self._initialize(service, alias, allow_tools, authorize_tool, timeout, close_timeout,
                          idle_timeout)
-        get_config = getattr(polaris.context, "get_config", None)
-        if callable(get_config):
-            stat_reporter = get_config().get_global().get_stat_reporter()
-            prometheus = stat_reporter.plugin.get("prometheus", {})
-            version = (prometheus.get("reportVersion", 1) if isinstance(prometheus, dict)
-                       else getattr(prometheus, "report_version", 1))
-            if stat_reporter.enable and str(version) == "2":
-                require_v2_monitoring_support()
+        stat_reporting_enabled(polaris.context)
         self._polaris = polaris
         resolver = _LangGraphMCPResolver(
             polaris.context, polaris.namespace, timeout=timeout, close_timeout=close_timeout,

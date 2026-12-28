@@ -27,6 +27,8 @@ from polaris_ai.a2a import AgentCardNotFoundError, HttpClientA2AInvoker, Polaris
 from polaris_ai.a2a.auto_discovery import STATUS_COMPLETED, validate_task
 from polaris_ai.a2a.chain import new_chain_context
 from polaris_ai.langgraph import PolarisLangGraphConfig
+from polaris_ai.metrics import PolarisCallReporter, close_reporter
+from polaris_ai.monitoring import stat_reporting_enabled
 
 
 class ConsumerState(TypedDict):
@@ -86,13 +88,20 @@ async def main(argv=None):
         connector_token=config.connector_token or None,
         addresses=addresses,
     )
-    resolver = PolarisA2AResolver(sdk, args.namespace)
+    resolver = None
+    reporter = None
     try:
+        resolver = PolarisA2AResolver(sdk, args.namespace)
         async with ai_logging(sdk, entry=__file__):
+            if stat_reporting_enabled(sdk):
+                reporter = PolarisCallReporter(
+                    resolver.consumer, resolver.namespace,
+                    caller_service=config.caller_service, labels=config.labels,
+                )
             graph = build_consumer_graph(
                 resolver,
                 args.service,
-                HttpClientA2AInvoker(timeout_seconds=args.invocation_timeout),
+                HttpClientA2AInvoker(timeout_seconds=args.invocation_timeout, reporter=reporter),
                 protocol_binding=args.protocol_binding,
                 max_hops=config.a2a_auto_discovery.max_hops,
             )
@@ -104,8 +113,13 @@ async def main(argv=None):
             print(result["reply"], flush=True)
             return result["reply"]
     finally:
-        resolver.close()
-        await asyncio.to_thread(sdk.destroy)
+        try:
+            if resolver is not None:
+                resolver.close()
+            if reporter is not None:
+                await close_reporter(reporter)
+        finally:
+            await asyncio.to_thread(sdk.destroy)
 
 
 if __name__ == "__main__":

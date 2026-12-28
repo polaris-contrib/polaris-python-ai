@@ -24,6 +24,7 @@ import contextlib
 import importlib
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -43,6 +44,7 @@ from a2a.types import AgentCard
 from agentscope.agent import A2AAgent
 from agentscope.message import UserMsg
 from agentscope.tool import Toolkit
+from polaris.api.agent_discovery import AgentDiscoveryAPI
 from polaris.api.consumer import ConsumerAPI
 from polaris.api.skill import SkillAPI
 from polaris.pkg.model.agent_discovery import (
@@ -85,7 +87,6 @@ from integration.support import (
     update_service_skill_mounts,
     verification_directory,
 )
-from polaris import AgentDiscoveryAPI
 from polaris_ai.a2a import PolarisAutoDiscovery, new_chain_context
 from polaris_ai.a2a._card import decode_card
 from polaris_ai.a2a.chain import A2AChainContext
@@ -300,12 +301,50 @@ def retain_requested():
     return os.getenv(RETAIN_ENV, "").lower() in ("1", "true", "yes", "on")
 
 
-def start_retained_provider(arguments, *, service_token=""):
-    entry = REPO / "examples/agentscope/a2a/provider/main.py"
+async def hold_for_cleanup(label="provider"):
+    """Keep this verifier alive with its in-process servers until cleanup signals it."""
+    if not retain_requested():
+        return
+    case_dir = Path(os.environ["POLARIS_DEMO_DIRECTORY"])
+    record_external_process(case_dir, psutil.Process(), __file__)
+    ready_path = os.getenv("POLARIS_E2E_RETAIN_READY_FILE", "").strip()
+    if ready_path:
+        path = Path(ready_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(path.suffix + ".tmp")
+        temporary.write_text(
+            json.dumps({"pid": os.getpid(), "label": label, "ready": True}) + "\n",
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+    print(
+        f"Retained {label} process {os.getpid()}; run cleanup to stop it",
+        flush=True,
+    )
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(signum, stop.set)
+        except (NotImplementedError, RuntimeError):
+            signal.signal(signum, lambda *_args: loop.call_soon_threadsafe(stop.set))
+    await stop.wait()
+
+
+def start_retained_provider(
+    arguments,
+    *,
+    service_token="",
+    entry=None,
+    log_name="provider.log",
+):
+    entry = Path(entry) if entry is not None else (
+        REPO / "examples/agentscope/a2a/provider/main.py"
+    )
     run_dir = Path(os.environ["POLARIS_DEMO_RUN_DIR"])
     case_dir = Path(os.environ["POLARIS_DEMO_DIRECTORY"])
     work_dir = run_dir / "work"
-    log_path = run_dir / "provider.log"
+    log_path = run_dir / log_name
     process_options = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         if os.name == "nt"
@@ -332,6 +371,47 @@ def start_retained_provider(arguments, *, service_token=""):
         stop_retained_provider(process, None)
         raise
     return process, record, log_path
+
+
+async def wait_for_registered_instance(
+    address,
+    namespace,
+    service,
+    *,
+    token="",
+    exclude_ids=(),
+    process=None,
+    timeout=30,
+):
+    args = sdk_arguments(address, namespace)
+    probe = _common.context(
+        _common.parser("Retained instance probe").parse_args(args),
+        component="retained-instance-probe",
+    )
+    try:
+        consumer = ConsumerAPI(probe)
+        request = GetAllInstancesRequest(namespace=namespace, service=service, timeout=1000)
+        excluded = set(exclude_ids)
+
+        async def registered():
+            if process is not None and process.poll() is not None:
+                raise AssertionError(
+                    f"Retained provider exited with code {process.returncode}",
+                )
+            snapshot = await consumer.async_get_all_instances(request)
+            return next(
+                (
+                    item for item in snapshot.get_instances()
+                    if item.get_id() not in excluded
+                    and item.is_healthy()
+                    and not item.is_isolated()
+                ),
+                None,
+            )
+
+        return await eventually(registered, timeout=timeout)
+    finally:
+        await asyncio.to_thread(probe.destroy)
 
 
 def stop_retained_provider(process, record):
@@ -548,6 +628,7 @@ async def verify_a2a(
         else:
             await asyncio.sleep(3.2)
             assert await registered(), "TTL 1 provider disappeared while automatic heartbeats ran"
+        await hold_for_cleanup("A2A provider")
     finally:
         provider.cancel()
         try:
@@ -772,6 +853,7 @@ async def verify_auto_discovery(address, namespace, token, stub):
                     stub.hidden_agents.discard(billing)
                     stub.revision += 1
             assert hidden_reply == f"completed: {order}: help me refund order 123", hidden_reply
+        await hold_for_cleanup("AgentScope A2A providers")
     if stub is not None:
         assert not stub.instances
     return {
@@ -871,6 +953,7 @@ async def verify_langgraph_auto_discovery(address, namespace, token, stub):
             ])
             assert reverse_reply == f"completed: {order}: {reverse_task}", reverse_reply
             assert requests[3:] == [(order, "POST", b"1")]
+        await hold_for_cleanup("LangGraph A2A providers")
     if stub is not None:
         assert not stub.instances
     return {
@@ -950,6 +1033,7 @@ async def verify_langgraph_a2a(address, namespace, token, stub):
                 return stub.count("heartbeat") > 0
 
             await eventually(heartbeat_seen, timeout=5, task=provider)
+        await hold_for_cleanup("LangGraph A2A provider")
     finally:
         provider.cancel()
         try:
@@ -1034,6 +1118,8 @@ async def verify_langgraph_remote_graph(address, namespace, token, stub):
         assert instance.get_protocol() == "http"
         assert instance.get_version() == "1.0.0"
         metadata = instance.get_metadata()
+        assert metadata.get("ai-agent-name") == name
+        assert {"ai-agent-card", "ai-a2a-version"}.isdisjoint(metadata)
         assert {
             key: metadata.get(key)
             for key in ("langgraph.graph-id", "langgraph.path", "langgraph.protocol")
@@ -1054,6 +1140,7 @@ async def verify_langgraph_remote_graph(address, namespace, token, stub):
                 return stub.count("heartbeat") > 0
 
             await eventually(heartbeat_seen, timeout=5, task=provider)
+        await hold_for_cleanup("LangGraph RemoteGraph provider")
     finally:
         provider.cancel()
         try:
@@ -1150,6 +1237,7 @@ async def verify_streaming_provider(address, namespace, token, stub):
         assert isinstance(replies, list) and len(replies) == 2
         assert "Sunny" in replies[0] and "Shanghai" in replies[0]
         assert "42" in replies[1]
+        await hold_for_cleanup("streaming A2A provider")
     finally:
         provider.cancel()
         try:
@@ -1263,6 +1351,7 @@ async def verify_state_resume(address, namespace, token, stub):
         assert "first turn" in first["replies"][0]
         assert "same context" in second["replies"][0]
         assert state_file.is_file()
+        await hold_for_cleanup("state-resume A2A provider")
     finally:
         provider.cancel()
         try:
@@ -1515,6 +1604,7 @@ async def verify_dynamic_skill_a2a(address, namespace, token, stub):
         else:
             await asyncio.sleep(3.2)
             assert await registered(), "TTL 1 provider disappeared after dynamic mount"
+        await hold_for_cleanup("dynamic-skill A2A provider")
     finally:
         provider.cancel()
         try:
@@ -1691,20 +1781,21 @@ async def verify_mcp_agent(address, namespace, stub):
     host = registration_host(address, stub)
     service = service_name("mcp-agent")
     ownership = own_service(address, namespace, service) if stub is None else None
+    demo_args = [
+        *sdk_arguments(address, namespace),
+        "--service",
+        service,
+        "--host",
+        host,
+        "--port",
+        "0",
+        "--ttl",
+        "1",
+        "--message",
+        "hello over MCP",
+    ]
     result = await mcp_agent_demo.main(
-        [
-            *sdk_arguments(address, namespace),
-            "--service",
-            service,
-            "--host",
-            host,
-            "--port",
-            "0",
-            "--ttl",
-            "1",
-            "--message",
-            "hello over MCP",
-        ]
+        demo_args
     )
     assert result["protocol"] == "mcp-streamable-http"
     assert result["host"] == host
@@ -1716,6 +1807,31 @@ async def verify_mcp_agent(address, namespace, stub):
         assert stub.count("register") == 1
         assert stub.count("deregister") == 1
         assert not stub.instances
+    elif retain_requested():
+        token = (
+            os.getenv("POLARIS_E2E_SERVICE_TOKEN")
+            or os.getenv("POLARIS_SERVICE_TOKEN", "")
+        )
+        retained, record, _ = start_retained_provider(
+            [*demo_args, "--serve-only"],
+            service_token=token,
+            entry=REPO / "examples/agentscope/mcp/agent/main.py",
+            log_name="retained-provider.log",
+        )
+        try:
+            instance = await wait_for_registered_instance(
+                address,
+                namespace,
+                service,
+                exclude_ids=(result["instance_id"],),
+                process=retained,
+            )
+            if ownership is not None:
+                record_ownership(ownership, instance.get_id(), token)
+            result = {**result, "retained": True, "retained_pid": retained.pid}
+        except BaseException:
+            stop_retained_provider(retained, record)
+            raise
     return result
 
 
@@ -1899,6 +2015,7 @@ async def verify_agent_service(address, namespace, stub):
         assert second["reply"] == "Echo: plain service message"
         health = await asyncio.to_thread(_json_request, f"{endpoint}/health")
         assert health["sessions"] == 2
+        await hold_for_cleanup("AgentScope Agent service")
     finally:
         task.cancel()
         try:
@@ -1943,8 +2060,16 @@ async def verify_agent_service(address, namespace, stub):
 async def verify_langgraph_mcp(address, namespace, token, stub):
     args = sdk_arguments(address, namespace)
     if stub is None:
-        return await langgraph_mcp.main([*args, "--service", os.environ["POLARIS_MCP_SERVICE"],
-                                        "--discovery-only"])
+        result = await langgraph_mcp.main([
+            *args, "--service", os.environ["POLARIS_MCP_SERVICE"], "--discovery-only",
+        ])
+        assert isinstance(result["disabled_tools"], list)
+        return result
+
+    offline_contract = await langgraph_mcp.main([
+        *args, "--service", "offline-mcp", "--discovery-only",
+    ])
+    assert offline_contract["disabled_tools"] == ["disabled_tool"]
 
     service = "offline-langgraph-probe-mcp"
     provider = asyncio.create_task(langgraph_mcp_agent.main([
@@ -1964,6 +2089,7 @@ async def verify_langgraph_mcp(address, namespace, token, stub):
             await provider
     assert contract["contract_version"] == "1.0.0"
     assert contract["instance_id"] == result["instance_id"]
+    assert isinstance(contract["disabled_tools"], list)
     assert result["tools"] == [f"mcp__{service}__echo_text"]
     assert stub.count("report_contract") == 1 and stub.count("get_contract") > 0
     assert not stub.instances
@@ -1986,6 +2112,36 @@ async def verify_langgraph_mcp_agent(address, namespace, token, stub):
         if ownership is not None:
             record_ownership(ownership, result["instance_id"], token)
         results.append(result)
+    if retain_requested() and stub is None and results:
+        retained, record, _ = start_retained_provider(
+            [
+                *args,
+                "--service",
+                service,
+                "--host",
+                host,
+                "--transport",
+                "streamable-http",
+                "--serve-only",
+            ],
+            service_token=token,
+            entry=REPO / "examples/langgraph/mcp/agent/main.py",
+            log_name="retained-provider.log",
+        )
+        try:
+            instance = await wait_for_registered_instance(
+                address,
+                namespace,
+                service,
+                exclude_ids=(results[-1]["instance_id"],),
+                process=retained,
+            )
+            record_ownership(ownership, instance.get_id(), token)
+            results[-1]["retained"] = True
+            results[-1]["retained_pid"] = retained.pid
+        except BaseException:
+            stop_retained_provider(retained, record)
+            raise
     if stub is not None:
         assert stub.count("register") == stub.count("deregister") == 2
         assert stub.count("report_contract") == 2
@@ -2145,6 +2301,7 @@ async def verify_langgraph_agentcard(address, namespace, token, stub):
                 clear = await registration.async_update_card(cleared, verify_timeout=15)
                 assert clear.status == "visible" and clear.instance_id == instance_id
                 assert not (await registration.card_modifier(None)).skills
+                await hold_for_cleanup("LangGraph AgentCard provider")
             finally:
                 provider.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -2175,9 +2332,7 @@ async def verify(demo, real):
     )
     with boundary, patch.object(_common, "init_context_by_config", tracked_context):
         try:
-            if real and retain_requested():
-                if demo != "a2a":
-                    raise ValueError("--retain is only supported for the A2A provider case")
+            if real and retain_requested() and demo == "a2a":
                 result = await verify_retained_a2a(address, namespace, token)
             else:
                 result = (
