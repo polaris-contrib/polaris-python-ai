@@ -186,7 +186,7 @@ cd <package>
 | `--fixture-timeout SEC` | 每个 fixture 的可见、可下载、可发现等待时间，默认 `60` |
 | `--prepare-fixtures` | 强制准备缺失的 E2E fixture |
 | `--no-prepare-fixtures` | 不自动创建 fixture，只使用已有资源或环境变量 |
-| `--retain` | 保留 E2E Provider/Server 和监控 Provider 进程及监控独占资源，直到 cleanup |
+| `--retain` | 保留单个 E2E Provider/Server 和监控 Provider 进程及监控独占资源，直到 cleanup |
 | `--run-id ID` | 指定运行目录名 |
 | `--runs-root DIR` | 指定运行产物根目录，默认 `<package>/cloud-runs` |
 | `--no-archive` | 不自动生成日志归档 |
@@ -330,10 +330,12 @@ LangGraph 的 `langgraph`、`langgraph/a2a`、`langgraph/a2a/agentcard`、
 `run-e2e.sh` 的退出码由 E2E 验证阶段和监控验证阶段决定；任一阶段失败即返回
 非零。通过判定还需核对 fixture 清理日志和清理状态字段。
 
-`--retain` 会透传到两个验证阶段。E2E 阶段保留自建 Provider/Server 进程，
-监控阶段同时保留 Provider 进程、独占服务与 MCP Service Contract。自动准备的
-E2E fixture 仍在第 8 步清理。需要保留进程继续使用既有 Skill、Agent 或 MCP
-资源时，通过环境变量传入这些资源并使用 `--no-prepare-fixtures`。
+`--retain` 会透传到两个验证阶段。E2E 选择必须展开为单个用例，框架或父分组会
+在创建 fixture 前被拒绝，避免每个成功用例都留下一个完整验证进程及其 SDK
+Context、线程和连接。E2E 阶段保留自建 Provider/Server 进程，监控阶段同时保留
+Provider 进程、独占服务与 MCP Service Contract。自动准备的 E2E fixture 仍在
+第 8 步清理。需要保留进程继续使用既有 Skill、Agent 或 MCP 资源时，通过环境
+变量传入这些资源并使用 `--no-prepare-fixtures`。
 
 ## 云端 Push 监控验证
 

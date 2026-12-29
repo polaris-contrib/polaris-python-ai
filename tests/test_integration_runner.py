@@ -198,7 +198,7 @@ def test_runner_detaches_when_retained_child_reports_ready(example_tree):
                 pass
 
 
-def test_e2e_group_retain_accepts_framework_selectors(example_tree, monkeypatch):
+def test_e2e_group_retain_is_rejected(example_tree, monkeypatch):
     called = []
 
     def run(directory, *args, **kwargs):
@@ -222,11 +222,34 @@ def test_e2e_group_retain_accepts_framework_selectors(example_tree, monkeypatch)
                 "--retain",
             ],
         )
-        assert manager.main() == 0
-        assert [name for name, retained in called] == [
-            case for case in manager.DEFAULT_E2E_CASES if case.startswith(framework + "/")
-        ]
-        assert all(retained is True for _, retained in called)
+        assert manager.main() == 1
+        assert called == []
+
+
+def test_e2e_single_case_retain_is_accepted(example_tree, monkeypatch):
+    called = []
+
+    def run(directory, *args, **kwargs):
+        called.append((directory.relative_to(example_tree).as_posix(), kwargs.get("retain")))
+        return 0
+
+    monkeypatch.setattr(manager, "run_process", run)
+    monkeypatch.setattr(manager, "track_process", lambda *args: None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "manage",
+            "--directory",
+            str(example_tree),
+            "verify-e2e",
+            "--only",
+            "agentscope/a2a/provider",
+            "--retain",
+        ],
+    )
+    assert manager.main() == 0
+    assert called == [("agentscope/a2a/provider", True)]
 
 
 def test_e2e_namespace_defaults_to_dedicated_namespace(monkeypatch):

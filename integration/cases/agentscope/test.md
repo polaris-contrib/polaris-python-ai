@@ -8,8 +8,7 @@
 ```bash
 ./integration/verify.sh --only agentscope
 ./integration/verify_e2e.sh --only agentscope
-./integration/verify_e2e.sh --only agentscope --retain
-./integration/verify_e2e.sh --only langgraph --retain
+./integration/verify_e2e.sh --only agentscope/a2a/provider --retain
 ./integration/logs.sh --latest --tail 50
 ./integration/cleanup.sh --dry-run
 ```
@@ -102,6 +101,7 @@ Polaris、Skill 服务、Pushgateway 及前置 MCP/挂载服务由外部环境�
 真实验证传入 `--retain` 时，带服务的用例会保留 Provider/Server 进程并登记 PID，
 直到 cleanup 停止；标准 A2A Provider 使用独立多协议进程，其他同进程 Provider/
 Server 由保留的验证进程承载，MCP Agent 使用独立 `--serve-only` 进程。
+`--retain` 只接受一个具体用例，框架或父分组会在启动用例前被拒绝。
 
 ## 注册服务与实例
 

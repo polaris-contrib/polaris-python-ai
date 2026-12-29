@@ -509,8 +509,9 @@ def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
     assert "18 / 126" in analysis
 
 
-@pytest.mark.parametrize("framework", ["agentscope", "langgraph"])
-def test_cloud_runner_retain_propagates_to_e2e_and_monitoring(tmp_path, framework):
+def test_cloud_runner_retain_propagates_to_single_case_and_monitoring(tmp_path):
+    framework = "agentscope"
+    case = "agentscope/a2a/skill"
     root = write_staged_package(tmp_path / "package")
     write_fake_fixtures(root)
     arguments = tmp_path / "arguments.txt"
@@ -526,7 +527,7 @@ def test_cloud_runner_retain_propagates_to_e2e_and_monitoring(tmp_path, framewor
         "--server",
         "registry:8091",
         "--only",
-        framework,
+        f"{case},{framework}/monitoring",
         "--retain",
         "--python",
         sys.executable,
@@ -540,7 +541,7 @@ def test_cloud_runner_retain_propagates_to_e2e_and_monitoring(tmp_path, framewor
     )
     assert result.returncode == 0, result.stderr
     assert arguments.read_text(encoding="utf-8").splitlines()[0] == (
-        f"--only {framework} --retain"
+        f"--only {case} --retain"
     )
     monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
     assert "--retain" in monitored
@@ -551,6 +552,35 @@ def test_cloud_runner_retain_propagates_to_e2e_and_monitoring(tmp_path, framewor
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["retain"] is True
     assert "retain=true" in (run / "environment.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("selection", ["agentscope", "langgraph", "agentscope/a2a"])
+def test_cloud_runner_rejects_group_retain_before_fixtures(tmp_path, selection):
+    root = write_staged_package(tmp_path / "package")
+    calls = tmp_path / "fixture-calls.txt"
+    env = os.environ.copy()
+    env["FIXTURE_CALLS_FILE"] = str(calls)
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--only",
+        selection,
+        "--retain",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-retain-group",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode != 0
+    assert "--retain requires exactly one E2E case" in result.stderr
+    assert not calls.exists()
 
 
 @pytest.mark.parametrize("framework", ["agentscope", "langgraph"])

@@ -18,8 +18,7 @@ AgentScope 和 9 个 LangGraph），不包含调用监控；调用监控由
 ```bash
 ./integration/verify.sh
 ./integration/verify_e2e.sh
-./integration/verify_e2e.sh --only agentscope --retain
-./integration/verify_e2e.sh --only langgraph --retain
+./integration/verify_e2e.sh --only agentscope/a2a/provider --retain
 POLARIS_SERVER_ADDRESS='<host>:8091' ./integration/monitoring/run-local.sh
 ./integration/logs.sh --latest --tail 50
 ./integration/cleanup.sh --dry-run
@@ -315,9 +314,10 @@ verification.log、console.log 和 SDK 分类日志。E2E 用例的所有 Contex
 另起一个 `python integration/scenarios.py --demo <场景>` 子进程，真实验证追加
 `--real`；任一时刻只运行一个 case。Provider、Consumer、Probe、Agent、
 Uvicorn 和 SDK 后台线程均在该子进程内，不是独立业务进程。
-`verify_e2e.sh --retain` 对任意单个用例或 `--only agentscope` / `--only langgraph`
-分组生效。带常驻服务的用例在成功验证后保留实际 Provider/Server 进程，并在
-case 的 `.runtime/processes` 登记 PID、创建时间和命令，等待 cleanup 停止。
+`verify_e2e.sh --retain` 只对一个具体用例生效。框架和父分组会在启动任何用例前
+被拒绝，避免每个成功用例都留下一个完整验证进程及其 SDK Context、线程和连接。
+带常驻服务的用例在成功验证后保留实际 Provider/Server 进程，并在 case 的
+`.runtime/processes` 登记 PID、创建时间和命令，等待 cleanup 停止。
 其中同进程启动的 Provider/Server 由保留的 `scenarios.py` 进程承载，MCP Agent
 使用独立 `--serve-only` 进程，标准 A2A 使用独立多协议 Provider 进程。
 Skill、Runtime 和外部 MCP 解析等没有自建服务进程的用例也接受 `--retain`，

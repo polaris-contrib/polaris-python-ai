@@ -8,8 +8,7 @@
 ./integration/verify.sh
 ./integration/verify.sh --only agentscope/a2a
 ./integration/verify_e2e.sh --only agentscope/mcp/agent
-./integration/verify_e2e.sh --only agentscope --retain
-./integration/verify_e2e.sh --only langgraph --retain
+./integration/verify_e2e.sh --only agentscope/a2a/provider --retain
 ./integration/logs.sh --latest --tail 50
 ./integration/cleanup.sh --dry-run
 
@@ -24,10 +23,11 @@
 
 每个 case 的产物保存在 `integration/cases/<case>/.logs/`。离线验证只替换
 Polaris gRPC 边界；真实验证连接配置的 Polaris 和 Pushgateway。
-真实 `verify_e2e.sh --retain` 支持任意单个用例，也支持 `--only agentscope` 和
-`--only langgraph` 运行整个框架分组。成功后保留实际 Provider/Server 进程并登记
-PID，直到 cleanup。监控运行器同样支持 `--retain`，保留 Provider 和 Pull Caller
-进程直到 `integration/monitoring/cleanup.sh` 清理。
+真实 `verify_e2e.sh --retain` 只支持一个具体用例。框架和父分组会被拒绝，因为
+每个成功用例都会留下一个完整验证进程及其 SDK Context、线程和连接。成功后保留
+实际 Provider/Server 进程并登记 PID，直到 cleanup。监控运行器同样支持
+`--retain`，保留 Provider 和 Pull Caller 进程直到
+`integration/monitoring/cleanup.sh` 清理。
 
 执行 `./integration/verify.sh --only langgraph` 可验证 LangGraph A2A 基础调用、
 A2A 自动搜索和 RemoteGraph 注册调用。真实环境通过 `verify_e2e.sh` 使用同一选择器。

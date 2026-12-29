@@ -3,7 +3,7 @@
 ```bash
 ./integration/verify.sh --only langgraph
 ./integration/verify_e2e.sh --only langgraph
-./integration/verify_e2e.sh --only langgraph --retain
+./integration/verify_e2e.sh --only langgraph/a2a/provider --retain
 ```
 
 该分组按默认顺序运行 9 个 LangGraph 用例：
@@ -23,6 +23,9 @@
 默认验证会在结束时取消 Provider/Server 任务并反注册实例。真实验证传入
 `--retain` 后，成功且启动服务的用例会保留实际 Provider/Server 进程，在
 `.runtime/processes` 登记 PID、创建时间和命令，直到执行：
+
+`--retain` 只接受一个具体用例，框架或父分组会在启动用例前被拒绝，避免多个
+完整验证进程及其 SDK Context、线程和连接同时常驻。
 
 ```bash
 ./integration/cleanup.sh --dry-run

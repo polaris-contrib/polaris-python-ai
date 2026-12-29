@@ -106,15 +106,17 @@ comma-separated list or `--all` for the same full selection:
   --namespace polaris-python-integration \
   --all
 
-# Run every AgentScope or LangGraph case and retain processes and monitoring resources
-./run-e2e.sh --server <polaris-host>:8091 --only agentscope --retain
-./run-e2e.sh --server <polaris-host>:8091 --only langgraph --retain
+# Retain one E2E provider and its monitoring resources
+./run-e2e.sh --server <polaris-host>:8091 \
+  --only agentscope/a2a/provider,agentscope/monitoring --retain
 ```
 
 `--retain` is forwarded to both phases. The E2E phase keeps its Provider/Server
 processes running, and the monitoring phase keeps its Provider processes and
-owned remote services and MCP Service Contracts until cleanup. Stop the E2E
-processes with `./cleanup.sh` and clean monitoring resources with
+owned remote services and MCP Service Contracts until cleanup. Retaining a
+framework or parent group is rejected because every successful case would keep
+one live verifier process and its SDK contexts, threads and connections. Stop
+the E2E processes with `./cleanup.sh` and clean monitoring resources with
 `./cleanup-monitoring.sh`. The E2E fixtures created automatically by
 `run-e2e.sh` are still removed at the end of the run. When retained processes
 must keep using existing Skill, Agent, or MCP resources, provide those resources

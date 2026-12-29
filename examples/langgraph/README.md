@@ -27,7 +27,7 @@ integration surfaces:
 ```bash
 ./integration/verify.sh --only langgraph
 ./integration/verify_e2e.sh --only langgraph
-./integration/verify_e2e.sh --only langgraph --retain
+./integration/verify_e2e.sh --only langgraph/a2a/provider --retain
 ```
 
 The basic examples provide `build`, `run`, `package` and `clean` Make targets.

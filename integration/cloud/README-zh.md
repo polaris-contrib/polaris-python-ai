@@ -187,13 +187,15 @@ POLARIS_TOKEN=<optional-sdk-token> \
   --namespace polaris-python-integration \
   --all
 
-# 分别验证 AgentScope 或 LangGraph 全量用例，并保留进程和监控资源
-./run-e2e.sh --server <polaris-host>:8091 --only agentscope --retain
-./run-e2e.sh --server <polaris-host>:8091 --only langgraph --retain
+# 保留单个 E2E Provider 及其监控资源
+./run-e2e.sh --server <polaris-host>:8091 \
+  --only agentscope/a2a/provider,agentscope/monitoring --retain
 ```
 
 `--retain` 会同时透传到 E2E 和监控阶段。E2E 阶段保留自建 Provider/Server
 进程，监控阶段保留 Provider 进程与独占的远端服务和 MCP Service Contract。
+框架或父分组不能与 `--retain` 组合使用，因为每个成功用例都会留下一个完整
+验证进程及其 SDK Context、线程和连接。运行器会在创建 fixture 前拒绝该组合。
 验证结束后分别用 `./cleanup.sh` 和 `./cleanup-monitoring.sh` 停止进程并清理
 资源。`run-e2e.sh` 自动准备的 E2E fixture 仍会在本次运行结束时清理；需要让
 保留进程继续使用既有 Skill、Agent 或 MCP 资源时，通过环境变量传入这些资源并

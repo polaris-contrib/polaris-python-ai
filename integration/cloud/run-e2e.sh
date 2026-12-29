@@ -254,6 +254,22 @@ PYTHON_BIN="$(cloud_find_python "$PYTHON_REQUEST" "$TARGET_PYTHON" "$BUNDLED")" 
     cloud_die "Python >=3.12 is required"
 }
 cloud_prepare_runtime "$ROOT" "$PYTHON_BIN" "$TARGET_PYTHON"
+if [[ "$RUN_E2E" == true && "$RETAIN" == true ]]; then
+    retain_selection_is_single_case() {
+        local selection="$1"
+        [[ -n "$selection" && "$selection" != *,* ]] || return 1
+        case "$selection" in
+            agentscope|langgraph|agentscope/a2a|agentscope/mcp|agentscope/runtime|agentscope/skill|\
+            langgraph/a2a|langgraph/mcp|langgraph/skill)
+                return 1
+                ;;
+        esac
+        return 0
+    }
+    if [[ "$ALL" == true ]] || ! retain_selection_is_single_case "$E2E_ONLY"; then
+        cloud_die "--retain requires exactly one E2E case"
+    fi
+fi
 if [[ "$ALL" == true || "$ONLY" == *langgraph* ]]; then
     "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph' ||
         cloud_die "runtime does not contain the LangGraph integration"

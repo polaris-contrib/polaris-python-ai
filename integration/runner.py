@@ -253,6 +253,16 @@ def verification_targets(name, only, groups=None):
     return list(dict.fromkeys(selected))
 
 
+def validate_retain_targets(targets):
+    """Retaining a group would accumulate one live verifier process per case."""
+    if len(targets) != 1:
+        selected = ", ".join(targets) or "<none>"
+        raise ValueError(
+            "--retain requires exactly one E2E case; "
+            f"the current selection expands to {len(targets)} cases: {selected}"
+        )
+
+
 def run_process(directory, entry, arguments, action, timeout, retain=False):
     if retain:
         return _run_retained_process(directory, entry, arguments, action, timeout)
@@ -973,6 +983,8 @@ def main():
             parser.error("--timeout must be between 0 and 3600 seconds")
         if args.action == "verify-e2e":
             targets = verification_targets(name, args.only, groups=REAL_GROUPS)
+            if args.retain:
+                validate_retain_targets(targets)
             failed = []
             for target in targets:
                 arguments = REAL_VERIFIERS[target]

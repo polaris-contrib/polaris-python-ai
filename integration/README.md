@@ -9,8 +9,7 @@ lifecycle and AI log isolation.
 ./integration/verify.sh
 ./integration/verify.sh --only agentscope/a2a
 ./integration/verify_e2e.sh --only agentscope/mcp/agent
-./integration/verify_e2e.sh --only agentscope --retain
-./integration/verify_e2e.sh --only langgraph --retain
+./integration/verify_e2e.sh --only agentscope/a2a/provider --retain
 ./integration/logs.sh --latest --tail 50
 ./integration/cleanup.sh --dry-run
 
@@ -27,11 +26,12 @@ before each case starts.
 Each case retains artifacts under `integration/cases/<case>/.logs/`. Offline
 verification replaces only the Polaris gRPC boundary. Real verification uses
 the configured Polaris and Pushgateway endpoints.
-Real `verify_e2e.sh --retain` works for any individual case and for the
-`--only agentscope` and `--only langgraph` framework groups. A successful
-verification keeps the actual Provider/Server processes registered until
-cleanup. The monitoring runner supports `--retain` as well, keeping Provider
-and Pull Caller processes alive until `integration/monitoring/cleanup.sh`.
+Real `verify_e2e.sh --retain` works for exactly one individual case. Framework
+and parent groups are rejected because every successful case would retain one
+live verifier process with its SDK contexts, threads and connections. A
+successful verification keeps the actual Provider/Server process registered
+until cleanup. The monitoring runner supports `--retain` as well, keeping
+Provider and Pull Caller processes alive until `integration/monitoring/cleanup.sh`.
 
 Run `./integration/verify.sh --only langgraph` to check basic LangGraph A2A,
 A2A auto-discovery and RemoteGraph registration/invocation. Use the same
