@@ -17,8 +17,11 @@
 
 import asyncio
 import json
+import math
 import os
 import socket
+import time
+from collections import OrderedDict
 from pathlib import Path
 
 import uvicorn
@@ -46,13 +49,33 @@ def create_agent_service(
     loader: PolarisSkillLoader | None = None,
     namespace: str = "default",
     service: str = "polaris-agent-service",
+    max_sessions: int = 100,
+    session_ttl: float = 3600.0,
 ):
     """Create a small production-shaped HTTP surface around a native Agent."""
+    if type(max_sessions) is not int or max_sessions <= 0:
+        raise ValueError("max_sessions must be a positive integer")
+    if (
+        not isinstance(session_ttl, (int, float))
+        or not math.isfinite(session_ttl)
+        or session_ttl < 0
+    ):
+        raise ValueError("session_ttl must be a nonnegative finite number")
     app = FastAPI(
         title="Polaris AgentScope Agent Service",
         version="1.0.0",
     )
-    agents = {}
+    agents = OrderedDict()
+
+    def evict_sessions(now):
+        if session_ttl:
+            for session_id in [
+                item for item, (_, last_used) in agents.items()
+                if now - last_used >= session_ttl
+            ]:
+                del agents[session_id]
+        while len(agents) > max_sessions:
+            agents.popitem(last=False)
 
     def build_agent():
         toolkit = Toolkit()
@@ -70,6 +93,7 @@ def create_agent_service(
 
     @app.get("/health")
     async def health():
+        evict_sessions(time.monotonic())
         return {
             "status": "ok",
             "service": service,
@@ -80,10 +104,15 @@ def create_agent_service(
 
     @app.post("/chat")
     async def chat(request: ChatRequest):
-        agent = agents.get(request.session_id)
-        if agent is None:
+        now = time.monotonic()
+        evict_sessions(now)
+        session = agents.pop(request.session_id, None)
+        if session is None:
             agent = build_agent()
-            agents[request.session_id] = agent
+        else:
+            agent = session[0]
+        agents[request.session_id] = (agent, now)
+        evict_sessions(now)
         reply = await agent.reply(UserMsg(name="user", content=request.message))
         return {
             "session_id": request.session_id,
@@ -99,6 +128,8 @@ async def main(argv=None):
     arguments.add_argument("--host")
     arguments.add_argument("--port", type=int, default=0)
     arguments.add_argument("--ttl", type=int, default=5)
+    arguments.add_argument("--max-sessions", type=int, default=100)
+    arguments.add_argument("--session-ttl", type=float, default=3600.0)
     arguments.add_argument("--ready-file")
     arguments.add_argument("--load-skills", action="store_true")
     arguments.add_argument("--skill-name", action="append", default=[])
@@ -135,6 +166,8 @@ async def main(argv=None):
                 loader=loader,
                 namespace=args.namespace,
                 service=args.service,
+                max_sessions=args.max_sessions,
+                session_ttl=args.session_ttl,
             )
             server = uvicorn.Server(uvicorn.Config(app, log_level="info", access_log=False))
             serving = asyncio.create_task(server.serve(sockets=[listener]))

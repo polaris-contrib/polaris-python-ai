@@ -22,6 +22,11 @@ the service as an AI Agent, along with `framework=agentscope` and
 `agent-service=true`. It does not publish an A2A AgentCard because it only
 exposes the custom `/health` and `/chat` HTTP endpoints.
 
+The in-process session cache keeps at most 100 Agents and evicts entries that
+have been idle for one hour by default. Use `--max-sessions` and
+`--session-ttl` to change those bounds; a zero TTL disables idle expiry while
+the maximum still applies.
+
 ```bash
 curl http://127.0.0.1:8000/health
 curl -X POST http://127.0.0.1:8000/chat \

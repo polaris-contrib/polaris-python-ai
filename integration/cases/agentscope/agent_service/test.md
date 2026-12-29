@@ -28,6 +28,9 @@ Skill loader 和按 session 创建的本地 Agent；验证器的 HTTP 请求在�
 默认应用退出前反注册唯一实例；真实 `--retain` 保留承载 FastAPI/Uvicorn
 服务的验证进程直到 cleanup。真实服务对象可能保留。
 
+示例的进程内 session 缓存默认最多保留 100 个 Agent，并淘汰空闲超过一小时的
+条目；本用例只创建两个 session，不触发容量或 TTL 淘汰。
+
 ## 访问与验证链路
 
 1. Server 监听并注册后写 `work/agent-service-ready.json`；验证器直接从此文件

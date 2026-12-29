@@ -22,7 +22,9 @@ import shutil
 import stat
 import tempfile
 import time
+import weakref
 import zipfile
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -43,6 +45,13 @@ from polaris_ai.metrics import get_ai_metrics
 
 _MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 _MAX_ARCHIVE_FILES = 2048
+
+
+def _remove_skill_directory(directory: str):
+    """Delete one materialized install after its last Skill object is released."""
+    import shutil
+
+    shutil.rmtree(directory, ignore_errors=True)
 
 
 @dataclass(frozen=True)
@@ -91,9 +100,11 @@ SkillT = TypeVar("SkillT")
 class SkillRepository(Generic[SkillT]):
     """Load published skills, or only skills mounted on ``service_name``.
 
-    The supplied SDKContext is borrowed. Extracted assets live until ``close``;
-    persistent offline backups remain the responsibility of the SDK SkillAPI.
-    ``refresh_interval`` is in seconds and request ``timeout`` is in milliseconds.
+    The supplied SDKContext is borrowed. Extracted assets live while a Skill
+    object is referenced and are removed after its last reference is released;
+    ``close`` still removes every remaining install. Persistent offline backups
+    remain the responsibility of the SDK SkillAPI. ``refresh_interval`` is in
+    seconds and request ``timeout`` is in milliseconds.
     """
 
     def __init__(
@@ -151,7 +162,8 @@ class SkillRepository(Generic[SkillT]):
         self._refreshed_at: float | None = None
         self._cache: dict[tuple[str, str], SkillT] = {}
         self._install_meta: dict[tuple[str, str], _InstallMeta] = {}
-        self._active_versions: dict[str, tuple[str, str]] = {}
+        self._active_versions: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        self._requested_versions: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._lock = asyncio.Lock()
         self._files_lock = RLock()
         self._directory: tempfile.TemporaryDirectory | None = None
@@ -230,6 +242,7 @@ class SkillRepository(Generic[SkillT]):
                 "Listed Polaris Skills: namespace=%s requested=%d loaded=%d",
                 self.namespace, len(self._refs), len(result),
             )
+            self._prune_cache(prune_active=True)
             return result
 
     async def async_get_skill(self, name: str, *, version: str | None = None) -> SkillT:
@@ -250,7 +263,15 @@ class SkillRepository(Generic[SkillT]):
                 if name not in mounts:
                     raise LookupError(f"Skill {name!r} is not mounted on {self.service_name!r}")
                 resolved = mounts[name]
-            return await self._load_skill(name, resolved)
+            skill = await self._load_skill(name, resolved)
+            if resolved:
+                requested = (name, resolved)
+                self._requested_versions.pop(requested, None)
+                self._requested_versions[requested] = None
+                while len(self._requested_versions) > self.max_skills:
+                    self._requested_versions.popitem(last=False)
+            self._prune_cache()
+            return skill
 
     async def async_list_skill_names(self) -> list[str]:
         """Refresh repository references and return names without downloading ZIPs."""
@@ -445,7 +466,31 @@ class SkillRepository(Generic[SkillT]):
 
     def _remember_active(self, name, fixed_key, cache_key):
         if fixed_key is None and cache_key is not None:
+            self._active_versions.pop(name, None)
             self._active_versions[name] = cache_key
+
+    def _prune_cache(self, *, prune_active=False):
+        """Keep current references and one active fallback per Skill name."""
+        if prune_active:
+            current_names = {name for name, _ in self._refs}
+            for name in tuple(self._active_versions):
+                if name not in current_names:
+                    del self._active_versions[name]
+        while len(self._active_versions) > self.max_skills:
+            self._active_versions.popitem(last=False)
+
+        keep = set(self._active_versions.values())
+        keep.update(self._requested_versions)
+        for name, version in self._refs:
+            keep.update(
+                key for key in self._cache
+                if key[0] == name and (not version or key[1] == version)
+            )
+        for key in tuple(self._cache):
+            if key in keep:
+                continue
+            del self._cache[key]
+            self._install_meta.pop(key, None)
 
     def _installation_expired(self, meta: _InstallMeta) -> bool:
         return self.cache_max_age > 0 and time.time() - meta.installed_at > self.cache_max_age
@@ -553,6 +598,13 @@ class SkillRepository(Generic[SkillT]):
                     name=str(name), description=str(description), dir=str(root),
                     markdown=content.content, updated_at=markdown_path.stat().st_mtime,
                 ))
+                try:
+                    weakref.finalize(skill, _remove_skill_directory, skill.dir)
+                except TypeError:
+                    self.logger.debug(
+                        "Skill type does not support weak references: %s",
+                        type(skill).__name__,
+                    )
                 if key is not None:
                     self._cache[key] = skill
                     self._install_meta[key] = _InstallMeta(

@@ -14,6 +14,7 @@
 # specific language governing permissions and limitations under the License.
 
 import asyncio
+import gc
 import io
 import shutil
 import stat
@@ -158,6 +159,66 @@ class SkillTests(IsolatedAsyncioTestCase):
                      if method == "download_skill"]
         self.assertEqual(2, len(downloads))
         self.assertEqual(["", ""], [request.version for request in downloads])
+
+    async def test_version_change_prunes_old_install_after_last_reference(self):
+        self.engine.pages = [
+            SkillListResponse(1, self.resources("weather")),
+            SkillListResponse(
+                1,
+                [SkillResource(name="weather", version_info=SkillVersionInfo(active_version="v2"))],
+            ),
+        ]
+        self.download()
+        self.download(version="v2")
+        loader = self.loader(refresh_interval=0)
+
+        first = (await loader.list_skills())[0]
+        first_directory = Path(first.dir)
+        second = (await loader.list_skills())[0]
+
+        self.assertIsNot(first, second)
+        self.assertEqual([("weather", "v2")], list(loader._cache))
+        self.assertTrue(first_directory.exists())
+        del first
+        gc.collect()
+        self.assertFalse(first_directory.exists())
+
+    async def test_same_version_refresh_removes_replaced_install(self):
+        self.download()
+        loader = self.loader(names=["weather"], version="v1", cache_max_age=5)
+        first = (await loader.list_skills())[0]
+        first_directory = Path(first.dir)
+        self.download(version="v1", data=skill_zip(markdown=(
+            "---\nname: weather\ndescription: refreshed\n---\nUse weather.txt.\n"
+        )))
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 6):
+            second = (await loader.list_skills())[0]
+
+        self.assertIsNot(first, second)
+        self.assertEqual("refreshed", second.description)
+        del first
+        gc.collect()
+        self.assertFalse(first_directory.exists())
+
+    async def test_explicit_versions_keep_a_bounded_lru_cache(self):
+        loader = self.loader(max_skills=2)
+        for version in ("v1", "v2", "v3"):
+            self.download(version=version)
+
+        first = await loader.async_get_skill("weather", version="v1")
+        first_directory = Path(first.dir)
+        second = await loader.async_get_skill("weather", version="v2")
+        third = await loader.async_get_skill("weather", version="v3")
+
+        self.assertEqual(
+            [("weather", "v2"), ("weather", "v3")],
+            list(loader._cache),
+        )
+        self.assertIs(second, await loader.async_get_skill("weather", version="v2"))
+        del first
+        gc.collect()
+        self.assertFalse(first_directory.exists())
+        self.assertIs(third, loader._cache[("weather", "v3")])
 
     async def test_mounted_names_parse_first_colon_and_keep_first_version(self):
         self.engine.snapshot = snapshot(mounts=[

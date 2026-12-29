@@ -20,5 +20,9 @@ python -m examples.agentscope.agent_service.main \
 同时保留 `framework=agentscope` 和 `agent-service=true`。该服务只提供自定义的
 `/health`、`/chat` HTTP 接口，因此不发布 A2A AgentCard。
 
+进程内 session 缓存默认最多保留 100 个 Agent，并淘汰空闲超过一小时的条目。
+可通过 `--max-sessions` 和 `--session-ttl` 调整上限；TTL 为 0 时关闭空闲淘汰，
+最大数量限制仍然生效。
+
 该示例聚焦 AgentScope 与 Polaris 的集成面，不包含 AgentScope 基于 Redis 的
 多租户完整服务部署。
