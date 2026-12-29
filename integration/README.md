@@ -37,11 +37,12 @@ Run `./integration/verify.sh --only langgraph` to check basic LangGraph A2A,
 A2A auto-discovery and RemoteGraph registration/invocation. Use the same
 selector with `verify_e2e.sh` to connect to a real registry.
 
-See [`test.md`](test.md) for the 24 E2E cases plus `agentscope/monitoring`,
-execution steps, assertions, environment variables, artifacts and cleanup scope.
+See [`test.md`](test.md) for the 24 E2E cases plus `agentscope/monitoring` and
+`langgraph/monitoring`, execution steps, assertions, environment variables,
+artifacts and cleanup scope.
 
-Cloud packages support `run-e2e.sh` (by default all E2E cases plus
-`agentscope/monitoring` in Push mode) and standalone
+Cloud packages support `run-e2e.sh` (by default all 24 E2E cases plus both
+framework monitoring cases in Push mode) and standalone
 `run-monitoring-e2e.sh`, bundling both the local `polaris-python-ai` feature
 wheel and the sibling `polaris-python` feature wheel. For the complete cloud
 test procedure, selection rules, pass criteria and recovery steps, see
@@ -55,7 +56,7 @@ Verification, log and cleanup automation runs exclusively from `integration/`.
 - [`monitoring/`](monitoring/README.md): real-Polaris A2A/MCP v2 monitoring
   verification; local default is Pull, with optional Push.
 - [`cloud/test.md`](cloud/test.md): complete cloud test procedure for the
-  default 19-case selection, fixture lifecycle, pass criteria and recovery.
+  default 26-case selection, fixture lifecycle, pass criteria and recovery.
 - [`cloud/`](cloud/README.md): packages both monitoring branches for cloud
   Push monitoring verification and the full E2E suite, log collection, and
   owned-resource cleanup.

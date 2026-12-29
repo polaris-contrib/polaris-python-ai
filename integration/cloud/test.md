@@ -186,6 +186,7 @@ cd <package>
 | `--fixture-timeout SEC` | 每个 fixture 的可见、可下载、可发现等待时间，默认 `60` |
 | `--prepare-fixtures` | 强制准备缺失的 E2E fixture |
 | `--no-prepare-fixtures` | 不自动创建 fixture，只使用已有资源或环境变量 |
+| `--retain` | 保留 E2E Provider/Server 和监控 Provider 进程及监控独占资源，直到 cleanup |
 | `--run-id ID` | 指定运行目录名 |
 | `--runs-root DIR` | 指定运行产物根目录，默认 `<package>/cloud-runs` |
 | `--no-archive` | 不自动生成日志归档 |
@@ -214,7 +215,7 @@ POLARIS_TOKEN=<optional-sdk-token> \
 
 该入口通过 `--framework agentscope|langgraph` 选择框架，默认 `agentscope`。
 支持 `--scenario success|mixed`（默认 `mixed`）、`--pushgateway-address`、
-`--timeout`（默认 `90`）、`--keep-remote`、
+`--timeout`（默认 `90`）、`--keep-remote`、`--retain`、
 `--run-id`、`--ownership-id`、`--runs-root`、`--no-archive`。`--run-id` 决定运行
 目录，`--ownership-id` 决定服务名和归属 metadata，默认与 `--run-id` 相同。
 显式 `--run-dir` 必须不存在、为空，或只包含云端 wrapper 预写的
@@ -247,7 +248,7 @@ POLARIS_TOKEN=<optional-sdk-token> \
 | 16 | `langgraph/a2a` | LangGraph A2A Provider/Consumer 已知服务注册、AgentCard 发现与调用 | 无 | [`../cases/langgraph/a2a/test.md`](../cases/langgraph/a2a/test.md) |
 | 17 | `langgraph/a2a-auto-discovery` | 原生协调图验证静态 A2A、关闭开关、动态选人和 AgentScope/LangGraph Provider 回包 | 无 | [`../cases/langgraph/a2a-auto-discovery/test.md`](../cases/langgraph/a2a-auto-discovery/test.md) |
 | 18 | `langgraph/remote_graph` | graph 注册、健康解析、原生 `RemoteGraph` 调用与指标归属，不依赖 AI Agent 目录 | 无 | [`../cases/langgraph/remote_graph/test.md`](../cases/langgraph/remote_graph/test.md) |
-| 19 | `langgraph/mcp` | MCP 实例发现与契约读取 | 已注册 MCP 服务 | [用例](../cases/langgraph/mcp/test.md) |
+| 19 | `langgraph/mcp` | MCP 实例发现、契约读取与禁用 Tool 校验（离线严格断言） | 已注册 MCP 服务 | [用例](../cases/langgraph/mcp/test.md) |
 | 20 | `langgraph/mcp/agent` | 原生图调用真实 MCP Server | 无 | [用例](../cases/langgraph/mcp/agent/test.md) |
 | 21 | `langgraph/skill/published` | 下载并读取已发布 Skill | 已发布 Skill | [用例](../cases/langgraph/skill/published/test.md) |
 | 22 | `langgraph/skill/mounted` | 按挂载版本加载 Skill | 已挂载 Agent | [用例](../cases/langgraph/skill/mounted/test.md) |
@@ -329,6 +330,11 @@ LangGraph 的 `langgraph`、`langgraph/a2a`、`langgraph/a2a/agentcard`、
 `run-e2e.sh` 的退出码由 E2E 验证阶段和监控验证阶段决定；任一阶段失败即返回
 非零。通过判定还需核对 fixture 清理日志和清理状态字段。
 
+`--retain` 会透传到两个验证阶段。E2E 阶段保留自建 Provider/Server 进程，
+监控阶段同时保留 Provider 进程、独占服务与 MCP Service Contract。自动准备的
+E2E fixture 仍在第 8 步清理。需要保留进程继续使用既有 Skill、Agent 或 MCP
+资源时，通过环境变量传入这些资源并使用 `--no-prepare-fixtures`。
+
 ## 云端 Push 监控验证
 
 两个框架的监控用例在云端使用 Push 模式，默认场景为 `mixed`。监控运行器
@@ -371,6 +377,10 @@ LangGraph 的 `langgraph`、`langgraph/a2a`、`langgraph/a2a/agentcard`、
 | --- | --- | --- | --- |
 | `success` | `SendMessage` 成功 1 次；`SendStreamingMessage` 成功 1 次 | `search` 成功 1 次；`lookup` 成功 1 次 | 4 / 28 |
 | `mixed`（默认） | `SendMessage` 成功 2 次（快/慢）；HTTP 403 1 次；HTTP 503 1 次；`SendStreamingMessage` 成功 1 次 | `search` 成功 2 次（快/慢）；HTTP 403 1 次；HTTP 503 1 次；`lookup` 返回 HTTP 200 Tool Error 1 次 | 8 / 56 |
+
+LangGraph 在上述场景中额外产生 `langgraph.invoke` 和 `langgraph.stream` 各一组，
+因此 `success` 为 6 组 / 42 个样本，`mixed` 为 10 组 / 70 个样本。LangGraph
+监控使用静态非流式与流式 A2A 调用，不需要 AI Agent 目录快照。
 
 每个调用序列必须恰好包含以下七项指标：
 
@@ -522,7 +532,8 @@ cloud-runs/<run-id>/
 ./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
 
-使用 `run-monitoring-e2e.sh --keep-remote` 主动保留资源时，同样按上述命令清理。
+使用 `run-monitoring-e2e.sh --keep-remote`、`run-monitoring-e2e.sh --retain`
+或 `run-e2e.sh --retain` 保留监控资源时，同样按上述命令清理。
 `./cleanup.sh --delete-services` 不处理监控资源。
 
 3. 普通 E2E 远端服务清理：在运行验证时使用的同一解压部署包目录中执行，并

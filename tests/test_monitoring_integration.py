@@ -1056,6 +1056,7 @@ class CloudWrapperTests(TestCase):
         self.assertIn("agentscope/a2a-auto-discovery", auto_discovery_help.stdout)
         self.assertIn("agentscope/monitoring", auto_discovery_help.stdout)
         self.assertIn("--pushgateway-address", auto_discovery_help.stdout)
+        self.assertIn("--retain", auto_discovery_help.stdout)
         self.assertIn("default: all registered cases", auto_discovery_help.stdout)
 
         monitoring_help = self._run(
@@ -1064,6 +1065,7 @@ class CloudWrapperTests(TestCase):
         self.assertEqual(0, monitoring_help.returncode, monitoring_help.stderr)
         self.assertIn("--pushgateway-address", monitoring_help.stdout)
         self.assertIn("http://<server-host>:9091", monitoring_help.stdout)
+        self.assertIn("--retain", monitoring_help.stdout)
         self.assertIn("only support push", monitoring_help.stdout)
 
         rejected = self._run([
@@ -1158,7 +1160,13 @@ class CloudWrapperTests(TestCase):
                 cloud / "lib.sh",
             )
             fake_push = monitoring / "run-cloud-push.sh"
-            fake_push.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_push.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "printf '%s\\n' \"$@\" > \"${FAKE_PUSH_ARGS_FILE}\"\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
             fake_push.chmod(0o755)
             fake_summarizer = cloud / "summarize-results.py"
             fake_summarizer.write_text(
@@ -1183,6 +1191,8 @@ class CloudWrapperTests(TestCase):
             )
             fake_packer.chmod(0o755)
             env = os.environ.copy()
+            args_file = root / "fake-push-args.txt"
+            env["FAKE_PUSH_ARGS_FILE"] = str(args_file)
             env["PYTHONPATH"] = os.pathsep.join([
                 str(REPO_ROOT / "src"),
                 str(REPO_ROOT.parent / "polaris-python-agent-mcp-monitoring" / "src"),
@@ -1195,6 +1205,7 @@ class CloudWrapperTests(TestCase):
                     "--python", sys.executable,
                     "--runs-root", str(root / "cloud-runs"),
                     "--run-id", "run-fallback",
+                    "--retain",
                 ],
                 env=env,
                 cwd=root,
@@ -1203,6 +1214,13 @@ class CloudWrapperTests(TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertTrue((cloud / "summarizer-called").is_file())
             self.assertTrue((cloud / "packer-called").is_file())
+            self.assertIn("--retain", args_file.read_text(encoding="utf-8").splitlines())
+            manifest = json.loads(
+                (root / "cloud-runs" / "run-fallback" / "manifest.json").read_text(
+                    encoding="utf-8",
+                )
+            )
+            self.assertTrue(manifest["retain"])
 
 
 if __name__ == "__main__":

@@ -123,7 +123,8 @@ JSONRPC 0.3 `/a2a/legacy` 和 HTTP+JSON 1.0 `/rest` 三个 interface，
 mounted 两轮，每轮只有 1 个实例，前一轮先反注册。其他 case 使用上述带时间戳
 名字，但均只写本地 Stub。真实静态 Skill case 读取已有资源，不创建挂载服务或
 Skill；Dynamic Skill case 只给本次自建服务动态写入挂载记录。
-所有自建实例反注册后，真实服务对象仍可能保留。
+默认验证结束时或 retained 进程被 cleanup 停止后，所有自建实例反注册，
+真实服务对象仍可能保留。
 
 ## 访问与验证链路
 

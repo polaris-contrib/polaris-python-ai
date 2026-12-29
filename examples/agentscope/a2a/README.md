@@ -21,4 +21,4 @@ versions on one IP need distinct registration ports.
 
 Real verification needs `POLARIS_SERVER_ADDRESS`; the service token is optional.
 It uses a unique service name and a dynamic port, verifies TTL heartbeats,
-then deregisters and shuts down the endpoint. See [test.md](/integration/cases/agentscope/a2a/test.md).
+then deregisters and shuts down the endpoint. See [test.md](../../../integration/cases/agentscope/a2a/test.md).

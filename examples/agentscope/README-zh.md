@@ -56,4 +56,8 @@ Provider 可用 `--skill-source published|mounted` 切换 Skill 驱动模式，
 验证条件与产物记录在 `integration/cases/agentscope/`。
 
 `agentscope/monitoring` 提供无需模型密钥的 A2A/MCP 确定性调用场景，用于验证
-Core SDK v2 七项调用监控指标；见 [`monitoring/README-zh.md`](monitoring/README-zh.md)。
+Core SDK v2 七项调用监控指标；Provider 也供
+[`langgraph/monitoring/caller.py`](../langgraph/monitoring/caller.py) 使用。
+运行 `integration/monitoring/run-local.sh --framework agentscope --retain`
+可保留 Provider 与 Pull Caller 直到 `integration/monitoring/cleanup.sh` 清理；
+见 [`monitoring/README-zh.md`](monitoring/README-zh.md)。

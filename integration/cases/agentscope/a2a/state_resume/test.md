@@ -30,7 +30,8 @@ Provider 注册 → Probe 等待健康实例 → 第一次客户端发现卡片�
 
 断言两次 `context_id` 非空且相同，回复分别含 `first turn` / `same context`，
 状态文件存在。当前不模拟客户端进程重启、SIGKILL 或服务端状态恢复。
-最后取消 Provider、等待实例反注册并关闭 Context；真实服务对象可能保留。
+默认验证最后取消 Provider、等待实例反注册并关闭 Context；真实 `--retain`
+保留 Provider 进程直到 cleanup。真实服务对象可能保留。
 产物包括状态文件、`console.log`、`verification.log`、`result.json` 和 AI a2a 日志。
 
 源码：`integration/scenarios.py::verify_state_resume`。

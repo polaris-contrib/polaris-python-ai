@@ -28,6 +28,7 @@ OWNERSHIP_ID=""
 RUNS_ROOT="${CLOUD_RUNS_DIR:-${ROOT}/cloud-runs}"
 CREATE_ARCHIVE=true
 KEEP_REMOTE=false
+RETAIN=false
 EXTRA_ARGS=()
 
 usage() {
@@ -51,6 +52,8 @@ Options:
   --ownership-id ID      Unique service ownership ID; default: --run-id
   --runs-root DIR        Output root; default: ${RUNS_ROOT}
   --keep-remote          Keep the run-owned services in Polaris
+  --retain               Keep monitoring processes and run-owned resources
+                         until cleanup
   --no-archive           Do not create the log archive automatically
   -- EXTRA_ARGS          Forward remaining arguments to integration/monitoring/run.py
   -h, --help             Show this help
@@ -127,6 +130,10 @@ while [[ $# -gt 0 ]]; do
             KEEP_REMOTE=true
             shift
             ;;
+        --retain)
+            RETAIN=true
+            shift
+            ;;
         --no-archive)
             CREATE_ARCHIVE=false
             shift
@@ -194,7 +201,7 @@ mkdir -p "$RUN_DIR"
 STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
 "$PYTHON_BIN" - "$ROOT" "$RUN_DIR" "$RUN_ID" "$SERVER" "$NAMESPACE" "$SCENARIO" \
-    "$STARTED_AT" "$PUSHGATEWAY" "$OWNERSHIP_ID" "$FRAMEWORK" <<'PY'
+    "$STARTED_AT" "$PUSHGATEWAY" "$OWNERSHIP_ID" "$FRAMEWORK" "$RETAIN" <<'PY'
 import json
 import pathlib
 import sys
@@ -220,6 +227,7 @@ manifest = {
     "framework": sys.argv[10],
     "started_at": sys.argv[7],
     "pushgateway": sys.argv[8],
+    "retain": sys.argv[11] == "true",
     "package_build": package_build,
 }
 (run / "manifest.json").write_text(
@@ -245,6 +253,9 @@ COMMAND=(
 COMMAND+=(--ownership-id "$OWNERSHIP_ID")
 if [[ "$KEEP_REMOTE" == true ]]; then
     COMMAND+=(--keep-remote)
+fi
+if [[ "$RETAIN" == true ]]; then
+    COMMAND+=(--retain)
 fi
 if [[ -n "${EXTRA_ARGS[0]+x}" ]]; then
     COMMAND+=("${EXTRA_ARGS[@]}")

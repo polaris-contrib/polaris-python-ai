@@ -65,7 +65,7 @@ AgentScope 用例和 9 个 LangGraph 用例）。第 25、26 项由本地监控�
 | 23 | `langgraph/skill/console_agent`<br>`--demo langgraph-skill-console` | 在同一张图上运行多次 Skill 读取 | 已发布 Skill | [用例](cases/langgraph/skill/console_agent/test.md) |
 | 24 | `langgraph/a2a/agentcard`<br>`--demo langgraph-agentcard` | 动态 Skill、显式 AgentCard 发布、跨框架多协议调用及 MCP 回包 | 已发布 Skill | [用例](cases/langgraph/a2a/agentcard/test.md) |
 | 25 | `agentscope/monitoring`<br>`--scenario mixed` | A2A/MCP v2 调用监控，校验 7 项指标、序列标签、样本数、耗时关系和 Push 回执 | 无，运行器自建并清理独占 AI Agent 与 MCP 服务 | [调用监控验证](#调用监控验证) |
-| 26 | `langgraph/monitoring`<br>`--framework langgraph` | 静态和动态 A2A、MCP Tool、原生 Runs 的 v2 Pull 和 Push 指标 | 无，运行器自建并清理独占 AI Agent 与 MCP 服务 | [调用监控验证](#调用监控验证) |
+| 26 | `langgraph/monitoring`<br>`--framework langgraph` | 静态非流式和流式 A2A、MCP Tool、原生 Runs 的 v2 Pull 和 Push 指标，不依赖 AI Agent 目录 | 无，运行器自建并清理独占 AI Agent 与 MCP 服务 | [调用监控验证](#调用监控验证) |
 
 云端 `run-e2e.sh` 默认全量（或显式 `--all`）在运行验证前自动准备并校验
 已发布 Skill、带挂载元数据的 AI Agent 服务和可发现 MCP 服务，验证结束后按
@@ -280,7 +280,7 @@ fixture。预置的同名环境变量会复用且不删除，`--no-prepare-fixtu
 .logs/verify-e2e-时间-编号/，并保留：
 
 - console.log：子进程合并输出和最后的验证 JSON。
-- provider.log：A2A retain 模式独立 Provider 进程的持续输出。
+- provider.log / retained-provider.log：保留的独立 Provider 进程持续输出。
 - verification.log：验证输出、异常和 traceback。
 - result.json：exit_code、timed_out、interrupted 和 action。
 - polaris/log/：按 provider、consumer、probe 等组件隔离的 SDK 分类日志。
@@ -337,10 +337,11 @@ Skill、Runtime 和外部 MCP 解析等没有自建服务进程的用例也接�
   和调用它的 Agent。
 - Skill / Runtime：运行 loader、Toolkit 或本地 Agent，不启动业务监听器。
 - Agent Service：同进程启动 FastAPI/Uvicorn、HTTP 验证客户端和退出探针。
-- 调用监控：运行器启动确定性 `examples.agentscope.monitoring.provider` 和
-  `examples.agentscope.monitoring.caller` 子进程，Provider 同时监听 A2A 与
-  MCP；Push 模式额外启动 `integration.monitoring.relay` 回环中继，Pull 模式
-  不启动中继。
+- 调用监控：运行器启动确定性 `examples.agentscope.monitoring.provider` 和对应
+  框架的 Caller 子进程（`examples.agentscope.monitoring.caller` 或
+  `examples.langgraph.monitoring.caller`），Provider 同时监听 A2A 与 MCP，
+  LangGraph 场景额外注册原生 Runs；Push 模式额外启动
+  `integration.monitoring.relay` 回环中继，Pull 模式不启动中继。
 
 离线 Polaris/Skill RPC 由进程内 `RegistryStub` 替代，没有注册中心子进程。
 真实 Polaris、Skill 服务、Pushgateway，以及前置 MCP/挂载 Skill 服务须由外部
@@ -390,7 +391,7 @@ MCP 解析 case 只读 `POLARIS_MCP_SERVICE` 的已有实例；挂载 Skill 只�
 retain A2A 服务在验证成功后继续保持健康和自动心跳，直到 cleanup 终止 Provider。
 
 监控运行器通过 Console HTTP API 为每次运行创建带归属 metadata 的 A2A Agent
-和 MCP 服务。LangGraph 另建一个原生 Runs 的 `AI_AGENT` 服务，目录元数据包含
+和 MCP 服务。LangGraph 另建一个原生 Runs 的 `AI_AGENT` 服务，服务 metadata 包含
 `ai-agent-protocols=langgraph`。Runs 实例包含 `ai-agent-name`、实际监听端口及
 `langgraph.*`，A2A 实例包含自己的 AgentCard。实例和 MCP Service Contract
 随各自用例完成后按归属记录清理。

@@ -65,7 +65,7 @@ token 或至少 3 个纯字母字符的前缀。
    `fallback: billing-refunds: ...`。
 6. 在 Stub 中隐藏 `billing-refunds` 并递增目录修订号，重新运行协调者，断言它只能搜到并委派给
    `order-status`。
-7. 结束前断言两个 Provider 已反注册，所有 SDK Context 均已销毁且后台线程停止，AI 日志包含 `base` 与 `a2a` 分类。
+7. 默认模式结束前断言两个 Provider 已反注册，所有 SDK Context 均已销毁且后台线程停止，AI 日志包含 `base` 与 `a2a` 分类；真实 `--retain` 保留两个 Provider 直到 cleanup。
 
 ## 执行产物与解读
 
@@ -80,7 +80,8 @@ console.log 最后一行包含 `reply`、`static_reply`、`fallback_reply` 与 `
 离线两个 Provider 的服务名固定为 `billing-refunds` 与 `order-status`，每个 1 个实例，
 仅记录在进程内 RegistryStub。真实环境使用带时间戳的两个服务名，host 为连接 Polaris 的
 本机源 IP，注册端口 `1`，实例 version 与 AgentCard 一致，TTL `1` 并由自动心跳维持。
-验证结束取消 Provider 任务并反注册实例，不保留业务进程。
+默认验证结束取消 Provider 任务并反注册实例，不保留业务进程。真实 `--retain`
+保留两个目录 Provider 进程直到 cleanup 停止。
 
 ## 远端验证
 

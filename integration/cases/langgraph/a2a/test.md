@@ -24,4 +24,7 @@
    `result.json` 退出码为 0，未超时且未中断，AI 日志写入 `a2a` 分类。
 6. 真实验证通过 `verify_e2e.sh` 执行，入口和资源清理范围与离线一致。
 
+真实 `verify_e2e.sh --retain` 会保留 Provider 服务进程，直到
+`integration/cleanup.sh` 停止进程并反注册实例。
+
 [Provider 子选择器](provider/test.md) · [Consumer 子选择器](consumer/test.md)

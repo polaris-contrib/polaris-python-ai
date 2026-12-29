@@ -19,7 +19,7 @@ Skill-backed Agent that answers `/skill-list`, `/skill <name>`, and echoes other
 input.
 `make build` creates `bin`; `make package` creates `.build/provider.tar.gz`
 with shared helpers; `make clean` removes build products. Logs and backups
-are kept per run. See [test.md](/integration/cases/agentscope/a2a/provider/test.md) and the parent documentation.
+are kept per run. See [test.md](../../../../integration/cases/agentscope/a2a/provider/test.md) and the parent documentation.
 `--registration-port` is the Polaris instance identity port, not the real A2A
 listener port stored in the AgentCard URL.
 `--multi-interface` serves JSONRPC and HTTP+JSON on the same listener while

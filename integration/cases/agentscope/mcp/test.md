@@ -36,14 +36,18 @@ Pushgateway 和解析 case 需要的前置 MCP 服务不由验证器拉起。
   `mcp-server-name`、`mcp-protocol-version=2025-06-18`、`mcp-endpoint-path=/mcp`
   和 `mcp-scheme=http`。离线仅注册到 Stub。
 
-Agent case 的本地 Agent 不注册 caller 实例。结束时反注册自建 MCP 实例、
-关闭 Client/Server/Context；真实服务对象可能保留，前置服务不变。
+Agent case 的本地 Agent 不注册 caller 实例。默认结束时反注册自建 MCP 实例、
+关闭 Client/Server/Context；真实服务对象可能保留，前置服务不变。使用
+`--retain` 时，验证成功后保留独立的 `--serve-only` MCP Server 进程直到
+cleanup，失败时仍正常清理。
 
 ## 访问与验证链路
 
 1. 解析 case：Consumer Discover 已有 MCP 实例 → 根据实例与 metadata 解析
    `/mcp` URL → 契约 API 获取禁用 Tool 列表。断言候选非空、URL 以 `/mcp`
-   结尾、protocol 正确且禁用列表为 list；离线还断言 `disabled_tool`。
+   结尾、protocol 正确且禁用列表为 list；离线严格断言 `disabled_tool`。
+   若真实服务端只返回契约身份而省略 `service_features` 明细，则只断言返回
+   list，日志记录该环境限制。
    未传 `--connect`，不访问 fixture 的 HTTP 地址，不实际调用 MCP Tool。
 2. Agent case：自建 Server 监听 → Provider 注册 → Resolver 发现 → MCP
    初始化、`tools/list` → Agent 经 MCP `tools/call echo_text` 发送

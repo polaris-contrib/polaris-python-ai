@@ -30,7 +30,8 @@ Provider 以 `--skill-source mounted` 启动，并把自身服务名作为
    `EXTENDED_METADATA_SKILL` 挂载记录。
 5. A2A client 再次发送 `/skill-list` 和 `/skill <name>`，断言名称和说明正文。
 6. 重新发现服务，断言实例 ID、注册 host、注册端口和业务端口均未变化，
-   Provider 任务仍运行；随后检查心跳、反注册和监听器关闭。
+   Provider 任务仍运行；默认随后检查心跳、反注册和监听器关闭，
+   真实 `--retain` 则保留 Provider 进程直到 cleanup。
 
 Skill 下载走独立 Skill RPC。该 case 不上传、发布或删除 Skill，只修改本次
 自建服务的挂载元数据；服务对象和挂载记录按资源归属记录保留，供显式

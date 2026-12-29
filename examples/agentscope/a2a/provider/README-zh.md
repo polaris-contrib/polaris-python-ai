@@ -40,4 +40,4 @@ python -m examples.agentscope.a2a.provider.main \
 同 IP 部署 v1/v2 并行实例时，需要为两个进程使用不同注册端口，例如
 第一个省略参数使用默认端口 `1`，第二个指定 `--registration-port 18080`。注册端口只用于
 实例身份和覆盖规则，不改变 AgentCard 中的调用端口。
-日志和备份按运行保留；验证条件见 [test.md](/integration/cases/agentscope/a2a/provider/test.md)。
+日志和备份按运行保留；验证条件见 [test.md](../../../../integration/cases/agentscope/a2a/provider/test.md)。

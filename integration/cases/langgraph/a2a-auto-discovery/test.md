@@ -16,7 +16,8 @@
 
 验证器在一个子进程内启动两个临时 HTTP Provider。离线替换 Polaris gRPC 边界并用
 `127.0.0.1` 注册。真实模式使用带随机后缀的服务名、注册端口 `1`、TTL `1` 和
-连接 Polaris 时的本机源 IP。两个实例分别在服务就绪后注册并在用例退出时反注册。
+连接 Polaris 时的本机源 IP。两个实例分别在服务就绪后注册；默认在用例退出时
+反注册，真实 `--retain` 则保留两个 Provider 直到 cleanup 停止。
 
 ## 用例和通过标准
 
@@ -50,6 +51,8 @@ export POLARIS_E2E_NAMESPACE=polaris-python-ai-integration
 验证日志中的两个服务，或者选择支持自动发布的测试命名空间。该用例启动自己的
 Provider，可单独运行。云端解包后执行
 `./run-e2e.sh --server <host>:8091 --only langgraph/a2a-auto-discovery`。
+真实 `--retain` 保留两个目录 Provider 及其健康实例直到 cleanup，cleanup 停止
+进程后触发反注册。
 
 验证报告位于本目录下的 `.logs/verify-*` 或 `.logs/verify-e2e-*`，含
 `console.log`、`verification.log` 和 `result.json`。`console.log` 中的场景 JSON

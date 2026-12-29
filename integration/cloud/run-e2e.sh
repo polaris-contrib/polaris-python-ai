@@ -27,6 +27,7 @@ PYTHON_REQUEST="${CLOUD_PYTHON:-}"
 RUN_ID=""
 RUNS_ROOT="${CLOUD_RUNS_DIR:-${ROOT}/cloud-runs}"
 CREATE_ARCHIVE=true
+RETAIN=false
 EXTRA_ARGS=()
 
 usage() {
@@ -47,6 +48,9 @@ Options:
                          langgraph/monitoring)
                          default: all registered cases
   --all                  Run every registered case and prepare fixtures (default)
+  --retain               Keep E2E provider/server and monitoring provider
+                         processes and owned monitoring resources running
+                         until cleanup
   --pushgateway-address URL
                          Pushgateway base URL for monitoring Push; default:
                          POLARIS_PUSHGATEWAY_ADDRESS or http://<server-host>:9091
@@ -67,8 +71,9 @@ Credentials are read only from environment variables:
 
 Pre-set POLARIS_SKILL_NAME, POLARIS_AGENT_SERVICE and POLARIS_MCP_SERVICE are
 reused and never deleted. Fixtures created by this script are removed after the
-verification. The script does not delete retained processes or unrelated remote
-services.
+verification, including when --retain is set. --retain is forwarded to
+verify_e2e.sh and run-monitoring-e2e.sh. The script does not delete retained
+processes or unrelated remote services.
 EOF
 }
 
@@ -94,6 +99,10 @@ while [[ $# -gt 0 ]]; do
         --all)
             ALL=true
             ONLY=""
+            shift
+            ;;
+        --retain)
+            RETAIN=true
             shift
             ;;
         --pushgateway-address)
@@ -393,6 +402,7 @@ fi
     echo "pushgateway=${PUSHGATEWAY}"
     echo "run_e2e=${RUN_E2E}"
     echo "run_monitoring=${RUN_MONITORING}"
+    echo "retain=${RETAIN}"
     echo "timeout=${TIMEOUT}"
     echo "runtime_bundled=${BUNDLED}"
     echo "prepare_fixtures=${PREPARE_FIXTURES}"
@@ -409,7 +419,7 @@ fi
 
 PACKAGE_NAME="$(basename "$ROOT")"
 export RUN_DIR RUN_ID SERVER NAMESPACE ONLY TIMEOUT PACKAGE_NAME STARTED_AT ROOT
-export PREPARE_FIXTURES FIXTURE_TIMEOUT PUSHGATEWAY RUN_E2E RUN_MONITORING
+export PREPARE_FIXTURES FIXTURE_TIMEOUT PUSHGATEWAY RUN_E2E RUN_MONITORING RETAIN
 "$PYTHON_BIN" - "$RUN_DIR" <<'PY'
 import json
 import os
@@ -446,6 +456,7 @@ manifest = {
     "pushgateway": os.environ["PUSHGATEWAY"],
     "run_e2e": os.environ["RUN_E2E"] == "true",
     "monitoring": os.environ["RUN_MONITORING"] == "true",
+    "retain": os.environ["RETAIN"] == "true",
     "timeout": os.environ["TIMEOUT"],
     "started_at": os.environ["STARTED_AT"],
     "prepare_fixtures": os.environ["PREPARE_FIXTURES"] == "true",
@@ -472,6 +483,9 @@ if [[ "$PREPARE_OK" == true ]]; then
         fi
         if [[ -n "$TIMEOUT" ]]; then
             COMMAND+=(--timeout "$TIMEOUT")
+        fi
+        if [[ "$RETAIN" == true ]]; then
+            COMMAND+=(--retain)
         fi
         if [[ -n "${EXTRA_ARGS[0]+x}" ]]; then
             COMMAND+=("${EXTRA_ARGS[@]}")
@@ -509,6 +523,9 @@ if [[ "$PREPARE_OK" == true ]]; then
         )
         if [[ -n "$TIMEOUT" ]]; then
             MONITORING_COMMAND+=(--timeout "$TIMEOUT")
+        fi
+        if [[ "$RETAIN" == true ]]; then
+            MONITORING_COMMAND+=(--retain)
         fi
         set +e
         "${MONITORING_COMMAND[@]}" 2>&1 | tee -a "$RUN_LOG"

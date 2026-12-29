@@ -11,4 +11,4 @@ service metadata and load only mounts in the selected namespace.
 The [console_agent](console_agent/) example adds an interactive Agent with
 dynamic Skill refresh. Set `POLARIS_SKILL_NAME` to choose a published Skill;
 otherwise the newer verifier selects the first Skill in the namespace. Mounted
-verification still requires `POLARIS_AGENT_SERVICE`. See [test.md](/integration/cases/agentscope/skill/test.md).
+verification still requires `POLARIS_AGENT_SERVICE`. See [test.md](../../../integration/cases/agentscope/skill/test.md).

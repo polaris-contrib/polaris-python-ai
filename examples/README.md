@@ -44,6 +44,8 @@ Example groups:
 - A small FastAPI Agent service with `/health` and `/chat`.
 - Native LangGraph registration, discovery and `RemoteGraph` invocation.
 - LangGraph graphs as A2A Providers, known-service Consumers and discovery coordinators.
+- AgentScope and LangGraph A2A/MCP call-monitoring examples with Pull/Push v2
+  metrics and `--retain` process retention.
 
 Offline and real-service verification commands are documented in
 [`integration/README.md`](../integration/README.md). Verification, log and

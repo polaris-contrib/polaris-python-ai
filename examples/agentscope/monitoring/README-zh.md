@@ -7,6 +7,10 @@ A2A Server 与 MCP Streamable HTTP Server，并把它们注册到 Polaris；
 `caller.py` 在同一个 Polaris SDK Context 中通过真实
 `PolarisA2AAgent`、`PolarisMCPResolver` 和 MCP Pool 发起调用，由 v2
 Prometheus 插件上报 Agent 与 MCP 调用指标。
+同一 Provider 也被 [`examples/langgraph/monitoring/caller.py`](../../langgraph/monitoring/caller.py)
+使用：LangGraph Caller 通过真实 `StateGraph`/`ToolNode` 验证静态非流式与流式
+A2A（`SendMessage` / `SendStreamingMessage`）、MCP Tool 和原生 RemoteGraph，
+额外产生 `langgraph.invoke` 与 `langgraph.stream` 指标，不依赖 AI Agent 目录。
 
 ## 场景
 
@@ -17,6 +21,9 @@ Prometheus 插件上报 Agent 与 MCP 调用指标。
   （快速、慢速）、HTTP 403 和 HTTP 503，以及 MCP `search` 的快速/慢速成功、
   HTTP 403、HTTP 503 和 `lookup` 的 HTTP 200 Tool Error。
   共产生 8 组序列、56 个样本。
+
+LangGraph Caller 复用同一组 A2A/MCP 调用，并额外上报原生 Runs 的两个方法：
+`success` 为 6 组 / 42 个样本，`mixed` 为 10 组 / 70 个样本。
 
 Agent 的 `callee_instance_type` 归一化为 `agent`，`callee_tool` 为空串；
 MCP 保持 `callee_method="tools/call"`，实际 Tool 名保留在 `callee_tool`。
@@ -30,8 +37,8 @@ MCP 保持 `callee_method="tools/call"`，实际 Tool 名保留在 `callee_tool`
 - `upstream_rq_max_timeout`
 - `upstream_rq_min_timeout`
 
-`provider.py` 不启用 stat reporter；只有 `caller.py` 启用 v2 上报。
-`caller.py` 默认使用 Pull，在 `127.0.0.1:<随机端口>/metrics` 暴露指标，并在
+`provider.py` 不启用 stat reporter；AgentScope 与 LangGraph Caller 启用 v2 上报。
+Caller 默认使用 Pull，在 `127.0.0.1:<随机端口>/metrics` 暴露指标，并在
 退出前先关闭调用上报队列，确保结果已进入 SDK 聚合窗口。Push 模式在销毁
 SDK Context 时强制封存并刷出 Agent/MCP 批次。
 
@@ -46,6 +53,10 @@ POLARIS_SERVER_ADDRESS=<host>:8091 \
 POLARIS_SERVER_ADDRESS=<host>:8091 \
 POLARIS_PUSHGATEWAY_ADDRESS=http://<pushgateway>:9091 \
   ./integration/monitoring/run-local.sh --mode push
+
+# LangGraph Caller；加 --retain 保留 Provider/Caller 直到 cleanup
+POLARIS_SERVER_ADDRESS=<host>:8091 \
+  ./integration/monitoring/run-local.sh --framework langgraph --retain
 ```
 
 也可以手动启动两个进程：

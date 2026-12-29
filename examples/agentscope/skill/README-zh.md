@@ -12,4 +12,4 @@
 `launch_console`。真实验证可按需配置 `POLARIS_SKILL_NAME`；
 未设置时自动读取目标命名空间中的已发布 Skill。挂载场景仍需
 `POLARIS_AGENT_SERVICE`。只读取和下载，不上传或发布 Skill。
-见 [test.md](/integration/cases/agentscope/skill/test.md)。
+见 [test.md](../../../integration/cases/agentscope/skill/test.md)。

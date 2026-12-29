@@ -27,3 +27,6 @@ to publish `ai-agent-card` and `ai-a2a-version=1.0`. The card name must match
 the service name and its interfaces must use the registered IP address.
 A2A can use a separate port. Publish `ai-agent-protocols=langgraph` or
 `ai-agent-protocols=langgraph,a2a` in the service catalog for A2A discovery.
+Native `RemoteGraph` consumers locate the endpoint through ordinary instance
+discovery and these instance metadata keys without requiring an AI Agent
+catalog snapshot.

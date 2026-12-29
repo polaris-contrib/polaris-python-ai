@@ -2,6 +2,9 @@
 
 `PolarisRemoteGraph` 每次调用都刷新 Polaris 健康实例，优先复用上次选择的
 `host:port`，并在端点变化时重建原生 `RemoteGraph` 客户端。
+调用通过普通服务实例发现和 `langgraph.*` 实例 metadata 完成，不依赖
+AI Agent 目录快照；调用上报统一使用 `callee_instance_type="agent"`，方法为
+`langgraph.invoke` 或 `langgraph.stream`。
 
 ```bash
 uv run --no-sync python -m examples.langgraph.remote_graph.consumer.main \

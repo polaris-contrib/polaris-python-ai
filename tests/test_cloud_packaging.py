@@ -471,7 +471,10 @@ def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
     assert manifest["pushgateway"] == "http://registry:9091"
     assert manifest["run_e2e"] is True
     assert manifest["monitoring"] is True
+    assert manifest["retain"] is False
     assert manifest["prepare_fixtures"] is True
+    assert "retain=false" in (run / "environment.txt").read_text(encoding="utf-8")
+    assert "--retain" not in verified.splitlines()[0].split()
     assert summary["passed"] == 3
     assert summary["failed"] == 0
     assert {item["scenario"] for item in summary["results"]} == {
@@ -504,6 +507,50 @@ def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
     assert "agentscope/monitoring" in analysis
     assert "Metrics verified: True" in analysis
     assert "18 / 126" in analysis
+
+
+@pytest.mark.parametrize("framework", ["agentscope", "langgraph"])
+def test_cloud_runner_retain_propagates_to_e2e_and_monitoring(tmp_path, framework):
+    root = write_staged_package(tmp_path / "package")
+    write_fake_fixtures(root)
+    arguments = tmp_path / "arguments.txt"
+    monitoring_arguments = tmp_path / "monitoring-arguments.txt"
+    calls = tmp_path / "fixture-calls.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FAKE_MONITORING_ARGS_FILE"] = str(monitoring_arguments)
+    env["FIXTURE_CALLS_FILE"] = str(calls)
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--only",
+        framework,
+        "--retain",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-retain",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert arguments.read_text(encoding="utf-8").splitlines()[0] == (
+        f"--only {framework} --retain"
+    )
+    monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
+    assert "--retain" in monitored
+    assert monitored[monitored.index("--framework") + 1] == framework
+    assert calls.read_text(encoding="utf-8").splitlines() == ["prepare", "cleanup"]
+
+    run = root / "cloud-runs" / "run-retain"
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["retain"] is True
+    assert "retain=true" in (run / "environment.txt").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("framework", ["agentscope", "langgraph"])

@@ -85,7 +85,8 @@ Consumer 和独立 Probe；三者 Context 分离，但不分别启动 OS 进程�
 JSONRPC `/` 和 HTTP+JSON `/rest`，不是两个实例。
 
 离线服务为 `offline-echo-agent`，只存在于 Stub。Consumer 和 Probe 只读，
-不创建 caller 服务或实例。退出时反注册 Provider；真实服务对象可能保留。
+不创建 caller 服务或实例。默认退出时反注册 Provider；真实 `--retain`
+会保留 Provider 服务进程直到 cleanup。真实服务对象可能保留。
 
 ## 访问与验证链路
 

@@ -12,4 +12,6 @@
 省略 `service_features` 明细，则结果为空列表，与 AgentScope 的 MCP 用例口径一致。
 `--discovery-only` 不访问 MCP HTTP endpoint。
 
-`console.log`、`verification.log`、`result.json` 与 SDK 日志保存在本用例的 `.logs/`。独占实例由用例反注册，真实服务的资源归属按集成运行器记录。
+`console.log`、`verification.log`、`result.json` 与 SDK 日志保存在本用例的
+`.logs/`。离线自建 MCP Server 实例由用例反注册；真实解析只读取外部
+`POLARIS_MCP_SERVICE`，不拥有本地服务进程，`--retain` 不保留额外服务进程。

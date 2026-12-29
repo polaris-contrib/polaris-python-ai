@@ -3,6 +3,10 @@
 `PolarisRemoteGraph` refreshes healthy Polaris instances for each call, prefers
 the previously selected `host:port`, and rebuilds the native `RemoteGraph`
 client when the endpoint changes.
+Resolution uses ordinary service-instance discovery and `langgraph.*` instance
+metadata, without an AI Agent catalog snapshot. Reports use
+`callee_instance_type="agent"` with method `langgraph.invoke` or
+`langgraph.stream`.
 
 ```bash
 uv run --no-sync python -m examples.langgraph.remote_graph.consumer.main \

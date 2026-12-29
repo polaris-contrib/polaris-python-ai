@@ -124,7 +124,8 @@ A2A 自动搜索另注册 `billing-refunds-auto-*` 与 `order-status-auto-*` 两
 
 因此默认全量成功时共 10 个自建服务、每个 1 个实例。纯 Skill/Runtime 不注册，
 MCP 解析只读 `POLARIS_MCP_SERVICE`，挂载 Skill 只读 `POLARIS_AGENT_SERVICE`
-及已发布资源。离线注册仅存在于各自 Stub。结束时反注册自建实例，但真实服务
+及已发布资源。离线注册仅存在于各自 Stub。默认结束时反注册自建实例；真实验证
+传入 `--retain` 时，实例和心跳保留到 cleanup 停止进程后再反注册。真实服务
 对象可能保留，外部资源不删除。
 
 ## 访问与验证链路

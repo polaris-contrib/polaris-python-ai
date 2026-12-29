@@ -23,3 +23,5 @@ HTTP 服务启动后，示例通过 `PolarisLangGraphRegistrar` 注册实际监�
 `ai-agent-card` 和 `ai-a2a-version=1.0`。Card 的名称须与服务名一致，接口须使用
 注册实例的 IP，A2A 可使用独立端口。部署侧可在服务目录发布
 `ai-agent-protocols=langgraph` 或 `ai-agent-protocols=langgraph,a2a`，用于 A2A 搜索。
+原生 `RemoteGraph` 调用方通过普通实例发现和这些实例 metadata 定位端点，
+不需要 AI Agent 目录快照。

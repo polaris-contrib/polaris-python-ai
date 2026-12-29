@@ -27,7 +27,10 @@ integration surfaces:
 ```bash
 ./integration/verify.sh --only langgraph
 ./integration/verify_e2e.sh --only langgraph
+./integration/verify_e2e.sh --only langgraph --retain
 ```
 
 The basic examples provide `build`, `run`, `package` and `clean` Make targets.
 Run monitoring with `integration/monitoring/run-local.sh --framework langgraph`.
+Add `--retain` to keep Provider/Caller processes alive until
+`integration/monitoring/cleanup.sh` cleans up.

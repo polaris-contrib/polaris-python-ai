@@ -29,5 +29,6 @@
 AI Agent 目录可见性与自动搜索验证由独立的
 [`langgraph/a2a-auto-discovery`](../a2a-auto-discovery/test.md) 和
 [`agentscope/a2a-auto-discovery`](../../agentscope/a2a-auto-discovery/test.md) 用例覆盖。
+真实 `--retain` 会保留 RemoteGraph Provider 进程，直到 cleanup 停止并反注册。
 
 最小兼容端点只用于离线演示和验证；生产环境的 Provider 应为真实 LangGraph Server。

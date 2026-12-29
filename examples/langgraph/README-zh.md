@@ -23,7 +23,9 @@ API Key。
 ```bash
 ./integration/verify.sh --only langgraph
 ./integration/verify_e2e.sh --only langgraph
+./integration/verify_e2e.sh --only langgraph --retain
 ```
 
 基础示例提供 `build`、`run`、`package` 和 `clean` Make 目标。监控使用
-`integration/monitoring/run-local.sh --framework langgraph`。
+`integration/monitoring/run-local.sh --framework langgraph`，加 `--retain`
+保留 Provider/Caller，直到 `integration/monitoring/cleanup.sh` 清理。

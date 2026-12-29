@@ -14,3 +14,5 @@ python -m examples.agentscope.mcp.agent.main \
 When `--host` is omitted, the MCP instance is registered with the local TCP
 source IP selected for the effective Polaris server and its dynamic listener
 port. `--host` remains available as an explicit local-address override.
+With HTTP transport, `--serve-only` registers the server, prints the ready JSON,
+and keeps listening; integration `--retain` uses this mode until cleanup stops it.

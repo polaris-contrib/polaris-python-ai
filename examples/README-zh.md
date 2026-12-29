@@ -42,6 +42,8 @@ make -C examples/langgraph/remote_graph/consumer run ARGS="--address 127.0.0.1:8
 - 提供 `/health` 和 `/chat` 的 FastAPI Agent Service。
 - LangGraph 原生 `RemoteGraph` 注册、发现与调用。
 - LangGraph 图作为 A2A Provider、已知服务 Consumer 和自动搜索协调者。
+- AgentScope 与 LangGraph 的 A2A/MCP 调用监控示例，支持 Pull/Push v2 指标和
+  `--retain` 进程保留。
 
 离线与真实服务验证命令见
 [`integration/README.md`](../integration/README.md)。验证、日志和清理命令统一从

@@ -12,3 +12,5 @@ python -m examples.agentscope.mcp.agent.main \
 
 未指定 `--host` 时，MCP 实例使用连接实际 Polaris 服务端时取得的 TCP 源 IP 与
 动态监听端口注册；`--host` 可用于显式指定本机可达地址。
+HTTP 传输传入 `--serve-only` 时，服务注册并打印 ready JSON 后持续监听；
+集成验证的 `--retain` 使用该模式保留进程，直到 cleanup 停止。
