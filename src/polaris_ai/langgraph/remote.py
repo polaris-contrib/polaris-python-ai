@@ -303,7 +303,7 @@ class PolarisRemoteGraph:
     @staticmethod
     def _report_fields(endpoint, observation, method, error):
         completed_at = time.time()
-        delay_ns = time.monotonic_ns() - observation.started_ns
+        delay_ns = max(1, time.monotonic_ns() - observation.started_ns)
         if error is None:
             status = RetStatus.RetSuccess
         elif isinstance(error, (asyncio.CancelledError, GeneratorExit)):

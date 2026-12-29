@@ -49,6 +49,7 @@ AI_COUNTERS = (
     "a2a_auto_discovery_fallback_total",
     "a2a_auto_discovery_hop_limit_total",
 )
+DEFAULT_MAX_METRIC_SERIES = 1024
 
 _metrics_lock = RLock()
 _default_metrics = None
@@ -95,11 +96,15 @@ class PolarisAIMetrics:
 
     Labels may describe namespace, service, protocol binding and a short
     reason. Caller keys, full URLs, cards and arbitrary card content must not
-    be used as labels.
+    be used as labels. Once ``max_series`` distinct label sets are stored, new
+    label sets are aggregated into one overflow series per metric name.
     """
 
-    def __init__(self):
+    def __init__(self, max_series: int = DEFAULT_MAX_METRIC_SERIES):
+        if type(max_series) is not int or max_series <= 0:
+            raise ValueError("max_series must be a positive integer")
         self._lock = RLock()
+        self.max_series = max_series
         self._counters: dict[tuple[str, tuple[tuple[str, str], ...]], int] = {}
 
     def inc(self, name: str, **labels):
@@ -112,7 +117,14 @@ class PolarisAIMetrics:
             )),
         )
         with self._lock:
-            self._counters[key] = self._counters.get(key, 0) + 1
+            if key in self._counters:
+                self._counters[key] += 1
+                return
+            if len(self._counters) < self.max_series:
+                self._counters[key] = 1
+                return
+            overflow = (name, (("__overflow__", "true"),))
+            self._counters[overflow] = self._counters.get(overflow, 0) + 1
 
     def snapshot(self) -> dict[tuple[str, tuple[tuple[str, str], ...]], int]:
         """Return a copy of all counter values."""
@@ -231,7 +243,7 @@ class PolarisCallReporter:
         else:
             status = ret_status
         if started_ns is not None:
-            delay_ns_value = max(0, time.monotonic_ns() - started_ns)
+            delay_ns_value = max(1, time.monotonic_ns() - started_ns)
             delay_ms = delay_ns_value // 1_000_000
         else:
             delay_ns_value = delay_ns

@@ -15,9 +15,28 @@
 
 from unittest import IsolatedAsyncioTestCase
 
+import pytest
 from polaris.pkg.model.service import InstanceType, RetStatus
 
-from polaris_ai.metrics import PolarisCallReporter
+from polaris_ai.metrics import PolarisAIMetrics, PolarisCallReporter
+
+
+def test_metrics_bound_label_cardinality_with_overflow_series():
+    metrics = PolarisAIMetrics(max_series=2)
+    metrics.inc("a2a_discovery_total", service="first")
+    metrics.inc("a2a_discovery_total", service="second")
+    metrics.inc("a2a_discovery_total", service="third")
+    metrics.inc("a2a_discovery_total", service="fourth")
+    metrics.inc("mcp_replica_switch_total", service="fifth")
+
+    assert metrics.snapshot() == {
+        ("a2a_discovery_total", (("service", "first"),)): 1,
+        ("a2a_discovery_total", (("service", "second"),)): 1,
+        ("a2a_discovery_total", (("__overflow__", "true"),)): 2,
+        ("mcp_replica_switch_total", (("__overflow__", "true"),)): 1,
+    }
+    with pytest.raises(ValueError, match="max_series"):
+        PolarisAIMetrics(max_series=0)
 
 
 class FakeConsumer:

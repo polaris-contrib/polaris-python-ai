@@ -982,7 +982,7 @@ class HttpClientA2AInvoker:
 
     async def _report(self, resolved, observation, started_ns, error):
         completed_at = time.time()
-        delay_ns = time.monotonic_ns() - started_ns
+        delay_ns = max(1, time.monotonic_ns() - started_ns)
         status = classify_a2a_call(observation, error)
         try:
             await self._reporter.report(
