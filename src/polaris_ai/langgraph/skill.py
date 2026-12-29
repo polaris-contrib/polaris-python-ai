@@ -145,6 +145,7 @@ class PolarisLangGraphSkillLoader(SkillRepository[PolarisSkill]):
 
     async def _close_snapshots(self):
         await self._readers_done.wait()
+        self._latest = PolarisSkillSnapshot()
         await super().async_close()
 
 

@@ -325,7 +325,11 @@ Polaris 实例。Resolver 只选择对应 graph 的健康、未隔离实例，�
 ### LangGraph MCP、Skill 和 AgentCard
 
 `PolarisLangGraphMCPClient` 通过 Polaris 发现 MCP 服务，并将工具交给原生
-`ToolNode`。 `PolarisLangGraphSkillLoader` 加载已发布或由服务挂载的 Skill，
+`ToolNode`。使用 Streamable HTTP 时，每次调用都会初始化新的 MCP 会话，并在
+`tools/call` 前完整分页拉取 `tools/list`。这些额外请求用于拦截影响工具授权的
+Schema 或注解变更。
+
+`PolarisLangGraphSkillLoader` 加载已发布或由服务挂载的 Skill，
 每轮图调用使用自己的快照。 `PolarisLangGraphTools` 把这些工具与 A2A 自动发现
 接入同一张图。运行命令见 [LangGraph 示例](examples/langgraph/README-zh.md)。
 

@@ -228,6 +228,10 @@ class PolarisLangGraphRegistrar:
 
     def _deregister(self, instances):
         for instance in instances:
+            identity = (instance.service, instance.host, instance.port)
+            current = self._registrations.get(identity)
+            if current is None or current[0] is not instance:
+                continue
             request = InstanceDeRegisterRequest(
                 namespace=self.namespace,
                 service=instance.service,
@@ -248,7 +252,8 @@ class PolarisLangGraphRegistrar:
                     error,
                 )
             else:
-                self._registrations.pop((instance.service, instance.host, instance.port))
+                if self._registrations.get(identity) is current:
+                    self._registrations.pop(identity, None)
 
     async def async_register(
         self,

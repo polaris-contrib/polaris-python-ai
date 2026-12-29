@@ -88,6 +88,9 @@ compatibility parser.
 
 LangGraph applications can load Polaris Skills through `PolarisLangGraphSkillLoader`
 and call Polaris-discovered MCP tools through `PolarisLangGraphMCPClient`.
+For Streamable HTTP, each tool call initializes a new MCP session and fetches
+every page of `tools/list` before `tools/call`. These extra requests let the
+client reject schema or annotation changes that affect tool authorization.
 `PolarisLangGraphTools` routes native tools together with A2A auto-discovery.
 See the [LangGraph examples](examples/langgraph/README.md).
 

@@ -224,7 +224,7 @@ selection_needs_fixtures() {
     local item=""
     local IFS=','
     for item in $selection; do
-        case "${item// /}" in
+        case "$item" in
             langgraph|langgraph/a2a|langgraph/a2a/agentcard|langgraph/mcp|langgraph/skill|langgraph/skill/*)
                 return 0
                 ;;
@@ -237,7 +237,7 @@ selection_needs_fixtures() {
 }
 
 if [[ -z "$PREPARE_FIXTURES" ]]; then
-    if [[ "$ALL" == true ]] || selection_needs_fixtures "$ONLY"; then
+    if [[ "$ALL" == true ]] || selection_needs_fixtures "$E2E_ONLY"; then
         PREPARE_FIXTURES=true
     else
         PREPARE_FIXTURES=false
@@ -270,28 +270,28 @@ if [[ "$RUN_E2E" == true && "$RETAIN" == true ]]; then
         cloud_die "--retain requires exactly one E2E case"
     fi
 fi
-if [[ "$ALL" == true || "$ONLY" == *langgraph* ]]; then
+if [[ "$ALL" == true || "$MONITOR_LANGGRAPH" == true || "$E2E_ONLY" == *langgraph* ]]; then
     "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph' ||
         cloud_die "runtime does not contain the LangGraph integration"
 fi
-if [[ "$ALL" == true || ",${ONLY}," == *",langgraph,"* || \
-      ",${ONLY}," == *",langgraph/a2a-auto-discovery,"* ]]; then
+if [[ "$ALL" == true || ",${E2E_ONLY}," == *",langgraph,"* || \
+      ",${E2E_ONLY}," == *",langgraph/a2a-auto-discovery,"* ]]; then
     "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph._auto_discovery_tools' ||
         cloud_die "runtime does not contain the LangGraph A2A auto-discovery tools"
 fi
 
-if [[ "$ALL" == true || ",${ONLY}," == *",langgraph,"* ||
-      ",${ONLY}," == *",langgraph/a2a,"* || "$ONLY" == *langgraph/a2a/agentcard* ]]; then
+if [[ "$ALL" == true || ",${E2E_ONLY}," == *",langgraph,"* ||
+      ",${E2E_ONLY}," == *",langgraph/a2a,"* || "$E2E_ONLY" == *langgraph/a2a/agentcard* ]]; then
     "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph.a2a' ||
         cloud_die "runtime does not contain the LangGraph A2A provider"
 fi
-if [[ "$ALL" == true || ",${ONLY}," == *",langgraph,"* || "$ONLY" == *langgraph/mcp* ||
-      ",${ONLY}," == *",langgraph/a2a,"* || "$ONLY" == *langgraph/a2a/agentcard* ]]; then
+if [[ "$ALL" == true || ",${E2E_ONLY}," == *",langgraph,"* || "$E2E_ONLY" == *langgraph/mcp* ||
+      ",${E2E_ONLY}," == *",langgraph/a2a,"* || "$E2E_ONLY" == *langgraph/a2a/agentcard* ]]; then
     "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph.mcp' ||
         cloud_die "runtime does not contain the LangGraph MCP integration"
 fi
-if [[ "$ALL" == true || ",${ONLY}," == *",langgraph,"* || "$ONLY" == *langgraph/skill* ||
-      ",${ONLY}," == *",langgraph/a2a,"* || "$ONLY" == *langgraph/a2a/agentcard* ]]; then
+if [[ "$ALL" == true || ",${E2E_ONLY}," == *",langgraph,"* || "$E2E_ONLY" == *langgraph/skill* ||
+      ",${E2E_ONLY}," == *",langgraph/a2a,"* || "$E2E_ONLY" == *langgraph/a2a/agentcard* ]]; then
     "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph.skill' ||
         cloud_die "runtime does not contain the LangGraph Skill integration"
 fi

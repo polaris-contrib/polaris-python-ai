@@ -68,7 +68,7 @@ def is_connection_error(error: BaseException) -> bool:
     if not isinstance(error, MCPError):
         return False
     try:
-        from mcp_types import CONNECTION_CLOSED
+        from mcp.types import CONNECTION_CLOSED
     except ImportError:
         CONNECTION_CLOSED = -32000
     return error.code == CONNECTION_CLOSED

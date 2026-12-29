@@ -117,6 +117,28 @@ def test_registrar_writes_langgraph_metadata_and_deregisters():
     assert engine.deregister_calls[0].instance_id == "id-1"
 
 
+def test_registrar_finishes_deregistering_after_reentrant_cleanup(monkeypatch):
+    engine = FakeEngine()
+    registrar = PolarisLangGraphRegistrar(FakeContext(engine))
+    first, second = registrar.register(
+        "review-service",
+        [LangGraphTransport("10.0.0.8", 8123), LangGraphTransport("10.0.0.9", 8123)],
+    )
+    deregister = registrar._provider.deregister_instance
+
+    def reenter(request):
+        monkeypatch.setattr(registrar._provider, "deregister_instance", deregister)
+        registrar._deregister((first,))
+
+    monkeypatch.setattr(registrar._provider, "deregister_instance", reenter)
+    registrar.close()
+
+    assert registrar.registered == ()
+    assert [request.instance_id for request in engine.deregister_calls] == [
+        first.instance_id, second.instance_id,
+    ]
+
+
 def test_resolver_selects_matching_healthy_instance_and_keeps_sticky_host():
     engine = FakeEngine()
     context = FakeContext(engine)

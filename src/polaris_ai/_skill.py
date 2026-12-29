@@ -481,11 +481,7 @@ class SkillRepository(Generic[SkillT]):
 
         keep = set(self._active_versions.values())
         keep.update(self._requested_versions)
-        for name, version in self._refs:
-            keep.update(
-                key for key in self._cache
-                if key[0] == name and (not version or key[1] == version)
-            )
+        keep.update((name, version) for name, version in self._refs if version)
         for key in tuple(self._cache):
             if key in keep:
                 continue
@@ -599,7 +595,7 @@ class SkillRepository(Generic[SkillT]):
                     markdown=content.content, updated_at=markdown_path.stat().st_mtime,
                 ))
                 try:
-                    weakref.finalize(skill, _remove_skill_directory, skill.dir)
+                    weakref.finalize(skill, _remove_skill_directory, str(directory))
                 except TypeError:
                     self.logger.debug(
                         "Skill type does not support weak references: %s",

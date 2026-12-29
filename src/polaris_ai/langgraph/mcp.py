@@ -223,7 +223,8 @@ class _MCPConnection:
         except Exception as error:
             if is_timeout_error(error):
                 status = RetStatus.RetTimeout
-            if observation.http_status >= 400:
+            http_status = observation.http_status
+            if http_status >= 500 or (self._stateful and http_status == 404):
                 self._polaris_retired = True
             raise
         finally:
@@ -522,7 +523,13 @@ class PolarisLangGraphMCPClient:
     async def _recycle_idle(self):
         while not self._closed:
             await asyncio.sleep(self._idle_timeout)
-            await self._service.recycle_idle(self._idle_timeout)
+            try:
+                await self._service.recycle_idle(self._idle_timeout)
+            except Exception as error:
+                self._service.logger.warning_throttled(
+                    ("recycle-idle", self.name),
+                    "Failed to recycle idle MCP connections for %s: %s", self.name, error,
+                )
 
     async def _list_raw_tools(self):
         await self._start()

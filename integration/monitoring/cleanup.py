@@ -78,6 +78,8 @@ def _owned_process(record: dict):
         if process.cmdline() != command:
             return None, "process command changed"
         return process, None
+    except psutil.NoSuchProcess:
+        return None, "process not found"
     except (psutil.Error, OSError, TypeError, ValueError) as error:
         return None, str(error)
 

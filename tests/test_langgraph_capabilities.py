@@ -16,6 +16,7 @@
 import asyncio
 import json
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import httpx
@@ -182,6 +183,32 @@ async def test_mcp_native_tool_preserves_schema_result_and_checks_current_contra
 
 
 @async_test
+async def test_mcp_idle_recycler_retries_an_unwatch_failure(monkeypatch):
+    unwatch_calls = []
+    recycled = asyncio.Event()
+
+    class Consumer(FakeConsumer):
+        async def async_unwatch_service(self, watch):
+            unwatch_calls.append(watch)
+            if len(unwatch_calls) == 1:
+                raise RuntimeError("transient unwatch failure")
+            await super().async_unwatch_service(watch)
+            recycled.set()
+
+    consumer = Consumer([instance()])
+    monkeypatch.setattr("polaris_ai._mcp.ConsumerAPI", lambda _: consumer)
+    async with PolarisLangGraphContext(sdk_context=FakeContext(FakeEngine())) as polaris:
+        async with PolarisLangGraphMCPClient(
+            polaris, "search-mcp", filter_contract=False, idle_timeout=0.01,
+        ) as client:
+            await asyncio.wait_for(recycled.wait(), 2)
+            assert unwatch_calls == [consumer.watches[0]] * 2
+            assert client._pool.clients == ()
+            assert not client._idle_task.done()
+        assert client._idle_task.done()
+
+
+@async_test
 async def test_mounted_skill_snapshot_keeps_its_version_and_assets_until_turn_finishes():
     engine = FakeEngine()
     sdk = FakeContext(engine)
@@ -220,10 +247,14 @@ async def test_mounted_skill_snapshot_keeps_its_version_and_assets_until_turn_fi
             async with loader.snapshot() as empty:
                 assert empty.skills == ()
                 assert (await read(empty, "reference.txt")).status == "error"
+            engine.snapshot = snapshot(mounts=[("default:weather", "v2", "weather")])
+            async with loader.snapshot() as remounted:
+                assert remounted.get("weather").version == "v2"
             closing = asyncio.create_task(loader.async_close())
             await asyncio.sleep(0)
             assert not closing.done() and directory.exists()
         await closing
+        assert loader._latest.skills == ()
         assert not directory.exists()
     assert not sdk.is_destroy()
     assert all(method == "download_skill" for method, _ in engine.skill_calls)
@@ -299,6 +330,60 @@ async def test_unacknowledged_card_write_keeps_public_snapshot_and_blocks_furthe
         assert await registration.async_update_card(updated) == outcome
         assert len(engine.register_calls) == 2
     assert [request.instance_id for request in engine.deregister_calls] == ["id-1"]
+
+
+@pytest.mark.parametrize("rollback_succeeds", [False, True])
+@async_test
+async def test_cancelled_card_update_checks_rollback_outcome(monkeypatch, rollback_succeeds):
+    entered = Event()
+    release = Event()
+
+    class BlockingEngine(FakeEngine):
+        def sync_register(self, request):
+            self.register_calls.append(request)
+            if len(self.register_calls) == 2:
+                entered.set()
+                assert release.wait(5)
+            if len(self.register_calls) == 3 and not rollback_succeeds:
+                raise SDKError(ErrorCode.ErrCodeUnknownResult, "timed out", result_unknown=True)
+            self.visible = request
+            return InstanceRegisterResponse("same-instance")
+
+    engine = BlockingEngine()
+
+    async def discover(_self, _request):
+        item = SimpleNamespace(
+            get_id=lambda: "same-instance",
+            get_version=lambda: engine.visible.version,
+            get_metadata=lambda: engine.visible.metadata,
+        )
+        return SimpleNamespace(get_instances=lambda: [item])
+
+    monkeypatch.setattr("polaris_ai.a2a.server.AgentDiscoveryAPI.async_discover_agent_instances", discover)
+    initial = build_agent_card(name="agent", url="http://127.0.0.1:8080/", streaming=False)
+    registrar = PolarisA2ARegistrar(FakeContext(engine))
+    async with PolarisA2AServerRegistration(registrar, initial) as registration:
+        updated = await registration.card_modifier(None)
+        updated.description = "An update"
+        updating = asyncio.create_task(registration.async_update_card(updated))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            updating.cancel()
+            await asyncio.sleep(0)
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await updating
+        assert await registration.card_modifier(None) == initial
+        assert len(engine.register_calls) == 3
+
+        result = await registration.async_update_card(updated, verify_timeout=0.1)
+        if rollback_succeeds:
+            assert result.status == "visible"
+            assert len(engine.register_calls) == 4
+        else:
+            assert result.status == "outcome_unknown"
+            assert len(engine.register_calls) == 3
 
 
 @async_test
@@ -385,12 +470,22 @@ async def test_mcp_monitoring_observes_http_and_sse_post_status(
                     assert all(not reply.is_error for reply in replies)
                     result = await client.call_tool("lookup", {"status": "tool-error"})
                     assert result.is_error
+                    (connection,) = client._pool.clients
                     with pytest.raises(Exception):
                         await client.call_tool("search", {"status": status})
-            assert len(reporter.calls) == 4
+                    if http_status == 403 and protocol == "mcp-streamable-http":
+                        assert client._pool.clients == (connection,)
+                    if http_status == 503:
+                        assert client._pool.clients == ()
+                    result = await client.call_tool("search", {"status": "fast"})
+                    assert not result.is_error
+                    if http_status == 403 and protocol == "mcp-streamable-http":
+                        assert client._pool.clients == (connection,)
+            assert len(reporter.calls) == 5
             ok_code = 202 if protocol == "mcp-sse" else 200
             assert [(row["tool_name"], row["http_status"]) for row in reporter.calls] == [
                 ("search", ok_code), ("search", ok_code), ("lookup", ok_code), ("search", http_status),
+                ("search", ok_code),
             ]
             assert [row["ret_status"] for row in reporter.calls[:3]] == [
                 RetStatus.RetSuccess, RetStatus.RetSuccess, RetStatus.RetFail,

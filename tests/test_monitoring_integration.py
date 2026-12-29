@@ -21,8 +21,8 @@ import asyncio
 import io
 import json
 import os
-import signal
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -50,6 +50,8 @@ from examples.agentscope.monitoring.scenario import (
     create_scenario_mcp_server,
     mcp_scenario_from_body,
 )
+from integration.monitoring import cleanup as monitoring_cleanup
+from integration.monitoring import run as monitoring_run
 from integration.monitoring.assertions import (
     V2_METRICS,
     expected_series,
@@ -58,8 +60,6 @@ from integration.monitoring.assertions import (
     verify_metrics,
 )
 from integration.monitoring.relay import PushRelay
-from integration.monitoring import run as monitoring_run
-from integration.monitoring import cleanup as monitoring_cleanup
 from integration.monitoring.run import (
     _load_receipts,
     _validate_accepted,
@@ -561,6 +561,10 @@ class MonitoringRunLifecycleTests(TestCase):
                 self.assertEqual(
                     [{"name": "provider", "pid": owned.pid}],
                     result["stopped"],
+                )
+                self.assertEqual(
+                    {"stopped": [], "skipped": []},
+                    monitoring_cleanup._stop_retained_processes(run_dir, False),
                 )
         finally:
             if process.poll() is None:

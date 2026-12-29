@@ -40,7 +40,7 @@ from ._card import (
     prepare_agent_card,
 )
 from .chain import install_chain_middleware
-from .registry import RegisteredInstance
+from .registry import RegisteredInstance, _RegistrationOutcomeUnknown
 
 
 def wrap_agent_asgi_app(app, *, verify_upstream=None, require_chain: bool = False):
@@ -154,9 +154,11 @@ class PolarisA2AServerRegistration:
                     raise
                 self._outcome_unknown = True
                 return AgentCardUpdateResult(instance_id, "outcome_unknown")
+            except _RegistrationOutcomeUnknown:
+                self._outcome_unknown = True
+                raise
             except asyncio.CancelledError:
-                # The registrar can restore the old payload when it observed the write.
-                # Verify the current snapshot before accepting another write.
+                # Confirm the restored card in discovery before the next write.
                 self._pending = published
                 raise
             if instance.instance_id != instance_id:

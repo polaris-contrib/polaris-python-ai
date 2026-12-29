@@ -984,7 +984,10 @@ def main():
         if args.action == "verify-e2e":
             targets = verification_targets(name, args.only, groups=REAL_GROUPS)
             if args.retain:
-                validate_retain_targets(targets)
+                try:
+                    validate_retain_targets(targets)
+                except ValueError as error:
+                    parser.error(str(error))
             failed = []
             for target in targets:
                 arguments = REAL_VERIFIERS[target]

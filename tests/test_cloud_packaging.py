@@ -791,6 +791,20 @@ def test_cloud_runner_mixed_selection_and_pushgateway_override(tmp_path):
     }
 
 
+def test_cloud_runner_prechecks_langgraph_cases_with_whitespace(tmp_path):
+    root = write_staged_package(tmp_path / "package")
+    (root / "runtime" / "polaris_ai" / "langgraph" / "_auto_discovery_tools.py").unlink()
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server", "registry:8091",
+        "--only", "agentscope/a2a-auto-discovery, \tlanggraph/a2a-auto-discovery ",
+        "--python", sys.executable,
+        cwd=root,
+    )
+    assert result.returncode != 0
+    assert "runtime does not contain the LangGraph A2A auto-discovery tools" in result.stderr
+
+
 def test_cloud_runner_runs_monitoring_when_e2e_cases_fail(tmp_path):
     root = write_staged_package(tmp_path / "package")
     arguments = tmp_path / "arguments.txt"

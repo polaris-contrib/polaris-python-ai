@@ -24,6 +24,7 @@ from threading import Event, RLock
 from typing import Any
 
 from polaris.api.provider import ProviderAPI
+from polaris.pkg.model.error import ErrorCode, SDKError
 from polaris.pkg.model.server import InstanceDeRegisterRequest, InstanceRegisterRequest
 
 from polaris_ai._async import await_completion, drain_task
@@ -67,6 +68,10 @@ class _TrackedRegistration:
 
 
 _MISSING = object()
+
+
+class _RegistrationOutcomeUnknown(asyncio.CancelledError):
+    """A cancelled registration with an unconfirmed write or rollback."""
 
 
 def validate_registration_port(port: int) -> int:
@@ -183,7 +188,7 @@ class PolarisA2ARegistrar:
                     prepared.a2a_version,
                 )
                 return tuple(created)
-            except BaseException:
+            except BaseException as error:
                 if created:
                     self.logger.warning_throttled(
                         ("register-rollback", prepared.card.name),
@@ -192,7 +197,13 @@ class PolarisA2ARegistrar:
                         self.namespace,
                         prepared.card.name,
                     )
-                    self._rollback(created)
+                    restored = self._rollback(created)
+                    if isinstance(error, concurrent.futures.CancelledError) and not restored:
+                        raise SDKError(
+                            ErrorCode.ErrCodeUnknownResult,
+                            "Could not confirm rollback of the cancelled A2A registration",
+                            result_unknown=True,
+                        ) from error
                 raise
 
     def _tracked(self, identity) -> _TrackedRegistration | None:
@@ -319,24 +330,37 @@ class PolarisA2ARegistrar:
         )
         try:
             return await asyncio.shield(task)
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as cancellation:
             cancelled.set()
             await drain_task(task)
-            if not task.cancelled() and task.exception() is None:
+            if task.cancelled():
+                raise
+            error = task.exception()
+            if error is None:
                 cleanup = asyncio.create_task(asyncio.to_thread(self._rollback, task.result()))
                 await drain_task(cleanup)
-            raise
+                if not cleanup.cancelled() and cleanup.exception() is None and cleanup.result():
+                    raise
+            elif isinstance(error, SDKError) and not error.result_unknown:
+                raise
+            raise _RegistrationOutcomeUnknown(*cancellation.args) from cancellation
 
     def _rollback(self, instances):
+        confirmed = True
         with self._lock:
             for instance in instances:
                 if not any(item is instance for item in self._registered):
+                    confirmed = False
                     continue
                 previous = self._replaced.pop(id(instance), _MISSING)
                 if previous is _MISSING or previous is None:
                     self._deregister([instance])
+                    if any(item is instance for item in self._registered):
+                        confirmed = False
                     continue
-                self._restore(instance, previous)
+                if not self._restore(instance, previous):
+                    confirmed = False
+        return confirmed
 
     def _restore(self, current: RegisteredInstance, previous: _TrackedRegistration):
         identity = (current.service, current.host, current.port)
@@ -351,7 +375,7 @@ class PolarisA2ARegistrar:
                 current.port,
                 error,
             )
-            return
+            return False
         restored = RegisteredInstance(
             previous.request.service,
             previous.request.host,
@@ -371,6 +395,7 @@ class PolarisA2ARegistrar:
             restored.host,
             restored.port,
         )
+        return restored.instance_id == previous.instance.instance_id
 
     def close(self):
         """Retry every tracked deregistration while leaving the context open."""

@@ -137,12 +137,14 @@ class SkillTests(IsolatedAsyncioTestCase):
         self.engine.downloads[("weather", "")] = SkillDownloadResponse(
             version="v1",
             content_type="application/zip",
-            data=skill_zip(markdown=(
+            data=skill_zip(root="weather/", markdown=(
                 "---\nname: weather\ndescription: version-v1\n---\nUse weather.txt.\n"
             )),
         )
-        loader = self.loader(names=["weather"], refresh_interval=0)
+        loader = self.loader(names=["weather"], refresh_interval=0, max_skills=1)
         first = (await loader.list_skills())[0]
+        first_directory = Path(first.dir)
+        first_install = first_directory.parent
         self.assertEqual("version-v1", first.description)
 
         self.engine.downloads[("weather", "")] = SkillDownloadResponse(
@@ -155,6 +157,12 @@ class SkillTests(IsolatedAsyncioTestCase):
         second = (await loader.list_skills())[0]
         self.assertIsNot(first, second)
         self.assertEqual("version-v2", second.description)
+        self.assertEqual([("weather", "v2")], list(loader._cache))
+        self.assertEqual([("weather", "v2")], list(loader._install_meta))
+        self.assertTrue(first_directory.exists())
+        del first
+        gc.collect()
+        self.assertFalse(first_install.exists())
         downloads = [request for method, request in self.engine.skill_calls
                      if method == "download_skill"]
         self.assertEqual(2, len(downloads))

@@ -198,7 +198,7 @@ def test_runner_detaches_when_retained_child_reports_ready(example_tree):
                 pass
 
 
-def test_e2e_group_retain_is_rejected(example_tree, monkeypatch):
+def test_e2e_group_retain_is_rejected(example_tree, monkeypatch, capsys):
     called = []
 
     def run(directory, *args, **kwargs):
@@ -222,7 +222,10 @@ def test_e2e_group_retain_is_rejected(example_tree, monkeypatch):
                 "--retain",
             ],
         )
-        assert manager.main() == 1
+        with pytest.raises(SystemExit) as error:
+            manager.main()
+        assert error.value.code == 2
+        assert "--retain requires exactly one E2E case" in capsys.readouterr().err
         assert called == []
 
 
