@@ -536,10 +536,11 @@ cloud-runs/<run-id>/
 
 使用 `run-monitoring-e2e.sh --keep-remote`、`run-monitoring-e2e.sh --retain`
 或 `run-e2e.sh --retain` 保留监控资源时，同样按上述命令清理。
-`./cleanup.sh --delete-services` 不处理监控资源。
+需要同时清理普通 E2E 和监控资源时，使用下一节的统一命令。不带
+`--delete-services` 时不会扫描监控运行目录或删除监控远端资源。
 
-3. 普通 E2E 远端服务清理：在运行验证时使用的同一解压部署包目录中执行，并
-   确保环境变量与当时一致：
+3. 普通 E2E 与监控统一清理：在运行验证时使用的同一解压部署包目录中执行，并
+   确保普通 E2E 使用的环境变量与当时一致：
 
 ```bash
 export POLARIS_SERVER_ADDRESS=<polaris-host>:8091
@@ -554,8 +555,11 @@ export POLARIS_E2E_NAMESPACE=polaris-python-ai-integration
 ./cleanup.sh --force --delete-services
 ```
 
-清理脚本只删除具有本次运行归属记录且身份复核一致的服务；遇到未记录实例、
-身份不一致或 token/地址不匹配时会跳过并打印原因，不会按名称前缀批量删除。
+`--delete-services` 先清理普通 E2E，再扫描 `cloud-runs/**/resources.json` 清理
+监控服务、MCP Service Contract 和身份匹配的保留进程。`--dry-run` 会同时预览
+两类资源。普通 E2E 清理失败后仍会尝试监控清理，并优先返回 E2E 的失败状态。
+两个清理阶段都只删除具有归属记录且身份复核一致的资源。遇到未记录实例、身份
+不一致或 token/地址不匹配时会跳过并打印原因，不会按名称前缀批量删除。
 
 ### 日志与运行目录
 

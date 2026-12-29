@@ -462,12 +462,17 @@ POLARIS_CONSOLE_ADDRESS 覆盖，默认同主机 8090。不会按名称前缀删
 # 云端监控（在解压后的部署包根目录执行；仓库内使用 integration/cloud 下的同名脚本）
 ./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>
 ./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>
-./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring
-./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring-agentscope
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring-agentscope
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring-langgraph
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
 
-`./cleanup.sh --delete-services` 只处理普通 E2E 记录的远端服务，不处理监控
-资源；监控服务和 MCP Service Contract 由 `cleanup-monitoring.sh` 按运行归属
-清理，并同时停止 `retained-processes.json` 中身份匹配的 Provider/Caller 进程。
-普通 E2E 的实例在用例结束或 retained 进程被 cleanup 停止时反注册，但远端服务对象可能保留，需显式使用
-`./cleanup.sh --dry-run --delete-services` 预览后清理。
+云端部署包的 `./cleanup.sh --delete-services` 会先处理普通 E2E 记录的远端
+服务，再调用 `cleanup-monitoring.sh`，按运行归属清理监控 Agent、MCP、
+LangGraph Remote 服务和 MCP Service Contract，并停止 `retained-processes.json`
+中身份匹配的 Provider/Caller 进程。`--dry-run --delete-services` 会同时预览
+两类资源。不带 `--delete-services` 时不会扫描监控运行目录或删除监控远端资源。
+仓库内直接执行的 `./integration/cleanup.sh` 仍只处理普通 E2E。普通 E2E 的实例
+在用例结束或 retained 进程被 cleanup 停止时反注册，但远端服务对象可能保留，
+需显式使用 `./cleanup.sh --dry-run --delete-services` 预览后清理。

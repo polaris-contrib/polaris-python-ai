@@ -416,6 +416,125 @@ def write_fake_fixtures(root: Path):
     )
 
 
+def write_staged_cleanup_package(root: Path):
+    root.mkdir(parents=True)
+    (root / "pyproject.toml").write_text("[project]\nname='staged'\n", encoding="utf-8")
+    (root / "manifest.json").write_text(
+        json.dumps({"target_python": TARGET_PYTHON, "package": "staged-package"}) + "\n",
+        encoding="utf-8",
+    )
+    (root / "runtime").mkdir()
+    cloud = root / "integration" / "cloud"
+    cloud.mkdir(parents=True)
+    shutil.copy2(CLOUD / "lib.sh", cloud / "lib.sh")
+    shutil.copy2(CLOUD / "cleanup.sh", cloud / "cleanup.sh")
+
+    def fake_cleanup(path: Path, name: str, exit_variable: str):
+        path.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f"printf '{name}\\n' >> \"${{FAKE_CLEANUP_CALLS_FILE}}\"\n"
+            "{\n"
+            "  printf 'argc=%s\\n' \"$#\"\n"
+            "  for argument in \"$@\"; do printf '%s\\n' \"$argument\"; done\n"
+            f"}} > \"${{FAKE_{name.upper()}_ARGS_FILE}}\"\n"
+            f"exit \"${{{exit_variable}:-0}}\"\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+
+    fake_cleanup(root / "integration" / "cleanup.sh", "e2e", "FAKE_E2E_CLEANUP_EXIT")
+    fake_cleanup(cloud / "cleanup-monitoring.sh", "monitoring", "FAKE_MONITORING_CLEANUP_EXIT")
+    return root
+
+
+def run_staged_cleanup(root: Path, *arguments, e2e_exit=0, monitoring_exit=0):
+    calls = root / "cleanup-calls.txt"
+    e2e_arguments = root / "e2e-arguments.txt"
+    monitoring_arguments = root / "monitoring-arguments.txt"
+    env = os.environ.copy()
+    env.update(
+        CLOUD_PYTHON=sys.executable,
+        FAKE_CLEANUP_CALLS_FILE=str(calls),
+        FAKE_E2E_ARGS_FILE=str(e2e_arguments),
+        FAKE_MONITORING_ARGS_FILE=str(monitoring_arguments),
+        FAKE_E2E_CLEANUP_EXIT=str(e2e_exit),
+        FAKE_MONITORING_CLEANUP_EXIT=str(monitoring_exit),
+    )
+    result = run_bash(
+        root / "integration" / "cloud" / "cleanup.sh",
+        *arguments,
+        cwd=root,
+        env=env,
+    )
+    return result, calls, e2e_arguments, monitoring_arguments
+
+
+def test_cloud_cleanup_deletes_e2e_and_monitoring_services(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    result, calls, e2e_arguments, monitoring_arguments = run_staged_cleanup(
+        root, "--force", "--delete-services",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text(encoding="utf-8").splitlines() == ["e2e", "monitoring"]
+    assert e2e_arguments.read_text(encoding="utf-8").splitlines() == [
+        "argc=2", "--force", "--delete-services",
+    ]
+    assert monitoring_arguments.read_text(encoding="utf-8").splitlines() == ["argc=0"]
+
+
+def test_cloud_cleanup_dry_run_previews_monitoring_services(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    result, calls, e2e_arguments, monitoring_arguments = run_staged_cleanup(
+        root, "--dry-run", "--delete-services",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text(encoding="utf-8").splitlines() == ["e2e", "monitoring"]
+    assert e2e_arguments.read_text(encoding="utf-8").splitlines() == [
+        "argc=2", "--dry-run", "--delete-services",
+    ]
+    assert monitoring_arguments.read_text(encoding="utf-8").splitlines() == [
+        "argc=1", "--dry-run",
+    ]
+
+
+def test_cloud_cleanup_keeps_monitoring_services_without_delete_flag(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    result, calls, e2e_arguments, monitoring_arguments = run_staged_cleanup(
+        root, "--force", "--keep-logs",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text(encoding="utf-8").splitlines() == ["e2e"]
+    assert e2e_arguments.read_text(encoding="utf-8").splitlines() == [
+        "argc=2", "--force", "--keep-logs",
+    ]
+    assert not monitoring_arguments.exists()
+
+
+def test_cloud_cleanup_runs_monitoring_after_e2e_failure(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    result, calls, _, monitoring_arguments = run_staged_cleanup(
+        root, "--force", "--delete-services", e2e_exit=7,
+    )
+
+    assert result.returncode == 7
+    assert calls.read_text(encoding="utf-8").splitlines() == ["e2e", "monitoring"]
+    assert monitoring_arguments.read_text(encoding="utf-8").splitlines() == ["argc=0"]
+
+
+def test_cloud_cleanup_returns_monitoring_failure(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    result, calls, _, _ = run_staged_cleanup(
+        root, "--force", "--delete-services", monitoring_exit=9,
+    )
+
+    assert result.returncode == 9
+    assert calls.read_text(encoding="utf-8").splitlines() == ["e2e", "monitoring"]
+
+
 def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
     root = write_staged_package(tmp_path / "package")
     write_fake_fixtures(root)

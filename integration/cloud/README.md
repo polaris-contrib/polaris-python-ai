@@ -116,11 +116,13 @@ processes running, and the monitoring phase keeps its Provider processes and
 owned remote services and MCP Service Contracts until cleanup. Retaining a
 framework or parent group is rejected because every successful case would keep
 one live verifier process and its SDK contexts, threads and connections. Stop
-the E2E processes with `./cleanup.sh` and clean monitoring resources with
-`./cleanup-monitoring.sh`. The E2E fixtures created automatically by
-`run-e2e.sh` are still removed at the end of the run. When retained processes
-must keep using existing Skill, Agent, or MCP resources, provide those resources
-through the environment variables and use `--no-prepare-fixtures`.
+the E2E processes and clean both E2E and monitoring resources with
+`./cleanup.sh --force --delete-services`. Use
+`./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` when only one monitoring
+run should be cleaned. The E2E fixtures created automatically by `run-e2e.sh`
+are still removed at the end of the run. When retained processes must keep using
+existing Skill, Agent, or MCP resources, provide those resources through the
+environment variables and use `--no-prepare-fixtures`.
 
 The default full run, `--all`, or `--only` selecting a case that needs Skill or
 MCP resources (`agentscope/mcp`, `agentscope/skill`, `agentscope/runtime`,
@@ -348,10 +350,11 @@ Build with `--name` or `--keep-old` to retain the old packages.
 
 ### Clean Monitoring Verification Resources
 
-Both monitoring cases record their Agent/MCP services and
-MCP Service Contract in each run's `resources.json`. Use
-`cleanup-monitoring.sh` to clean these resources; `./cleanup.sh --delete-services`
-only handles regular E2E cases.
+Both monitoring cases record their Agent/MCP services and MCP Service Contract
+in each run's `resources.json`. `./cleanup.sh --delete-services` runs regular
+E2E cleanup first and then calls `cleanup-monitoring.sh`, so it cleans both
+resource scopes in one command. `cleanup-monitoring.sh` remains available when
+only monitoring resources, or one exact monitoring run, should be cleaned.
 
 Normal monitoring runs (including failed verification) deregister instances and
 delete owned services automatically. Manual cleanup is only needed when you
@@ -382,6 +385,18 @@ After confirming the preview, remove `--dry-run`:
 ./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
 
+The unified command previews or cleans both scopes:
+
+```bash
+./cleanup.sh --dry-run --delete-services
+./cleanup.sh --force --delete-services
+```
+
+`--dry-run` is forwarded to monitoring cleanup. Without `--delete-services`,
+`cleanup.sh` does not scan monitoring runs or delete monitoring remote
+resources. If regular E2E cleanup fails, the script still attempts monitoring
+cleanup and returns the E2E failure status.
+
 The script reads `manifest.json` and `resources.json`, deletes only Agent/MCP
 services and MCP Service Contracts whose ownership metadata matches, and writes
 `cleanup-result.json` into the run directory. It never deletes the namespace,
@@ -394,16 +409,15 @@ fields are missing, set `POLARIS_SERVER_ADDRESS` and/or
 provide the same `POLARIS_CONSOLE_TOKEN`, `POLARIS_SERVICE_TOKEN` (or
 `POLARIS_E2E_SERVICE_TOKEN`), and `POLARIS_TOKEN` used for the verification run.
 
-### Clean Remote Polaris Resources for Regular E2E
+### Clean E2E and Monitoring Remote Polaris Resources
 
 Regular E2E cases deregister the Provider instances they start, but
-remote service objects remain by default. Monitoring resources are handled by
-`cleanup-monitoring.sh` above. Remote cleanup here only handles resources with
-ownership records from regular E2E runs. Before cleaning, point to the registry
-and namespace used by the verification run, and enter the same extracted
-package directory that ran that `run-e2e.sh` (the cleanup script reads
-ownership records from `integration/cases/**/.runtime/resources` under that
-directory):
+remote service objects remain by default. Their ownership records are stored in
+`integration/cases/**/.runtime/resources`. Monitoring ownership records are
+stored in `cloud-runs/**/resources.json`. Monitoring cleanup also stops
+identity-matched processes recorded in `retained-processes.json`. Before
+cleaning, point to the registry and namespace used by the verification run, and
+enter the same extracted package directory that ran that `run-e2e.sh`:
 
 ```bash
 cd <deployment-package-directory-used-for-the-run>
@@ -435,14 +449,19 @@ Behavior of `cleanup.sh`:
 
 - Without `--delete-services`, it only stops locally recorded processes and
   removes local `.logs` and `.runtime/processes`; remote services and instances
-  are not deleted. Adding `--keep-logs` stops processes and keeps logs.
+  are not deleted, and monitoring runs are not scanned. Adding `--keep-logs`
+  stops processes and keeps logs.
 - With `--delete-services`, it re-checks the registry, management endpoint,
   namespace, service ID and instance list recorded for each service. Any
   identity mismatch or unrecorded instance causes that service to be skipped
   and reported as `Skipped service: ...`; it never deletes by name prefix.
+- After regular E2E cleanup, `--delete-services` scans monitoring resources
+  under `cloud-runs`, stops retained monitoring processes whose PID, creation
+  time and command still match, and deletes owned Agent, MCP and LangGraph
+  Remote services plus MCP Service Contracts.
 - `--dry-run` only prints the processes, directories and remote services that
-  would be handled and changes nothing. `--force` only skips the interactive
-  confirmation and does not bypass ownership checks.
+  would be handled in both scopes and changes nothing. `--force` only skips the
+  regular E2E interactive confirmation and does not bypass ownership checks.
 - Cleanup does not delete the namespace, nor externally provided
   `POLARIS_SKILL_NAME`, `POLARIS_AGENT_SERVICE` or `POLARIS_MCP_SERVICE`.
 

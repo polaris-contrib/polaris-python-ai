@@ -196,10 +196,12 @@ POLARIS_TOKEN=<optional-sdk-token> \
 进程，监控阶段保留 Provider 进程与独占的远端服务和 MCP Service Contract。
 框架或父分组不能与 `--retain` 组合使用，因为每个成功用例都会留下一个完整
 验证进程及其 SDK Context、线程和连接。运行器会在创建 fixture 前拒绝该组合。
-验证结束后分别用 `./cleanup.sh` 和 `./cleanup-monitoring.sh` 停止进程并清理
-资源。`run-e2e.sh` 自动准备的 E2E fixture 仍会在本次运行结束时清理；需要让
-保留进程继续使用既有 Skill、Agent 或 MCP 资源时，通过环境变量传入这些资源并
-使用 `--no-prepare-fixtures` 跳过自动准备。
+验证结束后用 `./cleanup.sh --force --delete-services` 停止进程并统一清理普通
+E2E 与监控资源。只需清理单个监控运行时，使用
+`./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>`。`run-e2e.sh` 自动准备的
+E2E fixture 仍会在本次运行结束时清理；需要让保留进程继续使用既有 Skill、Agent
+或 MCP 资源时，通过环境变量传入这些资源并使用 `--no-prepare-fixtures` 跳过自动
+准备。
 
 默认全量或 `--all` 会先调用 `integration/cloud/fixtures.py` 在目标
 namespace 准备并校验；`--only` 选择依赖 Skill/MCP 的 case（例如
@@ -405,8 +407,9 @@ integration/cloud/.build/  # 临时构建目录、wheel、requirements 和 stagi
 
 两个监控用例创建的 Agent/MCP 服务和 MCP Service
 Contract 记录在对应运行目录的 `resources.json` 中，由
-`cleanup-monitoring.sh` 清理；普通 E2E 用例的
-`./cleanup.sh --delete-services` 不处理这些资源。
+`cleanup-monitoring.sh` 清理。`./cleanup.sh --delete-services` 会先清理普通
+E2E，再调用 `cleanup-monitoring.sh`，因此一条命令即可覆盖两类资源。只需清理
+监控资源或指定单个监控运行时，仍可直接使用 `cleanup-monitoring.sh`。
 
 监控验证正常结束（包括验证失败）时会自动反注册实例并删除归属资源，无需手工
 清理。只有使用 `./run-e2e.sh --retain`、`./run-monitoring-e2e.sh --retain`
@@ -435,6 +438,17 @@ Contract 记录在对应运行目录的 `resources.json` 中，由
 ./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
 
+统一命令会同时预览或清理普通 E2E 与监控资源：
+
+```bash
+./cleanup.sh --dry-run --delete-services
+./cleanup.sh --force --delete-services
+```
+
+`--dry-run` 会透传给监控清理。不带 `--delete-services` 时，`cleanup.sh` 不会
+扫描监控运行目录，也不会删除监控远端资源。普通 E2E 清理失败后，脚本仍会
+尝试监控清理，并优先返回 E2E 的失败状态。
+
 `cleanup-monitoring.sh` 会读取运行目录中的 `manifest.json` 和
 `resources.json`，只删除归属 metadata 匹配的 Agent/MCP 服务和 MCP Service
 Contract，并在运行目录写入 `cleanup-result.json`。它不会删除 namespace、外部
@@ -446,13 +460,14 @@ Contract，并在运行目录写入 `cleanup-result.json`。它不会删除 name
 一致的 `POLARIS_CONSOLE_TOKEN`、`POLARIS_SERVICE_TOKEN`（或
 `POLARIS_E2E_SERVICE_TOKEN`）和 `POLARIS_TOKEN`。
 
-### 清理普通 E2E 的远端 Polaris 资源
+### 清理普通 E2E 与监控的远端 Polaris 资源
 
 普通 E2E 用例会反注册自己启动的 Provider 实例，但默认保留远端
-服务对象；监控验证资源由上一节的 `cleanup-monitoring.sh` 清理。这里的
-`cleanup.sh` 只处理有本次 E2E 运行归属记录的资源。执行前需要先指向本次验证
-的注册中心和 namespace，并进入运行该次 `run-e2e.sh` 的同一解压目录（清理
-脚本读取该目录下 `integration/cases/**/.runtime/resources` 中的归属记录）：
+服务对象，其归属记录位于 `integration/cases/**/.runtime/resources`。监控归属
+记录位于 `cloud-runs/**/resources.json`，监控清理还会停止
+`retained-processes.json` 中 PID、创建时间和命令仍匹配的保留进程。执行前需要
+先指向本次验证的注册中心和 namespace，并进入运行该次 `run-e2e.sh` 的同一
+解压目录：
 
 ```bash
 cd <运行验证时使用的部署包目录>
@@ -483,12 +498,15 @@ export POLARIS_E2E_NAMESPACE=polaris-python-integration
 
 - 不带 `--delete-services` 时只停止有归属记录的本地进程并清理本地
   `.logs`、`.runtime/processes`，远端服务和实例不会删除；加 `--keep-logs`
-  则只停止进程并保留日志。
+  则只停止进程并保留日志。此时不会扫描监控运行目录。
 - 带 `--delete-services` 时，会重新核对每条记录中的注册中心、管理端、
   namespace、service ID 和实例列表；任一身份不一致或发现未记录实例时跳过
   该服务，并在输出中显示 `Skipped service: ...`，不会按名称前缀批量删除。
-- `--dry-run` 只打印将要处理的进程、目录和远端服务，不修改任何资源。
-  `--force` 只跳过交互确认，不会绕过归属校验。
+- 普通 E2E 清理完成后，`--delete-services` 会继续扫描 `cloud-runs` 下的监控
+  资源，停止身份匹配的保留进程，并删除有归属记录的 Agent、MCP、LangGraph
+  Remote 服务和 MCP Service Contract。
+- `--dry-run` 只打印两类范围内将要处理的进程、目录和远端服务，不修改任何
+  资源。`--force` 只跳过普通 E2E 的交互确认，不会绕过归属校验。
 - 清理脚本不会删除 namespace，也不会删除外部预置的
   `POLARIS_SKILL_NAME`、`POLARIS_AGENT_SERVICE`、`POLARIS_MCP_SERVICE`。
 
