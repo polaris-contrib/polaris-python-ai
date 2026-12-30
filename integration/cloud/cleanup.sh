@@ -20,11 +20,12 @@ usage() {
 Usage: ./cleanup.sh [options]
 
 E2E options are forwarded to integration/cleanup.sh. --delete-services also
-runs monitoring cleanup:
+cleans retained auto-prepared fixtures and runs monitoring cleanup:
   --dry-run          Preview owned E2E and monitoring processes and services
   --force            Run without the interactive confirmation
   --keep-logs        Stop owned processes and keep case logs
-  --delete-services  Delete verified E2E and monitoring services and contracts
+  --delete-services  Delete verified E2E services, case Skills, retained fixtures
+                     and monitoring services and contracts
   -h, --help         Show this help
 
 Remote services are never deleted unless --delete-services is explicit.
@@ -67,6 +68,24 @@ E2E_STATUS=0
 "${ROOT}/integration/cleanup.sh" \
     ${E2E_ARGUMENTS[@]+"${E2E_ARGUMENTS[@]}"} || E2E_STATUS=$?
 
+FIXTURE_STATUS=0
+if [[ "$DELETE_SERVICES" == true ]]; then
+    RUNS_ROOT="${CLOUD_RUNS_DIR:-${ROOT}/cloud-runs}"
+    if [[ -d "$RUNS_ROOT" ]]; then
+        while IFS= read -r state; do
+            FIXTURE_ARGUMENTS=(cleanup --state "$state")
+            if [[ "$DRY_RUN" == true ]]; then
+                FIXTURE_ARGUMENTS+=(--dry-run)
+            fi
+            "${PYTHON_BIN}" "${ROOT}/integration/cloud/fixtures.py" \
+                "${FIXTURE_ARGUMENTS[@]}" || FIXTURE_STATUS=$?
+        done < <(
+            find "$RUNS_ROOT" -mindepth 2 -maxdepth 2 -type f \
+                -name fixtures.json -print | sort
+        )
+    fi
+fi
+
 MONITORING_STATUS=0
 if [[ "$DELETE_SERVICES" == true ]]; then
     MONITORING_ARGUMENTS=()
@@ -79,5 +98,8 @@ fi
 
 if [[ "$E2E_STATUS" -ne 0 ]]; then
     exit "$E2E_STATUS"
+fi
+if [[ "$FIXTURE_STATUS" -ne 0 ]]; then
+    exit "$FIXTURE_STATUS"
 fi
 exit "$MONITORING_STATUS"

@@ -97,8 +97,8 @@ Consumer、State Resume、A2A Skill、A2A Dynamic Skill。它们按顺序各启�
 case 启动。状态恢复两次创建客户端，不启动第二个 OS 进程。默认结束时取消 Provider
 任务、关闭监听器和 SDK Context，不保留业务进程。使用 `--retain` 时，标准 A2A
 Provider 作为独立进程登记到 `.runtime/processes`，验证进程退出后继续运行，
-由 cleanup 停止。`--retain` 只接受一个具体用例，框架或父分组会在启动用例前
-被拒绝，避免多个完整验证进程同时常驻。
+由 cleanup 停止。`--retain` 支持单个用例或分组，分组会为每个成功用例分别保留
+完整验证进程，所有进程由一次 cleanup 统一停止。
 
 ## 注册服务与实例
 

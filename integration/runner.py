@@ -79,10 +79,13 @@ VERIFIERS = {
     "langgraph/skill/published": ["--demo", "langgraph-published"],
     "langgraph/skill/mounted": ["--demo", "langgraph-mounted"],
     "langgraph/skill/console_agent": ["--demo", "langgraph-skill-console"],
+    "langgraph/a2a/dynamic_skill": ["--demo", "langgraph-dynamic-skill-a2a"],
     "langgraph/a2a/agentcard": ["--demo", "langgraph-agentcard"],
 }
 INTEGRATION_ONLY_VERIFIERS = {
-    "agentscope/a2a/dynamic_skill", "langgraph/a2a/agentcard",
+    "agentscope/a2a/dynamic_skill",
+    "langgraph/a2a/dynamic_skill",
+    "langgraph/a2a/agentcard",
 }
 GROUPS = {
     "": list(DEFAULT_E2E_CASES),
@@ -111,7 +114,7 @@ GROUPS = {
     ],
     "langgraph/a2a": [
         "langgraph/a2a", "langgraph/a2a/provider", "langgraph/a2a/consumer",
-        "langgraph/a2a/agentcard",
+        "langgraph/a2a/dynamic_skill", "langgraph/a2a/agentcard",
     ],
     "langgraph/mcp": ["langgraph/mcp", "langgraph/mcp/agent"],
     "langgraph/skill": [
@@ -254,13 +257,9 @@ def verification_targets(name, only, groups=None):
 
 
 def validate_retain_targets(targets):
-    """Retaining a group would accumulate one live verifier process per case."""
-    if len(targets) != 1:
-        selected = ", ".join(targets) or "<none>"
-        raise ValueError(
-            "--retain requires exactly one E2E case; "
-            f"the current selection expands to {len(targets)} cases: {selected}"
-        )
+    """Allow retaining every expanded target in a case selection."""
+    if not targets:
+        raise ValueError("--retain requires at least one E2E case")
 
 
 def run_process(directory, entry, arguments, action, timeout, retain=False):
@@ -276,10 +275,7 @@ def run_process(directory, entry, arguments, action, timeout, retain=False):
         PYTHONUNBUFFERED="1",
         PYTHONDONTWRITEBYTECODE="1",
     )
-    if retain:
-        env["POLARIS_E2E_RETAIN"] = "1"
-    else:
-        env.pop("POLARIS_E2E_RETAIN", None)
+    env.pop("POLARIS_E2E_RETAIN", None)
     env["PYTHONPATH"] = os.pathsep.join(
         filter(None, [str(REPO / "src"), str(REPO), env.get("PYTHONPATH", "")])
     )
@@ -813,11 +809,53 @@ def owned_processes(scope):
     return list(found.values()), stale
 
 
+def owned_skill_states(scope):
+    """Return recorded case Skill fixtures that passed local record validation."""
+    found = []
+    for directory in directories(scope):
+        root = directory / ".runtime" / "skills"
+        if (
+            root.is_symlink()
+            or not root.exists()
+            or not contained(root.resolve(), directory.resolve())
+        ):
+            continue
+        for path in sorted(root.glob("*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                created = data.get("created")
+                skill = created.get("skill") if isinstance(created, dict) else None
+                namespace = data.get("namespace")
+                fixture_id = data.get("fixture_id")
+                name = skill.get("name") if isinstance(skill, dict) else None
+                if (
+                    not isinstance(namespace, str)
+                    or not namespace
+                    or not isinstance(fixture_id, str)
+                    or not fixture_id
+                    or not isinstance(name, str)
+                    or not name
+                ):
+                    continue
+                found.append({
+                    "path": path,
+                    "namespace": namespace,
+                    "name": name,
+                    "version": str(skill.get("version", "") or ""),
+                    "fixture_id": fixture_id,
+                    "console": data.get("console", ""),
+                })
+            except (OSError, ValueError, TypeError):
+                continue
+    return found
+
+
 def cleanup(scope, args):
     processes, _ = owned_processes(scope)
     keep_logs = getattr(args, "keep_logs", False)
     delete_services = getattr(args, "delete_services", False)
     services = test_services(scope) if delete_services else None
+    skills = owned_skill_states(scope) if delete_services else []
     directories_to_clean = directories(scope)
     if include_legacy_examples():
         directories_to_clean += legacy_example_directories(scope)
@@ -843,10 +881,15 @@ def cleanup(scope, args):
             print(f"Service: {address} {service.namespace}/{service.name}")
         for service, reason in skipped_services:
             print(f"Skipped service: {service.namespace}/{service.name} ({reason})")
+    for skill in skills:
+        print(
+            f"Skill: {skill['namespace']}/{skill['name']}"
+            + (f"@{skill['version']}" if skill["version"] else ""),
+        )
     if args.dry_run:
         print("Dry run; nothing changed.")
         return 0
-    if not targets and not processes and not safe_services:
+    if not targets and not processes and not safe_services and not skills:
         print("Nothing to clean.")
         return 0
     if not args.force:
@@ -899,6 +942,28 @@ def cleanup(scope, args):
             print(f"Deleted service: {service.namespace}/{service.name}")
         for service, reason in changed:
             print(f"Skipped service: {service.namespace}/{service.name} ({reason})")
+    if skills:
+        from integration.cloud import fixtures as cloud_fixtures
+
+        for skill in skills:
+            try:
+                console = cloud_fixtures.ConsoleClient(skill["console"], timeout=20)
+                errors = cloud_fixtures.cleanup_skill(
+                    console,
+                    skill["namespace"],
+                    {"name": skill["name"]},
+                    skill["fixture_id"],
+                )
+            except Exception as error:  # noqa: BLE001 - report and keep the record
+                errors = [str(error)]
+            if errors:
+                print(
+                    f"Skipped Skill: {skill['namespace']}/{skill['name']} "
+                    f"({'; '.join(errors)})",
+                )
+                continue
+            skill["path"].unlink(missing_ok=True)
+            print(f"Deleted Skill: {skill['namespace']}/{skill['name']}")
     if keep_logs:
         print("Kept logs.")
         return 0
@@ -909,7 +974,7 @@ def cleanup(scope, args):
             shutil.rmtree(path)
         print(f"Removed: {path}")
     for directory in directories_to_clean:
-        for relative in (".runtime/resources", ".runtime"):
+        for relative in (".runtime/resources", ".runtime/skills", ".runtime"):
             path = directory / relative
             try:
                 path.rmdir()
@@ -935,7 +1000,7 @@ def main():
     verify_e2e.add_argument(
         "--retain",
         action="store_true",
-        help="keep provider or server processes running until cleanup",
+        help="keep provider or server processes for every selected case until cleanup",
     )
     logs = commands.add_parser("logs", help="list retained console and SDK logs")
     logs.add_argument("--tail", type=int, default=0, help="show the last N lines of each file")

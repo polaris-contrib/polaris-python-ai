@@ -17,6 +17,7 @@ Use `--skill-source published --skill-name weather` or
 `--skill-source mounted --skill-service weather-agent` to expose a model-free
 Skill-backed Agent that answers `/skill-list`, `/skill <name>`, and echoes other
 input.
+`--skill-refresh-interval` sets the mounted Skill refresh period in seconds.
 `make build` creates `bin`; `make package` creates `.build/provider.tar.gz`
 with shared helpers; `make clean` removes build products. Logs and backups
 are kept per run. See [test.md](../../../../integration/cases/agentscope/a2a/provider/test.md) and the parent documentation.

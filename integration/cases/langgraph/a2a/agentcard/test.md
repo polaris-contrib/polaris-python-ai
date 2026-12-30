@@ -5,8 +5,9 @@
 ./integration/verify_e2e.sh --only langgraph/a2a/agentcard
 ```
 
-在用例独占的 Agent 服务上挂载一个已发布的 Skill。验证同实例的图在下一轮使用该
-Skill，显式发布后 Polaris 与 well-known 均读到同一张新卡。标准 A2A 客户端依次
+在用例独占的 Agent 服务上挂载运行前准备的共享已发布 Skill。验证同实例的图在
+下一轮使用该 Skill，显式发布后 Polaris 与 well-known 均读到同一张新卡。标准
+A2A 客户端依次
 验证 JSONRPC 1.0、JSONRPC 0.3 兼容和 HTTP+JSON 1.0，LangGraph 与 AgentScope
 消费者各自从 Polaris 解析接口并取得 MCP 结果。最后移除挂载，再检查图和公开卡。
 

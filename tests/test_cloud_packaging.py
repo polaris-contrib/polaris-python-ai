@@ -448,7 +448,9 @@ def write_staged_cleanup_package(root: Path):
     return root
 
 
-def run_staged_cleanup(root: Path, *arguments, e2e_exit=0, monitoring_exit=0):
+def run_staged_cleanup(
+    root: Path, *arguments, e2e_exit=0, monitoring_exit=0, extra_env=None,
+):
     calls = root / "cleanup-calls.txt"
     e2e_arguments = root / "e2e-arguments.txt"
     monitoring_arguments = root / "monitoring-arguments.txt"
@@ -461,6 +463,8 @@ def run_staged_cleanup(root: Path, *arguments, e2e_exit=0, monitoring_exit=0):
         FAKE_E2E_CLEANUP_EXIT=str(e2e_exit),
         FAKE_MONITORING_CLEANUP_EXIT=str(monitoring_exit),
     )
+    if extra_env:
+        env.update(extra_env)
     result = run_bash(
         root / "integration" / "cloud" / "cleanup.sh",
         *arguments,
@@ -512,6 +516,61 @@ def test_cloud_cleanup_keeps_monitoring_services_without_delete_flag(tmp_path):
         "argc=2", "--force", "--keep-logs",
     ]
     assert not monitoring_arguments.exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_cloud_cleanup_deletes_retained_fixtures_with_delete_services(tmp_path, dry_run):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    state = root / "cloud-runs" / "run-retained" / "fixtures.json"
+    state.parent.mkdir(parents=True)
+    state.write_text('{"created": {"skill": {"name": "fixture-skill"}}}', encoding="utf-8")
+    calls_file = tmp_path / "fixture-cleanup-calls.txt"
+    fake = root / "integration" / "cloud" / "fixtures.py"
+    fake.write_text(
+        "import os, pathlib, sys\n"
+        "pathlib.Path(os.environ['FAKE_FIXTURE_CALLS_FILE']).write_text(\n"
+        "    '\\n'.join(sys.argv[1:]) + '\\n', encoding='utf-8',\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    arguments = ["--force", "--delete-services"]
+    if dry_run:
+        arguments.insert(0, "--dry-run")
+    result, _, _, _ = run_staged_cleanup(
+        root,
+        *arguments,
+        extra_env={"FAKE_FIXTURE_CALLS_FILE": str(calls_file)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    expected = ["cleanup", "--state", str(state)]
+    if dry_run:
+        expected.append("--dry-run")
+    assert calls_file.read_text(encoding="utf-8").splitlines() == expected
+
+
+def test_cloud_cleanup_keeps_retained_fixtures_without_delete_flag(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    state = root / "cloud-runs" / "run-retained" / "fixtures.json"
+    state.parent.mkdir(parents=True)
+    state.write_text('{"created": {"skill": {"name": "fixture-skill"}}}', encoding="utf-8")
+    calls_file = tmp_path / "fixture-cleanup-calls.txt"
+    fake = root / "integration" / "cloud" / "fixtures.py"
+    fake.write_text(
+        "import os, pathlib, sys\n"
+        "pathlib.Path(os.environ['FAKE_FIXTURE_CALLS_FILE']).write_text(\n"
+        "    '\\n'.join(sys.argv[1:]) + '\\n', encoding='utf-8',\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    result, _, _, _ = run_staged_cleanup(
+        root,
+        "--force",
+        extra_env={"FAKE_FIXTURE_CALLS_FILE": str(calls_file)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not calls_file.exists()
 
 
 def test_cloud_cleanup_runs_monitoring_after_e2e_failure(tmp_path):
@@ -665,19 +724,35 @@ def test_cloud_runner_retain_propagates_to_single_case_and_monitoring(tmp_path):
     monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
     assert "--retain" in monitored
     assert monitored[monitored.index("--framework") + 1] == framework
-    assert calls.read_text(encoding="utf-8").splitlines() == ["prepare", "cleanup"]
+    assert calls.read_text(encoding="utf-8").splitlines() == ["prepare"]
 
     run = root / "cloud-runs" / "run-retain"
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["retain"] is True
+    assert manifest["fixtures"]["retained"] is True
+    assert not (run / "fixtures-cleanup.log").exists()
     assert "retain=true" in (run / "environment.txt").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("selection", ["agentscope", "langgraph", "agentscope/a2a"])
-def test_cloud_runner_rejects_group_retain_before_fixtures(tmp_path, selection):
+@pytest.mark.parametrize(
+    "selection,monitored_framework",
+    [
+        ("agentscope", "agentscope"),
+        ("langgraph", "langgraph"),
+        ("agentscope/a2a", ""),
+    ],
+)
+def test_cloud_runner_retains_group_processes_and_resources(
+    tmp_path, selection, monitored_framework,
+):
     root = write_staged_package(tmp_path / "package")
+    write_fake_fixtures(root)
+    arguments = tmp_path / "arguments.txt"
+    monitoring_arguments = tmp_path / "monitoring-arguments.txt"
     calls = tmp_path / "fixture-calls.txt"
     env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FAKE_MONITORING_ARGS_FILE"] = str(monitoring_arguments)
     env["FIXTURE_CALLS_FILE"] = str(calls)
 
     result = run_bash(
@@ -697,9 +772,62 @@ def test_cloud_runner_rejects_group_retain_before_fixtures(tmp_path, selection):
         cwd=root,
         env=env,
     )
-    assert result.returncode != 0
-    assert "--retain requires exactly one E2E case" in result.stderr
-    assert not calls.exists()
+    assert result.returncode == 0, result.stderr
+    assert arguments.read_text(encoding="utf-8").splitlines()[0] == (
+        f"--only {selection} --retain"
+    )
+    assert calls.read_text(encoding="utf-8").splitlines() == ["prepare"]
+    if monitored_framework:
+        monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
+        assert "--retain" in monitored
+        assert monitored[monitored.index("--framework") + 1] == monitored_framework
+    else:
+        assert not monitoring_arguments.exists()
+    run = root / "cloud-runs" / "run-retain-group"
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["retain"] is True
+    assert manifest["fixtures"]["retained"] is True
+    assert manifest["exit_code"] == 0
+
+
+def test_cloud_runner_all_accepts_retain(tmp_path):
+    root = write_staged_package(tmp_path / "package")
+    write_fake_fixtures(root)
+    arguments = tmp_path / "arguments.txt"
+    monitoring_arguments = tmp_path / "monitoring-arguments.txt"
+    calls = tmp_path / "fixture-calls.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FAKE_MONITORING_ARGS_FILE"] = str(monitoring_arguments)
+    env["FIXTURE_CALLS_FILE"] = str(calls)
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--all",
+        "--retain",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-retain-all",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert arguments.read_text(encoding="utf-8").splitlines()[0] == "--retain"
+    assert calls.read_text(encoding="utf-8").splitlines() == ["prepare"]
+    monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
+    assert "--retain" in monitored
+    manifest = json.loads(
+        (root / "cloud-runs" / "run-retain-all" / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["retain"] is True
+    assert manifest["fixtures"]["retained"] is True
+    assert manifest["exit_code"] == 0
 
 
 @pytest.mark.parametrize("framework", ["agentscope", "langgraph"])
@@ -908,6 +1036,7 @@ def test_cloud_runner_all_prepares_and_cleans_up_fixtures(tmp_path):
         ("agentscope/a2a/provider", False),
         ("agentscope/mcp/agent", False),
         ("agentscope/a2a-auto-discovery", False),
+        ("langgraph", True),
         ("langgraph/a2a", True),
         ("langgraph/a2a-auto-discovery", False),
         ("langgraph/a2a/agentcard", True),
@@ -915,6 +1044,7 @@ def test_cloud_runner_all_prepares_and_cleans_up_fixtures(tmp_path):
         ("langgraph/mcp/agent", False),
         ("langgraph/skill", True),
         ("langgraph/skill/mounted", True),
+        ("langgraph/a2a/dynamic_skill", True),
         ("langgraph/remote_graph", False),
     ],
 )

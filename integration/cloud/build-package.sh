@@ -173,6 +173,9 @@ for relative in \
     src/polaris_ai/langgraph/skill.py \
     examples/langgraph/mcp/agent/main.py \
     examples/langgraph/skill/console_agent/main.py \
+    examples/agentscope/skill/dynamic_agent/main.py \
+    examples/langgraph/skill/dynamic_agent/main.py \
+    integration/cases/langgraph/a2a/dynamic_skill/test.md \
     integration/cases/langgraph/a2a/agentcard/test.md \
     examples/langgraph/a2a/provider/main.py \
     examples/langgraph/a2a/consumer/main.py \

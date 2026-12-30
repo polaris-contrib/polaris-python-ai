@@ -17,6 +17,7 @@ python -m examples.agentscope.a2a.provider.main \
 使用 `--skill-source published --skill-name weather` 或
 `--skill-source mounted --skill-service weather-agent` 可暴露无模型且由 Skill
 驱动的 Agent，支持 `/skill-list`、`/skill <name>`，其他输入回显。
+`--skill-refresh-interval` 控制 mounted 模式的挂载刷新周期，单位为秒。
 `make build` 生成 `bin`；`make package` 生成带共享脚手架的
 `.build/provider.tar.gz`；`make clean` 清理构建产物。
 `--registration-port` 是 Polaris 实例身份端口，不是 AgentCard URL 中的真实监听端口。

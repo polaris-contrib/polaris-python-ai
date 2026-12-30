@@ -35,6 +35,8 @@ async def run(
     argv=None,
     *,
     default_service="echo-graph-agent",
+    default_skill_source="none",
+    default_skill_refresh_interval=30.0,
     entry=None,
     server_factory=None,
     on_ready=None,
@@ -50,11 +52,17 @@ async def run(
     arguments.add_argument("--agent-version", default="1.0.0")
     arguments.add_argument("--service-token", default=os.getenv("POLARIS_SERVICE_TOKEN", ""))
     arguments.add_argument("--multi-protocol", action="store_true")
-    arguments.add_argument("--skill-source", choices=("none", "published", "mounted"), default="none")
+    arguments.add_argument(
+        "--skill-source",
+        choices=("none", "published", "mounted"),
+        default=default_skill_source,
+    )
     arguments.add_argument("--skill-name", action="append", default=[])
     arguments.add_argument("--skill-version", default="")
     arguments.add_argument("--skill-service")
-    arguments.add_argument("--skill-refresh-interval", type=float, default=30.0)
+    arguments.add_argument(
+        "--skill-refresh-interval", type=float, default=default_skill_refresh_interval,
+    )
     arguments.add_argument("--mcp-service")
     arguments.add_argument("--mcp-contract-type", default="")
     args = arguments.parse_args(argv)

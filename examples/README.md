@@ -39,7 +39,8 @@ Example groups:
 
 - A2A provider and consumer, including streaming, state resume and Skill-backed agents.
 - MCP metadata resolution and a self-contained MCP Agent with a real Tool call.
-- Published, mounted and console Skill experiences.
+- Published, mounted and console Skill experiences, plus AgentScope and
+  LangGraph dynamic-mount agents that refresh a shared published Skill without a restart.
 - Runtime composition with one or multiple Agents.
 - A small FastAPI Agent service with `/health` and `/chat`.
 - Native LangGraph registration, discovery and `RemoteGraph` invocation.

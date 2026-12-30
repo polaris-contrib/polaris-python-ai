@@ -1266,6 +1266,16 @@ def cleanup(args):
     created = state.get("created") or {}
     namespace = state.get("namespace", "")
     fixture_id = state.get("fixture_id", "")
+    if getattr(args, "dry_run", False):
+        for kind, label in (
+            ("mcp_service", "MCP service"),
+            ("agent_service", "AI Agent service"),
+            ("skill", "Skill"),
+        ):
+            record = created.get(kind)
+            if isinstance(record, dict) and record.get("name"):
+                log(f"Would delete {label}: {namespace}/{record['name']}")
+        return 0
     errors = []
     console = ConsoleClient(
         args.console_address or state.get("console") or derive_console_address(state["server"]),
@@ -1394,6 +1404,9 @@ def build_parser():
         "cleanup", help="delete only the fixtures recorded in a state file",
     )
     cleanup_parser.add_argument("--state", required=True, help="fixture ownership state JSON file")
+    cleanup_parser.add_argument(
+        "--dry-run", action="store_true", help="preview recorded fixtures without deleting",
+    )
     cleanup_parser.add_argument("--work-dir", help="override the SDK cache and log root")
     cleanup_parser.add_argument("--console-address", help="override the Polaris Console HTTP address")
     cleanup_parser.add_argument(

@@ -49,8 +49,8 @@ Options:
                          default: all registered cases
   --all                  Run every registered case and prepare fixtures (default)
   --retain               Keep E2E provider/server and monitoring provider
-                         processes and owned monitoring resources running
-                         until cleanup
+                         processes and owned monitoring resources for every
+                         selected case or group running until cleanup
   --pushgateway-address URL
                          Pushgateway base URL for monitoring Push; default:
                          POLARIS_PUSHGATEWAY_ADDRESS or http://<server-host>:9091
@@ -70,10 +70,11 @@ Credentials are read only from environment variables:
   POLARIS_TOKEN, POLARIS_SERVICE_TOKEN, POLARIS_E2E_SERVICE_TOKEN
 
 Pre-set POLARIS_SKILL_NAME, POLARIS_AGENT_SERVICE and POLARIS_MCP_SERVICE are
-reused and never deleted. Fixtures created by this script are removed after the
-verification, including when --retain is set. --retain is forwarded to
-verify_e2e.sh and run-monitoring-e2e.sh. The script does not delete retained
-processes or unrelated remote services.
+reused and never deleted. Fixtures created by this script are removed after
+normal verification. With --retain they remain published with the retained
+processes until ./cleanup.sh --force --delete-services removes them.
+--retain is forwarded to verify_e2e.sh and run-monitoring-e2e.sh. The script
+does not delete retained processes or unrelated remote services.
 EOF
 }
 
@@ -225,7 +226,7 @@ selection_needs_fixtures() {
     local IFS=','
     for item in $selection; do
         case "$item" in
-            langgraph|langgraph/a2a|langgraph/a2a/agentcard|langgraph/mcp|langgraph/skill|langgraph/skill/*)
+            langgraph|langgraph/a2a|langgraph/a2a/agentcard|langgraph/a2a/dynamic_skill|langgraph/mcp|langgraph/skill|langgraph/skill/*)
                 return 0
                 ;;
             agentscope|agentscope/a2a|agentscope/a2a/skill|agentscope/a2a/dynamic_skill|agentscope/mcp|agentscope/runtime|agentscope/runtime/multi_agent|agentscope/skill|agentscope/skill/published|agentscope/skill/mounted|agentscope/skill/console_agent|agentscope/agent_service)
@@ -254,22 +255,6 @@ PYTHON_BIN="$(cloud_find_python "$PYTHON_REQUEST" "$TARGET_PYTHON" "$BUNDLED")" 
     cloud_die "Python >=3.12 is required"
 }
 cloud_prepare_runtime "$ROOT" "$PYTHON_BIN" "$TARGET_PYTHON"
-if [[ "$RUN_E2E" == true && "$RETAIN" == true ]]; then
-    retain_selection_is_single_case() {
-        local selection="$1"
-        [[ -n "$selection" && "$selection" != *,* ]] || return 1
-        case "$selection" in
-            agentscope|langgraph|agentscope/a2a|agentscope/mcp|agentscope/runtime|agentscope/skill|\
-            langgraph/a2a|langgraph/mcp|langgraph/skill)
-                return 1
-                ;;
-        esac
-        return 0
-    }
-    if [[ "$ALL" == true ]] || ! retain_selection_is_single_case "$E2E_ONLY"; then
-        cloud_die "--retain requires exactly one E2E case"
-    fi
-fi
 if [[ "$ALL" == true || "$MONITOR_LANGGRAPH" == true || "$E2E_ONLY" == *langgraph* ]]; then
     "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph' ||
         cloud_die "runtime does not contain the LangGraph integration"
@@ -317,12 +302,18 @@ FIXTURES_STATE="${RUN_DIR}/fixtures.json"
 FIXTURES_ENV="${RUN_DIR}/fixtures.env"
 FIXTURES_PREPARED=false
 FIXTURES_CLEANED=false
+FIXTURES_RETAINED=false
 FIXTURES_CLEANUP_EXIT_CODE=""
 
 cleanup_fixtures() {
     [[ -f "$FIXTURES_STATE" ]] || return 0
     [[ "$FIXTURES_CLEANED" == false ]] || return 0
     FIXTURES_CLEANED=true
+    if [[ "$RETAIN" == true && "$FIXTURES_PREPARED" == true ]]; then
+        FIXTURES_RETAINED=true
+        log "Retaining auto-prepared E2E fixtures in ${FIXTURES_STATE}; run ./cleanup.sh --force --delete-services to remove them."
+        return 0
+    fi
     local log_file="${RUN_DIR}/fixtures-cleanup.log"
     local code=0
     "$PYTHON_BIN" "$FIXTURES_SCRIPT" cleanup \
@@ -558,7 +549,7 @@ fi
 cleanup_fixtures
 
 FINISHED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-export EXIT_CODE FINISHED_AT FIXTURES_PREPARED FIXTURES_CLEANUP_EXIT_CODE
+export EXIT_CODE FINISHED_AT FIXTURES_PREPARED FIXTURES_RETAINED FIXTURES_CLEANUP_EXIT_CODE
 "$PYTHON_BIN" - "$RUN_DIR" <<'PY'
 import json
 import os
@@ -582,6 +573,7 @@ if fixtures_path.is_file():
             "external": list(fixtures.get("external") or []),
             "effective_env": dict(fixtures.get("effective_env") or {}),
             "cleanup_errors": list((fixtures.get("cleanup") or {}).get("errors") or []),
+            "retained": os.environ["FIXTURES_RETAINED"] == "true",
         }
 if os.environ.get("FIXTURES_CLEANUP_EXIT_CODE"):
     manifest["fixtures_cleanup_exit_code"] = int(os.environ["FIXTURES_CLEANUP_EXIT_CODE"])

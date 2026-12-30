@@ -395,6 +395,7 @@ uv build
 ./integration/verify.sh --only langgraph/a2a-auto-discovery
 ./integration/verify.sh --only langgraph/remote_graph
 ./integration/verify.sh --only langgraph/mcp,langgraph/skill,langgraph/a2a/agentcard
+./integration/verify.sh --only langgraph/a2a/dynamic_skill
 ./integration/verify_e2e.sh --only agentscope/a2a
 ```
 
@@ -402,6 +403,11 @@ Tests use real AgentScope Toolkit and A2A types, public Polaris API wrappers and
 a deterministic SDK engine. The A2A transport test exercises the official server
 routes, JSON-RPC/SSE and `A2AAgent` through an in-process HTTP transport. These
 tests do not constitute a commercial Polaris server integration test.
+LangGraph Skill, dynamic-mount and AgentCard cases each create their own Agent
+service while reusing the shared published Skill fixture managed by
+`fixtures.py`. Cloud verification supports `--retain` for individual cases,
+groups and `--all`; cleanup verifies ownership before deleting processes,
+services and retained shared fixtures.
 
 Offline integration verification uses real SDK contexts, AgentScope and LangGraph,
 replacing only Polaris RPC calls. Real-registry verification is explicitly

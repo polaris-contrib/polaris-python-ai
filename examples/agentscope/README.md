@@ -28,6 +28,7 @@ Additional runnable demos:
 - `a2a/state_resume`: persist and resume `A2AAgentState`.
 - `mcp/agent`: self-contained MCP Server, Polaris registration and real Tool call.
 - `skill/console_agent`: interactive Agent with dynamically refreshed Skills.
+- `skill/dynamic_agent`: A2A Agent in mounted mode that applies service mount changes without a restart.
 - `runtime/multi_agent`: two isolated Agents sharing one Runtime and Skill snapshot.
 - `agent_service`: a small FastAPI `/health` and `/chat` service around an Agent.
 

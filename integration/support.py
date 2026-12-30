@@ -167,6 +167,46 @@ def update_service_skill_mounts(registry, namespace, service, skills, token=""):
     return body
 
 
+def ensure_ai_agent_service(registry, namespace, service, token=""):
+    """Create the AI_AGENT service that an A2A provider registers an instance into."""
+    if not isinstance(namespace, str) or not namespace.strip():
+        raise ValueError("namespace is required")
+    if not isinstance(service, str) or not service.strip():
+        raise ValueError("service is required")
+    token = (
+        token or os.getenv("POLARIS_E2E_SERVICE_TOKEN") or os.getenv("POLARIS_SERVICE_TOKEN", "")
+    )
+    payload = [
+        {
+            "namespace": namespace.strip(),
+            "name": service.strip(),
+            "service_type": "SERVICE_TYPE_AI_AGENT",
+        }
+    ]
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Polaris-Token"] = token
+    request = urllib.request.Request(
+        f"{management_address(registry)}/naming/v1/services",
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    codes = [body.get("code")]
+    items = body.get("responses")
+    if isinstance(items, list):
+        codes.extend(
+            item.get("code", ServerCode.ExecuteSuccess)
+            for item in items
+            if isinstance(item, dict)
+        )
+    if any(code not in (ServerCode.ExecuteSuccess, ServerCode.ExistedResource) for code in codes):
+        raise RuntimeError(f"Polaris service creation failed: {body}")
+    return body
+
+
 def _write_record(record, data):
     temporary = record.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(data), encoding="utf-8")

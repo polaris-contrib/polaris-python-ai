@@ -37,7 +37,8 @@ make -C examples/langgraph/remote_graph/consumer run ARGS="--address 127.0.0.1:8
 
 - A2A Provider/Consumer、流式调用、状态恢复和 Skill-backed Agent。
 - MCP 元数据解析，以及包含真实 Tool 调用的自包含 MCP Agent。
-- Published、Mounted 和 Console Skill 使用方式。
+- Published、Mounted 和 Console Skill 使用方式，以及 AgentScope/LangGraph
+  无需重启的动态挂载示例（共享已发布 Skill）。
 - 单 Agent 与多 Agent Runtime 装配。
 - 提供 `/health` 和 `/chat` 的 FastAPI Agent Service。
 - LangGraph 原生 `RemoteGraph` 注册、发现与调用。

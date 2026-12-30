@@ -2,17 +2,17 @@
 
 ## 验证入口与覆盖范围
 
-以下命令在仓库根目录执行。本地 E2E 入口运行 24 个 E2E 用例（15 个
-AgentScope 和 9 个 LangGraph），不包含调用监控；调用监控由
+以下命令在仓库根目录执行。本地 E2E 入口运行 25 个 E2E 用例（15 个
+AgentScope 和 10 个 LangGraph），不包含调用监控；调用监控由
 `integration/monitoring/` 独立运行；云端统一入口 `run-e2e.sh` 默认在
-24 个 E2E 后以 Push 模式依次执行 `agentscope/monitoring` 和 `langgraph/monitoring`。
+25 个 E2E 后以 Push 模式依次执行 `agentscope/monitoring` 和 `langgraph/monitoring`。
 
 | 入口 | 后端 | 默认覆盖 | 默认模式与说明 |
 | --- | --- | --- | --- |
-| `./integration/verify.sh` | 进程内 `RegistryStub` | 24 个 E2E | 离线，不包含 monitoring |
-| `./integration/verify_e2e.sh` | 真实 Polaris | 24 个 E2E | 不包含 monitoring；部分用例需外部 Skill/MCP fixture |
+| `./integration/verify.sh` | 进程内 `RegistryStub` | 25 个 E2E | 离线，不包含 monitoring |
+| `./integration/verify_e2e.sh` | 真实 Polaris | 25 个 E2E | 不包含 monitoring；部分用例需外部 Skill/MCP fixture |
 | `./integration/monitoring/run-local.sh` | 真实 Polaris 与 Console HTTP API | `agentscope/monitoring` | Pull + `mixed`，可用 `--framework langgraph` 切换框架，也可切换 Push 或 `success` |
-| `./integration/cloud/run-e2e.sh` | 云端部署包与真实 Polaris | 24 个 E2E + 两种框架的 monitoring | monitoring 固定 Push，默认 `mixed` |
+| `./integration/cloud/run-e2e.sh` | 云端部署包与真实 Polaris | 25 个 E2E + 两种框架的 monitoring | monitoring 固定 Push，默认 `mixed` |
 | `./integration/cloud/run-monitoring-e2e.sh` | 云端部署包与真实 Polaris | `agentscope/monitoring` | 固定 Push，默认 `mixed`，可用 `--framework langgraph` 切换框架 |
 
 ```bash
@@ -31,9 +31,9 @@ POLARIS_SERVER_ADDRESS='<host>:8091' ./integration/monitoring/run-local.sh
 
 ## 用例总览
 
-下表第 1 至 24 项是 `runner.py` 中 `GROUPS[""]` 的默认 E2E 顺序（15 个
-AgentScope 用例和 9 个 LangGraph 用例）。第 25、26 项由本地监控入口执行，
-云端 `./run-e2e.sh` 默认追加这两项，合计 26 项。
+下表第 1 至 25 项是 `runner.py` 中 `GROUPS[""]` 的默认 E2E 顺序（15 个
+AgentScope 用例和 10 个 LangGraph 用例）。第 26、27 项由本地监控入口执行，
+云端 `./run-e2e.sh` 默认追加这两项，合计 27 项。
 `agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是 `agentscope/a2a`
 分组的子选择器，默认运行时由该分组覆盖。
 
@@ -59,12 +59,13 @@ AgentScope 用例和 9 个 LangGraph 用例）。第 25、26 项由本地监控�
 | 18 | `langgraph/remote_graph`<br>`--demo langgraph-remote-graph` | 注册 `StateGraph` 端点，经 Polaris 健康解析后由原生 `RemoteGraph` 调用并上报，不依赖 AI Agent 目录 | 无（自包含） | [LangGraph RemoteGraph](cases/langgraph/remote_graph/test.md) |
 | 19 | `langgraph/mcp`<br>`--demo langgraph-mcp` | MCP 实例发现、契约读取与禁用 Tool 校验（离线严格断言） | 已注册 MCP 服务 | [用例](cases/langgraph/mcp/test.md) |
 | 20 | `langgraph/mcp/agent`<br>`--demo langgraph-mcp-agent` | 原生图调用真实 MCP Server | 无 | [用例](cases/langgraph/mcp/agent/test.md) |
-| 21 | `langgraph/skill/published`<br>`--demo langgraph-published` | 下载并读取已发布 Skill | 已发布 Skill | [用例](cases/langgraph/skill/published/test.md) |
-| 22 | `langgraph/skill/mounted`<br>`--demo langgraph-mounted` | 按挂载版本加载 Skill | 已挂载 Agent | [用例](cases/langgraph/skill/mounted/test.md) |
-| 23 | `langgraph/skill/console_agent`<br>`--demo langgraph-skill-console` | 在同一张图上运行多次 Skill 读取 | 已发布 Skill | [用例](cases/langgraph/skill/console_agent/test.md) |
-| 24 | `langgraph/a2a/agentcard`<br>`--demo langgraph-agentcard` | 动态 Skill、显式 AgentCard 发布、跨框架多协议调用及 MCP 回包 | 已发布 Skill | [用例](cases/langgraph/a2a/agentcard/test.md) |
-| 25 | `agentscope/monitoring`<br>`--scenario mixed` | A2A/MCP v2 调用监控，校验 7 项指标、序列标签、样本数、耗时关系和 Push 回执 | 无，运行器自建并清理独占 AI Agent 与 MCP 服务 | [调用监控验证](#调用监控验证) |
-| 26 | `langgraph/monitoring`<br>`--framework langgraph` | 静态非流式和流式 A2A、MCP Tool、原生 Runs 的 v2 Pull 和 Push 指标，不依赖 AI Agent 目录 | 无，运行器自建并清理独占 AI Agent 与 MCP 服务 | [调用监控验证](#调用监控验证) |
+| 21 | `langgraph/skill/published`<br>`--demo langgraph-published` | 自建独立 LangGraph Agent 服务，从共享已发布 Skill 加载并通过 A2A 返回列表和正文 | 已发布 Skill | [用例](cases/langgraph/skill/published/test.md) |
+| 22 | `langgraph/skill/mounted`<br>`--demo langgraph-mounted` | 自建独立 LangGraph Agent 服务，把共享 Skill 挂到本服务后按挂载版本加载 | 已发布 Skill | [用例](cases/langgraph/skill/mounted/test.md) |
+| 23 | `langgraph/skill/console_agent`<br>`--demo langgraph-skill-console` | 自建独立 LangGraph Agent 服务，同一张图连续处理四次共享 Skill 请求 | 已发布 Skill | [用例](cases/langgraph/skill/console_agent/test.md) |
+| 24 | `langgraph/a2a/dynamic_skill`<br>`--demo langgraph-dynamic-skill-a2a` | 自建 LangGraph Agent 服务，动态挂载共享 Skill 并在同一实例热生效 | 已发布 Skill | [用例](cases/langgraph/a2a/dynamic_skill/test.md) |
+| 25 | `langgraph/a2a/agentcard`<br>`--demo langgraph-agentcard` | 自建 Agent/MCP，挂载共享 Skill，验证显式 AgentCard 发布和跨框架多协议调用 | 已发布 Skill | [用例](cases/langgraph/a2a/agentcard/test.md) |
+| 26 | `agentscope/monitoring`<br>`--scenario mixed` | A2A/MCP v2 调用监控，校验 7 项指标、序列标签、样本数、耗时关系和 Push 回执 | 无，运行器自建并清理独占 AI Agent 与 MCP 服务 | [调用监控验证](#调用监控验证) |
+| 27 | `langgraph/monitoring`<br>`--framework langgraph` | 静态非流式和流式 A2A、MCP Tool、原生 Runs 的 v2 Pull 和 Push 指标，不依赖 AI Agent 目录 | 无，运行器自建并清理独占 AI Agent 与 MCP 服务 | [调用监控验证](#调用监控验证) |
 
 云端 `run-e2e.sh` 默认全量（或显式 `--all`）在运行验证前自动准备并校验
 已发布 Skill、带挂载元数据的 AI Agent 服务和可发现 MCP 服务，验证结束后按
@@ -72,7 +73,7 @@ AgentScope 用例和 9 个 LangGraph 用例）。第 25、26 项由本地监控�
 
 ## 离线验证
 
-`verify.sh` 运行 15 个 AgentScope 和 9 个 LangGraph E2E 用例。
+`verify.sh` 运行 15 个 AgentScope 和 10 个 LangGraph E2E 用例。
 调用监控使用真实 Polaris，本地 Pull/Push 入口见[调用监控验证](#调用监控验证)。
 
 覆盖标准/流式 A2A、A2A 状态恢复、A2A 动态 Skill 挂载、MCP Tool 调用、已发布/挂载 Skill、
@@ -98,11 +99,16 @@ export POLARIS_E2E_NAMESPACE=polaris-python-ai-integration
 ```
 
 A2A 服务 token 可为空。未设置 `POLARIS_SKILL_NAME` 时，新增 Skill 场景会
-自动读取目标命名空间中的已发布 Skill；挂载 Skill 需预先挂载的
-`POLARIS_AGENT_SERVICE`。MCP 解析 case 需要已有的 `POLARIS_MCP_SERVICE`。
+自动读取目标命名空间中的已发布 Skill；AgentScope 的 `mounted` 和 `a2a/skill`
+挂载来源需要预先挂载的 `POLARIS_AGENT_SERVICE`。LangGraph 三个 Skill 用例和
+两个框架的动态挂载用例以及 `langgraph/a2a/agentcard` 都会创建自己的 AI_AGENT
+服务，并复用共享已发布 Skill fixture；`langgraph/skill/mounted` 和动态挂载用例
+把共享 Skill 写入自建服务挂载，不再读取 `POLARIS_AGENT_SERVICE`。
+MCP 解析 case 需要已有的 `POLARIS_MCP_SERVICE`。
 每个场景只检查自己需要的变量，缺失时失败退出，
-不会悄悄切回离线替身。静态 Skill 场景只读取和下载，不上传、不发布；动态
-Skill 场景只给本次自建服务写入挂载元数据，不修改 Skill 资源。
+不会悄悄切回离线替身。Skill loader 场景只读取和下载，不上传、不发布；动态
+Skill 场景和 LangGraph Skill 用例只给本次自建服务写入挂载元数据，不修改共享
+Skill 资源。
 标准及 Skill A2A case 注册实例后发现它，校验三个 metadata 键、空 protocol、
 注册端口 1 和同端口多 interface，再保持超过两个 TTL 并反注册。
 流式及状态恢复 case 的等待和断言范围见各自说明。
@@ -240,7 +246,7 @@ POLARIS_PUSHGATEWAY_ADDRESS='http://<pushgateway>:9091' \
 ```
 
 部署包同时构建本地 `polaris-python` 与 `polaris-python-ai` feature wheel，
-默认携带 Linux x86_64、Python 3.12 运行时。云端入口默认执行全部 24 个
+默认携带 Linux x86_64、Python 3.12 运行时。云端入口默认执行全部 25 个
 E2E 用例和两种框架的监控用例。云端监控使用 Push，Pushgateway 默认取
 `http://<polaris-host>:9091`。
 
@@ -309,19 +315,20 @@ verification.log、console.log 和 SDK 分类日志。E2E 用例的所有 Contex
 
 ## 进程与组件
 
-入口脚本进入 `integration/runner.py`，默认按顺序运行 24 个 E2E case；
+入口脚本进入 `integration/runner.py`，默认按顺序运行 25 个 E2E case；
 云端入口随后追加运行两种框架的监控用例。每个 case
 另起一个 `python integration/scenarios.py --demo <场景>` 子进程，真实验证追加
 `--real`；任一时刻只运行一个 case。Provider、Consumer、Probe、Agent、
 Uvicorn 和 SDK 后台线程均在该子进程内，不是独立业务进程。
-`verify_e2e.sh --retain` 只对一个具体用例生效。框架和父分组会在启动任何用例前
-被拒绝，避免每个成功用例都留下一个完整验证进程及其 SDK Context、线程和连接。
-带常驻服务的用例在成功验证后保留实际 Provider/Server 进程，并在 case 的
+`verify_e2e.sh --retain` 支持单个用例、多个用例、分组和全量选择，对展开后的每个
+成功用例分别生效。每个带常驻服务的用例都会保留自己的实际 Provider/Server 进程
+及其 SDK Context、线程和连接，并在 case 的
 `.runtime/processes` 登记 PID、创建时间和命令，等待 cleanup 停止。
 其中同进程启动的 Provider/Server 由保留的 `scenarios.py` 进程承载，MCP Agent
 使用独立 `--serve-only` 进程，标准 A2A 使用独立多协议 Provider 进程。
-Skill、Runtime 和外部 MCP 解析等没有自建服务进程的用例也接受 `--retain`，
-但没有本地服务进程可保留。
+AgentScope Skill loader、Runtime 和外部 MCP 解析等没有自建服务进程的用例也
+接受 `--retain`，但没有本地服务进程可保留。三个 LangGraph Skill 用例和
+LangGraph 动态 Skill 用例会自建并注册独立 A2A Provider。
 
 - A2A：同进程启动 HTTP Provider、Consumer 和独立 SDK Probe；流式 Provider、
   Console Consumer 和 Dynamic Skill 用例各自重新启动一套组件。
@@ -354,7 +361,7 @@ Provider 和 Pull Caller 进程，同时保留远端服务和 MCP Service Contra
 ## 注册服务与实例
 
 真实验证默认命名空间为 `polaris-python-ai-integration`。新建服务的时间戳为
-`YYYYMMDDhhmmssffffff`，共 20 位；默认 24 个 E2E case 运行时共有 17 个新建
+`YYYYMMDDhhmmssffffff`，共 20 位；默认 25 个 E2E case 运行时共有 21 个新建
 服务注册：
 
 - 标准 A2A：`agentscope-a2a-<时间戳>`，1 个实例。
@@ -371,8 +378,16 @@ Provider 和 Pull Caller 进程，同时保留远端服务和 MCP Service Contra
   `order-status-lg-<随机后缀>`，各 1 个实例。
 - LangGraph A2A 基础调用：`langgraph-a2a-<随机后缀>`，1 个实例。
 - LangGraph RemoteGraph：`langgraph-remote-<随机后缀>`，1 个实例。
-- LangGraph MCP Agent 自建一个 echo Server，增强 AgentCard 用例另建一个 A2A
-  Provider 服务和一个 MCP 服务。每个服务注册 1 个实例。
+- LangGraph Skill：`langgraph-skill-published-<时间戳>`、
+  `langgraph-skill-mounted-<时间戳>`、`langgraph-skill-console-<时间戳>`，
+  各 1 个实例；三个用例各自创建独立的 AI_AGENT 服务。
+- LangGraph A2A Dynamic Skill：`langgraph-a2a-dynamic-skill-<时间戳>`，1 个实例。
+- 共享 Skill：`polaris-ai-e2e-skill-<fixture_id>@1.0.0`，运行前由
+  `fixtures.py` 创建并发布，供 LangGraph Skill/动态挂载/AgentCard 和
+  AgentScope 相关用例复用；`--retain` 时保留到 cleanup。
+- LangGraph MCP Agent 自建一个 echo Server；增强 AgentCard 用例另建
+  `langgraph-a2a-agentcard-<时间戳>` A2A Provider 服务和
+  `langgraph-a2a-agentcard-mcp-<时间戳>` MCP 服务。每个服务注册 1 个实例。
 
 A2A 实例使用本机连接 Polaris 的源 IP、空 protocol 和独立注册端口。基础用例默认
 端口 `1`，增强卡片用例使用 `18101`。实例上报业务版本和心跳 TTL，三个 metadata 键为 `ai-agent-name`、`ai-agent-card`、
@@ -383,12 +398,17 @@ MCP Agent 使用同一源 IP 与实际动态监听端口，protocol 为
 Polaris 的本机源 IP 与实际动态监听端口，protocol `http`、version `1.0.0`、
 TTL `1`，不采用 A2A 的注册端口；离线 Stub 才使用 `127.0.0.1`。
 
-MCP 解析 case 只读 `POLARIS_MCP_SERVICE` 的已有实例；挂载 Skill 只读
-`POLARIS_AGENT_SERVICE` 的服务扩展元数据。其他 Skill/Runtime case 不注册服务
-或实例，也不上传、发布 Skill。离线对应资源仅存在于每个 case 的独立 Stub，
-不会在真实 Polaris 创建；具体固定服务名见各 case 文档。
-自建实例结束时反注册，真实服务对象仍可能保留；外部服务、实例和 Skill 不删除。
-retain A2A 服务在验证成功后继续保持健康和自动心跳，直到 cleanup 终止 Provider。
+MCP 解析 case 只读 `POLARIS_MCP_SERVICE` 的已有实例；AgentScope 挂载 Skill
+用例只读 `POLARIS_AGENT_SERVICE` 的服务扩展元数据。LangGraph 三个 Skill 用例
+各自创建独立的 AI_AGENT 服务：`published` 加载共享 Skill，`mounted` 把共享
+Skill 写入本服务挂载，`console_agent` 复用同一服务处理多次 A2A 请求。
+LangGraph 动态挂载、AgentScope 动态挂载和增强 AgentCard 用例挂载同一个共享
+Skill fixture。其余 Skill/Runtime case 只读取已有资源，不注册服务或发布 Skill。
+离线对应资源仅存在于每个 case 的独立 Stub，不会在真实 Polaris 创建；具体固定
+服务名见各 case 文档。
+自建实例结束时反注册，远端服务对象可能保留并记录在各 case `.runtime/resources`；
+共享 fixture 在非 retain 运行结束时按 `fixtures.json` 自动删除，`--retain` 时
+保留，由 `cleanup.sh --delete-services` 按归属清理。外部服务、实例和 Skill 不删除。
 
 监控运行器通过 Console HTTP API 为每次运行创建带归属 metadata 的 A2A Agent
 和 MCP 服务。LangGraph 另建一个原生 Runs 的 `AI_AGENT` 服务，服务 metadata 包含
@@ -411,7 +431,8 @@ retain A2A 服务在验证成功后继续保持健康和自动心跳，直到 cl
 - Skill：查询已发布列表或读取服务挂载元数据 → Skill RPC 下载 ZIP →
   loader/Toolkit 读取说明、缓存并清理临时资源。Dynamic Skill 额外验证：
   Provider 启动后对自建服务写入挂载，同一实例的 `/skill-list` 和
-  `/skill <name>` 无需重启即可生效。
+  `/skill <name>` 无需重启即可生效。AgentScope 与 LangGraph 各有一个动态挂载
+  示例和用例；LangGraph 三个 Skill 用例都创建并发现独立 A2A Agent 服务。
 - Runtime：共享 loader/Toolkit 给本地 Agent，验证适配器装配或 Skill 回复；
   不产生新的 A2A/MCP 业务调用。
 - Agent Service：读 ready 文件取得 URL → `GET /health`、两次 `POST /chat`
@@ -444,8 +465,8 @@ retained 进程必须先通过 dry-run 确认记录可见，再由 `--force` 停
 任一不匹配或发现未记录实例即跳过。普通本地 cleanup 只删除 `.logs` 和
 `.runtime/processes`，保留 `.runtime/resources` 供后续远端清理。管理端点可用
 POLARIS_CONSOLE_ADDRESS 覆盖，默认同主机 8090。不会按名称前缀删除服务，也不会
-删除 polaris-python 的 E2E 服务、预先挂载的服务、发布的 Skill、源码、YAML
-或外部缓存目录。
+删除 polaris-python 的 E2E 服务、预先挂载的服务、发布的共享 fixture Skill、
+源码、YAML 或外部缓存目录。
 
 监控验证默认在退出时停止 Provider、Caller 和 Push 中继（Push 模式），
 反注册实例并删除本次创建且归属匹配的服务和 MCP Service Contract。
@@ -469,10 +490,13 @@ POLARIS_CONSOLE_ADDRESS 覆盖，默认同主机 8090。不会按名称前缀删
 ```
 
 云端部署包的 `./cleanup.sh --delete-services` 会先处理普通 E2E 记录的远端
-服务，再调用 `cleanup-monitoring.sh`，按运行归属清理监控 Agent、MCP、
+服务，再按 `cloud-runs/*/fixtures.json` 清理 `--retain` 保留的共享 fixture
+（共享 Skill、挂载 Agent、MCP 服务及契约），再调用
+`cleanup-monitoring.sh`，按运行归属清理监控 Agent、MCP、
 LangGraph Remote 服务和 MCP Service Contract，并停止 `retained-processes.json`
 中身份匹配的 Provider/Caller 进程。`--dry-run --delete-services` 会同时预览
-两类资源。不带 `--delete-services` 时不会扫描监控运行目录或删除监控远端资源。
+三类资源。不带 `--delete-services` 时不会删除任何远端服务、共享 fixture 或
+监控资源。
 仓库内直接执行的 `./integration/cleanup.sh` 仍只处理普通 E2E。普通 E2E 的实例
 在用例结束或 retained 进程被 cleanup 停止时反注册，但远端服务对象可能保留，
 需显式使用 `./cleanup.sh --dry-run --delete-services` 预览后清理。

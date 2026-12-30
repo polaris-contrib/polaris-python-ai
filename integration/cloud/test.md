@@ -4,7 +4,7 @@
 如何判定通过、产物在哪里以及异常时如何清理。
 
 打包、上传、清理选项和日志回传的完整参数见
-[`README-zh.md`](README-zh.md)；24 个 E2E 用例的详细断言和资源说明见
+[`README-zh.md`](README-zh.md)；25 个 E2E 用例的详细断言和资源说明见
 [`../test.md`](../test.md) 及各用例的 `test.md`；监控指标、Pull/Push 步骤见
 [`../monitoring/README-zh.md`](../monitoring/README-zh.md)。
 
@@ -12,16 +12,16 @@
 
 部署包同时包含 `polaris-python-ai` 和配套 `polaris-python` feature wheel，
 默认面向 Linux x86_64、Python 3.12，并内置第三方运行时。部署包不会部署
-Polaris Server。云端默认验证以下 26 项：
+Polaris Server。云端默认验证以下 27 项：
 
 - 15 个连接真实 Polaris 的 AgentScope E2E 用例。
-- 9 个连接真实 Polaris 的 LangGraph E2E 用例。
+- 10 个连接真实 Polaris 的 LangGraph E2E 用例。
 - 2 个监控用例，覆盖 AgentScope 的 A2A 和 MCP，以及 LangGraph 的 A2A、MCP 和
   原生 RemoteGraph Push 指标。
 
 目标环境必须满足：
 
-- Polaris 支持 24 个 E2E 中的自动搜索用例所需的 AI Agent 目录查询、按 token
+- Polaris 支持 25 个 E2E 中的自动搜索用例所需的 AI Agent 目录查询、按 token
   过滤可见服务、一次性实例查询。两个监控用例只依赖实例 AgentCard、MCP
   Service Contract 和原生 Runs 实例，不依赖目录快照。
 - Polaris 支持 `AI_AGENT`、`MCP_SERVER` 服务类型和 MCP Service Contract
@@ -62,7 +62,7 @@ integration/cloud/dist/polaris-python-ai-cloud-<version>-<commit>[-dirty]-<time>
 `monitoring_default_mode`、两个仓库的分支和 commit、wheel 名称等信息。
 `default_only` 保留为兼容字段，值为历史 `agentscope` 选择器；默认全量由
 `default_selection=all` 表示。`suites` 由 `integration/case_registry.py`
-推导为默认 26 项，不在打包脚本中
+推导为默认 27 项，不在打包脚本中
 重复硬编码。
 核心仓库默认只使用 `../polaris-python`；使用其他 feature worktree 时必须通过
 `--polaris-python-root` 或 `POLARIS_PYTHON_ROOT` 显式指定。
@@ -131,7 +131,7 @@ cd <package>
 ### 统一入口 run-e2e.sh
 
 ```bash
-# 默认执行 24 个 E2E + monitoring Push
+# 默认执行 25 个 E2E + monitoring Push
 ./run-e2e.sh --server <polaris-host>:8091
 
 # 与默认相同
@@ -166,11 +166,11 @@ cd <package>
 
 选择规则：
 
-- 默认或使用 `--all` 时，运行 24 个 E2E 和 2 个监控用例，并准备 E2E fixture。
+- 默认或使用 `--all` 时，运行 25 个 E2E 和 2 个监控用例，并准备 E2E fixture。
 - 使用 `--only agentscope/monitoring` 或 `--only langgraph/monitoring` 时，
   监控用例自行准备所需服务。
 - 使用 `--only agentscope` 时，运行 15 个 AgentScope E2E 用例和该框架的监控用例。
-- 使用 `--only langgraph` 时，运行 9 个 LangGraph E2E 用例和该框架的监控用例。
+- 使用 `--only langgraph` 时，运行 10 个 LangGraph E2E 用例和该框架的监控用例。
 - 指定其他 E2E 用例或分组时，只运行匹配的用例。
 - `--only` 以逗号分隔；`agentscope/a2a/provider`、`agentscope/a2a/consumer`
   是 `agentscope/a2a` 的子选择器，会运行完整配对验证。
@@ -186,7 +186,7 @@ cd <package>
 | `--fixture-timeout SEC` | 每个 fixture 的可见、可下载、可发现等待时间，默认 `60` |
 | `--prepare-fixtures` | 强制准备缺失的 E2E fixture |
 | `--no-prepare-fixtures` | 不自动创建 fixture，只使用已有资源或环境变量 |
-| `--retain` | 保留单个 E2E Provider/Server 和监控 Provider 进程及监控独占资源，直到 cleanup |
+| `--retain` | 保留所选单个用例、多个用例、分组或全量用例的 E2E Provider/Server 和监控 Provider 进程及监控独占资源，直到 cleanup |
 | `--run-id ID` | 指定运行目录名 |
 | `--runs-root DIR` | 指定运行产物根目录，默认 `<package>/cloud-runs` |
 | `--no-archive` | 不自动生成日志归档 |
@@ -225,7 +225,7 @@ POLARIS_TOKEN=<optional-sdk-token> \
 
 ## 默认测试清单
 
-`./run-e2e.sh` 默认按以下顺序执行 24 个 E2E 用例，再执行
+`./run-e2e.sh` 默认按以下顺序执行 25 个 E2E 用例，再执行
 `agentscope/monitoring` 和 `langgraph/monitoring`：
 
 | 顺序 | 用例 | 验证内容 | 自动准备的 fixture | 详细说明 |
@@ -250,15 +250,16 @@ POLARIS_TOKEN=<optional-sdk-token> \
 | 18 | `langgraph/remote_graph` | graph 注册、健康解析、原生 `RemoteGraph` 调用与指标归属，不依赖 AI Agent 目录 | 无 | [`../cases/langgraph/remote_graph/test.md`](../cases/langgraph/remote_graph/test.md) |
 | 19 | `langgraph/mcp` | MCP 实例发现、契约读取与禁用 Tool 校验（离线严格断言） | 已注册 MCP 服务 | [用例](../cases/langgraph/mcp/test.md) |
 | 20 | `langgraph/mcp/agent` | 原生图调用真实 MCP Server | 无 | [用例](../cases/langgraph/mcp/agent/test.md) |
-| 21 | `langgraph/skill/published` | 下载并读取已发布 Skill | 已发布 Skill | [用例](../cases/langgraph/skill/published/test.md) |
-| 22 | `langgraph/skill/mounted` | 按挂载版本加载 Skill | 已挂载 Agent | [用例](../cases/langgraph/skill/mounted/test.md) |
-| 23 | `langgraph/skill/console_agent` | 在同一张图上运行多次 Skill 读取 | 已发布 Skill | [用例](../cases/langgraph/skill/console_agent/test.md) |
-| 24 | `langgraph/a2a/agentcard` | 动态 Skill、显式 AgentCard 发布、跨框架多协议调用及 MCP 回包 | 已发布 Skill | [用例](../cases/langgraph/a2a/agentcard/test.md) |
-| 25 | `agentscope/monitoring` | A2A/MCP v2 七项调用指标云端 Push 验证（默认 `mixed`，8 组/56 样本） | 无（监控运行器自建独占服务） | [`../monitoring/README-zh.md`](../monitoring/README-zh.md) |
-| 26 | `langgraph/monitoring` | A2A/MCP/RemoteGraph v2 七项调用指标云端 Push 验证（默认 `mixed`，10 组/70 样本） | 无（监控运行器自建独占服务） | [`../monitoring/README-zh.md`](../monitoring/README-zh.md) |
+| 21 | `langgraph/skill/published` | 自建独立 LangGraph Agent 服务，从共享 Skill 加载并经 A2A 返回列表和正文 | 已发布 Skill | [用例](../cases/langgraph/skill/published/test.md) |
+| 22 | `langgraph/skill/mounted` | 自建独立 LangGraph Agent 服务，挂载共享 Skill 后按版本加载 | 已发布 Skill | [用例](../cases/langgraph/skill/mounted/test.md) |
+| 23 | `langgraph/skill/console_agent` | 自建独立 LangGraph Agent 服务，同一张图连续处理四次共享 Skill 请求 | 已发布 Skill | [用例](../cases/langgraph/skill/console_agent/test.md) |
+| 24 | `langgraph/a2a/dynamic_skill` | 自建 LangGraph Agent 服务，动态挂载共享 Skill 并验证热生效 | 已发布 Skill | [用例](../cases/langgraph/a2a/dynamic_skill/test.md) |
+| 25 | `langgraph/a2a/agentcard` | 自建 Agent/MCP，挂载共享 Skill 并验证显式 AgentCard 发布和跨框架调用 | 已发布 Skill | [用例](../cases/langgraph/a2a/agentcard/test.md) |
+| 26 | `agentscope/monitoring` | A2A/MCP v2 七项调用指标云端 Push 验证（默认 `mixed`，8 组/56 样本） | 无（监控运行器自建独占服务） | [`../monitoring/README-zh.md`](../monitoring/README-zh.md) |
+| 27 | `langgraph/monitoring` | A2A/MCP/RemoteGraph v2 七项调用指标云端 Push 验证（默认 `mixed`，10 组/70 样本） | 无（监控运行器自建独占服务） | [`../monitoring/README-zh.md`](../monitoring/README-zh.md) |
 
 `agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是 `agentscope/a2a`
-分组内的选择器，不在默认 26 项中单独重复执行。各 E2E 用例的具体断言、注册资源
+分组内的选择器，不在默认 27 项中单独重复执行。各 E2E 用例的具体断言、注册资源
 和清理边界以对应 `test.md` 为准。
 
 ## Fixture 准备与生命周期
@@ -284,7 +285,8 @@ feature 明细时严格校验 `disabled_tool`，若服务端只返回契约身�
 `agentscope/skill/console_agent` 和 `agentscope/agent_service`。全量运行或
 `--all` 也属于自动准备范围；若同时传入 `--no-prepare-fixtures`，则不自动创建。
 LangGraph 的 `langgraph`、`langgraph/a2a`、`langgraph/a2a/agentcard`、
-`langgraph/mcp`、`langgraph/skill` 及各 Skill 用例也会准备 fixture。
+`langgraph/a2a/dynamic_skill`、`langgraph/mcp`、`langgraph/skill` 及各 Skill
+用例会准备并复用共享 fixture。
 
 行为规则：
 
@@ -293,8 +295,9 @@ LangGraph 的 `langgraph`、`langgraph/a2a`、`langgraph/a2a/agentcard`、
   提供的资源会先校验后复用，不会删除。
 - 三个资源全部通过环境变量提供时，不创建新 fixture。
 - `--no-prepare-fixtures` 完全跳过自动准备；所选 case 需要的资源必须已存在。
-- 验证阶段结束后（包括验证失败）按 `fixtures.json` 清理本次创建的资源，日志
-  写入 `fixtures-prepare.log` 和 `fixtures-cleanup.log`。
+- 非 retain 运行在验证阶段结束后（包括验证失败）按 `fixtures.json` 清理本次创建
+  的资源，日志写入 `fixtures-prepare.log` 和 `fixtures-cleanup.log`；`--retain`
+  运行保留 fixture，由 `cleanup.sh --delete-services` 后续清理。
 
 普通 E2E 用例还会为自己启动的 Provider 注册实例并在用例结束时反注册；其远端
 服务对象可能保留，详见“清理与异常恢复”。
@@ -303,7 +306,7 @@ LangGraph 的 `langgraph`、`langgraph/a2a`、`langgraph/a2a/agentcard`、
 
 `./run-e2e.sh` 的实际执行顺序：
 
-1. 解析参数并确定选择集合。未指定 `--only` 或指定 `--all` 时选择全部 26 项；
+1. 解析参数并确定选择集合。未指定 `--only` 或指定 `--all` 时选择全部 27 项；
    指定 `--only` 时拆分逗号列表并判断是否运行 E2E、是否运行监控。
 2. 校验 `--server`、namespace（不能为 `default`）、Pushgateway 地址格式和运行 ID。
    根据 `manifest.json` 选择包内 Python 运行时；源码包模式会在首次运行时安装依赖。
@@ -320,8 +323,10 @@ LangGraph 的 `langgraph`、`langgraph/a2a`、`langgraph/a2a/agentcard`、
 7. 如选中监控，调用 `integration/cloud/run-monitoring-e2e.sh`，以 Push 模式
    分别在 `monitoring-agentscope/` 和 `monitoring-langgraph/` 运行所选框架的监控用例，并使用
    `monitoring-<framework>-${RUN_ID}` 作为服务归属 ID。E2E 阶段失败不会跳过已选择的监控阶段。
-8. 清理本次自动准备的 E2E fixture，记录 `fixtures-cleanup.log` 和清理结果。
-   清理失败不会改变测试阶段退出码，但会写入日志，并在 `manifest.json` 中记录
+8. 非 retain 运行清理本次自动准备的 E2E fixture，记录 `fixtures-cleanup.log` 和
+   清理结果。`--retain` 时保留共享 fixture，在 `manifest.json` 中记录
+   `fixtures.retained=true`，留待 `cleanup.sh --delete-services` 清理。清理失败
+   不会改变测试阶段退出码，但会写入日志，并在 `manifest.json` 中记录
    `fixtures_cleanup_exit_code` 或 `fixtures.cleanup_errors`，需要人工检查。
 9. 收集 `result.json` 与监控 `summary.json`，生成合并的 `summary.json` 和
    `analysis.txt`。默认再生成 `cloud-runs/<run-id>-logs.tar.gz` 与 `.sha256`；
@@ -330,12 +335,15 @@ LangGraph 的 `langgraph`、`langgraph/a2a`、`langgraph/a2a/agentcard`、
 `run-e2e.sh` 的退出码由 E2E 验证阶段和监控验证阶段决定；任一阶段失败即返回
 非零。通过判定还需核对 fixture 清理日志和清理状态字段。
 
-`--retain` 会透传到两个验证阶段。E2E 选择必须展开为单个用例，框架或父分组会
-在创建 fixture 前被拒绝，避免每个成功用例都留下一个完整验证进程及其 SDK
-Context、线程和连接。E2E 阶段保留自建 Provider/Server 进程，监控阶段同时保留
-Provider 进程、独占服务与 MCP Service Contract。自动准备的 E2E fixture 仍在
-第 8 步清理。需要保留进程继续使用既有 Skill、Agent 或 MCP 资源时，通过环境
-变量传入这些资源并使用 `--no-prepare-fixtures`。
+`--retain` 会透传到两个验证阶段，并支持单个用例、逗号分隔的多个用例、框架或
+父分组以及 `--all`。分组会展开成多个用例，每个成功且启动服务的用例各自留下
+一个完整验证进程及其 SDK Context、线程和连接，进程分别记录在对应 case 的
+`.runtime/processes` 下。E2E 阶段保留自建 Provider/Server 进程，监控阶段同时
+保留 Provider 进程、独占服务与 MCP Service Contract。自动准备的共享 E2E
+fixture（包括共享已发布 Skill）也随 `--retain` 保留，不执行退出清理，
+LangGraph Skill、动态挂载、AgentCard 和 AgentScope 相关用例继续复用它。需要保留进程
+使用外部 Skill、Agent 或 MCP 资源时，仍可通过环境变量传入并使用
+`--no-prepare-fixtures`。
 
 ## 云端 Push 监控验证
 
@@ -476,8 +484,10 @@ cloud-runs/<run-id>/
 - 选中的监控用例：`<监控子目录>/summary.json` 中 `metrics_verified` 为 `true`，
   `series` / `samples` 与所选场景一致（`success` 为 `4 / 28`，`mixed` 为
   `8 / 56`），且 `cleanup.ok` 为 `true`。
-- 自动准备 fixture 时，`fixtures-cleanup.log` 无错误，`manifest.json` 中的
-  `fixtures_cleanup_exit_code` 为 `0`（或省略）且 `fixtures.cleanup_errors` 为空。
+- 非 retain 自动准备 fixture 时，`fixtures-cleanup.log` 无错误，`manifest.json`
+  中的 `fixtures_cleanup_exit_code` 为 `0`（或省略）且 `fixtures.cleanup_errors`
+  为空；retain 运行时 `manifest.json` 中 `fixtures.retained` 为 `true`，且不生成
+  `fixtures-cleanup.log`。
 
 建议排查顺序：
 
@@ -491,6 +501,8 @@ cloud-runs/<run-id>/
 5. 资源与清理：`fixtures-prepare.log`、`fixtures-cleanup.log`、
    `fixtures.json`、`<监控子目录>/resources.json`，以及手动执行监控清理后的
    `<监控子目录>/cleanup-result.json`。
+   `fixtures-cleanup.log` 只在非 retain 自动清理时生成；retain 运行查看
+   `manifest.json` 的 `fixtures.retained`。
 
 默认归档位于 `cloud-runs/<run-id>-logs.tar.gz`，同时生成 `.sha256`。手工重新
 打包或导入日志：
@@ -504,8 +516,9 @@ cloud-runs/<run-id>/
 
 ### 正常运行后的边界
 
-- 自动准备的 E2E fixture（Skill、挂载 AI Agent、MCP 服务及契约）由
-  `run-e2e.sh` 按 `fixtures.json` 自动清理；外部预置资源不删除。
+- 普通非 retain 运行的自动准备 E2E fixture（共享 Skill、挂载 AI Agent、MCP
+  服务及契约）由 `run-e2e.sh` 按 `fixtures.json` 自动清理；`--retain` 时保留到
+  `cleanup.sh --delete-services` 清理，外部预置资源不删除。
 - 两个监控用例的独占 Agent/MCP 服务、实例和 MCP Service Contract
   由监控运行器自动清理；namespace 不删除。
 - 普通 E2E 用例结束时反注册自己启动的实例，但远端服务对象可能保留。

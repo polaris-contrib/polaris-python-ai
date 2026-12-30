@@ -353,6 +353,7 @@ uv build
 ./integration/verify.sh --only langgraph/a2a-auto-discovery
 ./integration/verify.sh --only langgraph/remote_graph
 ./integration/verify.sh --only langgraph/mcp,langgraph/skill,langgraph/a2a/agentcard
+./integration/verify.sh --only langgraph/a2a/dynamic_skill
 ./integration/verify_e2e.sh --only agentscope/a2a
 ```
 
@@ -363,3 +364,6 @@ uv build
 可运行的 AgentScope 与 LangGraph 示例见
 [examples](examples/README-zh.md)，基础 A2A 和 RemoteGraph 示例无需模型密钥。
 真实环境的 LangGraph 用例覆盖 MCP 发现和调用、Skill 下载与挂载和同实例卡片更新。
+LangGraph Skill、动态挂载和 AgentCard 用例各自创建 Agent 服务，并复用运行前
+发布并由 `fixtures.py` 管理的共享 Skill；云端验证的 `--retain` 支持按分组保留
+进程与共享 fixture，清理时由 `cleanup.sh --delete-services` 按归属删除。

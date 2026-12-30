@@ -6,8 +6,8 @@ These scripts package the current checkouts of the SDKs, examples, and
 integration verification into a self-contained bundle for a cloud test host.
 The bundle supports two independent suites:
 
-- `run-e2e.sh`: unified cloud entrypoint. By default it runs all 24 E2E cases
-  (including nine LangGraph cases) plus `agentscope/monitoring` and
+- `run-e2e.sh`: unified cloud entrypoint. By default it runs all 25 E2E cases
+  (including ten LangGraph cases) plus `agentscope/monitoring` and
   `langgraph/monitoring` in cloud Push mode.
 - `run-monitoring-e2e.sh`: A2A/MCP v2 call monitoring in Push mode registers
   deterministic Agent and MCP endpoints, forwards batches through a loopback
@@ -21,7 +21,7 @@ AgentCards, MCP Service Contracts, and native Runs instances. Unsupported
 catalog servers fail auto-discovery explicitly instead of falling back to the
 offline stub.
 
-For the complete cloud test procedure, default 26-case selection, fixture
+For the complete cloud test procedure, default 27-case selection, fixture
 lifecycle, pass criteria, and recovery steps, see `integration/cloud/test.md`
 (Chinese) inside the repository and the extracted deployment package. This
 README focuses on packaging, upload, run options, resource cleanup, and log
@@ -82,7 +82,7 @@ POLARIS_TOKEN=<optional-sdk-token> \
 ./run-e2e.sh --server <polaris-host>:8091
 ```
 
-The default selection includes 24 E2E cases (15 AgentScope and 9 LangGraph)
+The default selection includes 25 E2E cases (15 AgentScope and 10 LangGraph)
 plus `agentscope/monitoring` and `langgraph/monitoring` in Push mode. Monitoring uses
 `http://<polaris-host>:9091` by default; override it with
 `--pushgateway-address` or `POLARIS_PUSHGATEWAY_ADDRESS`. Use `--only` for a
@@ -106,23 +106,31 @@ comma-separated list or `--all` for the same full selection:
   --namespace polaris-python-integration \
   --all
 
-# Retain one E2E provider and its monitoring resources
+# Retain one E2E case and its monitoring resources
 ./run-e2e.sh --server <polaris-host>:8091 \
   --only agentscope/a2a/provider,agentscope/monitoring --retain
+
+# Retain the whole LangGraph E2E group and its monitoring resources
+./run-e2e.sh --server <polaris-host>:8091 \
+  --only langgraph --retain
 ```
 
 `--retain` is forwarded to both phases. The E2E phase keeps its Provider/Server
 processes running, and the monitoring phase keeps its Provider processes and
-owned remote services and MCP Service Contracts until cleanup. Retaining a
-framework or parent group is rejected because every successful case would keep
-one live verifier process and its SDK contexts, threads and connections. Stop
+owned remote services and MCP Service Contracts until cleanup. `--retain`
+supports a single case, comma-separated cases, framework or parent groups and
+`--all`. Groups expand to multiple cases; every successful case that starts a
+service retains its own live verifier process with its SDK contexts, threads
+and connections, recorded under that case's `.runtime/processes`. With
+`--retain`, automatically prepared shared fixtures, including the shared
+published Skill reused by LangGraph Skill, dynamic-mount, AgentCard and
+AgentScope cases, are also kept, so mounts remain valid and visible in Skill
+Management. Stop
 the E2E processes and clean both E2E and monitoring resources with
 `./cleanup.sh --force --delete-services`. Use
 `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` when only one monitoring
-run should be cleaned. The E2E fixtures created automatically by `run-e2e.sh`
-are still removed at the end of the run. When retained processes must keep using
-existing Skill, Agent, or MCP resources, provide those resources through the
-environment variables and use `--no-prepare-fixtures`.
+run should be cleaned. External Skill, Agent or MCP resources can still be
+supplied through the environment variables with `--no-prepare-fixtures`.
 
 The default full run, `--all`, or `--only` selecting a case that needs Skill or
 MCP resources (`agentscope/mcp`, `agentscope/skill`, `agentscope/runtime`,
@@ -142,8 +150,9 @@ The fixture Skill name and version are exported as `POLARIS_SKILL_NAME` and
 `POLARIS_SKILL_VERSION`. Names include a UTC timestamp and random suffix and
 carry `polaris.python.ai.e2e.owner` and `fixture_id` ownership metadata. The
 created resources are recorded in `cloud-runs/<run-id>/fixtures.json` and are
-deleted after verification, including when verification fails. A failed
-prepare skips verification and cleans up whatever was already created.
+deleted after verification, including when verification fails. With `--retain`
+they remain until explicit cleanup instead. A failed prepare skips verification
+and cleans up whatever was already created.
 
 Pre-set fixtures are reused and never deleted:
 
@@ -215,7 +224,7 @@ Useful options:
 
 ## Test Cases
 
-By default, `./run-e2e.sh` (and explicit `--all`) runs the following 24 real
+By default, `./run-e2e.sh` (and explicit `--all`) runs the following 25 real
 Polaris E2E cases in order, followed by both frameworks' monitoring Push cases.
 Each E2E case runs in its own subprocess with `--real`. See the case overview
 in [integration/test.md](../test.md) and the linked `test.md` for full
@@ -243,12 +252,13 @@ assertions and resource details.
 | 18 | `langgraph/remote_graph` | Graph registration, healthy discovery, native `RemoteGraph` invocation and metric ownership without an AI Agent catalog snapshot | None |
 | 19 | `langgraph/mcp` | MCP discovery, contract lookup, and disabled-Tool verification (strict offline assertion) | MCP fixture |
 | 20 | `langgraph/mcp/agent` | Native graph calls an MCP server | None |
-| 21 | `langgraph/skill/published` | Download and read a published Skill | Published Skill |
-| 22 | `langgraph/skill/mounted` | Load the version mounted on a service | Mounted Agent |
-| 23 | `langgraph/skill/console_agent` | Read Skills across turns on the same graph | Published Skill |
-| 24 | `langgraph/a2a/agentcard` | Dynamic Skill mount, explicit card publication, cross-framework calls and MCP output | Published Skill |
-| 25 | `agentscope/monitoring` | A2A/MCP v2 seven-metric cloud Push verification (default `mixed`, 8 series / 56 samples) | None |
-| 26 | `langgraph/monitoring` | A2A/MCP/RemoteGraph v2 seven-metric cloud Push verification (default `mixed`, 10 series / 70 samples) | None |
+| 21 | `langgraph/skill/published` | Own LangGraph Agent service loads the shared published Skill over A2A | Published Skill |
+| 22 | `langgraph/skill/mounted` | Own LangGraph Agent service mounts the shared Skill and loads its mounted version | Published Skill |
+| 23 | `langgraph/skill/console_agent` | Own LangGraph Agent service serves repeated shared-Skill requests on one graph | Published Skill |
+| 24 | `langgraph/a2a/dynamic_skill` | Own LangGraph Agent service applies a dynamic mount of the shared Skill without restart | Published Skill |
+| 25 | `langgraph/a2a/agentcard` | Own Agent/MCP with the shared Skill; explicit card publication and cross-framework calls | Published Skill |
+| 26 | `agentscope/monitoring` | A2A/MCP v2 seven-metric cloud Push verification (default `mixed`, 8 series / 56 samples) | None |
+| 27 | `langgraph/monitoring` | A2A/MCP/RemoteGraph v2 seven-metric cloud Push verification (default `mixed`, 10 series / 70 samples) | None |
 
 Run the LangGraph group with
 `./run-e2e.sh --server <host>:8091 --only langgraph`, or select one case with
@@ -259,7 +269,7 @@ Each case starts its own providers.
 
 `agentscope/a2a/provider` and `agentscope/a2a/consumer` are subselectors of the
 `agentscope/a2a` group and are not duplicated as separate entries in the
-default 26-case list. Per-case documentation lives under
+default 27-case list. Per-case documentation lives under
 `integration/cases/<framework>/<case>/test.md`.
 
 ## Results and Logs
@@ -295,6 +305,10 @@ cloud-runs/<run-id>/
 │   └── push.mcp.metrics
 └── runtime-records/
 ```
+
+`fixtures-cleanup.log` is only created by the non-`--retain` automatic cleanup.
+With `--retain`, `manifest.json` records `fixtures.retained=true` and the shared
+fixtures remain until `cleanup.sh --force --delete-services` removes them.
 
 `run-e2e.sh` also creates `<run-id>-logs.tar.gz` and its checksum. Return the
 archive and import it locally:
@@ -448,20 +462,24 @@ Preview first, then run cleanup:
 Behavior of `cleanup.sh`:
 
 - Without `--delete-services`, it only stops locally recorded processes and
-  removes local `.logs` and `.runtime/processes`; remote services and instances
-  are not deleted, and monitoring runs are not scanned. Adding `--keep-logs`
-  stops processes and keeps logs.
+  removes local `.logs` and `.runtime/processes`; remote services, shared
+  fixtures and instances are not deleted, and monitoring runs are not scanned.
+  Adding `--keep-logs` stops processes and keeps logs.
 - With `--delete-services`, it re-checks the registry, management endpoint,
   namespace, service ID and instance list recorded for each service. Any
   identity mismatch or unrecorded instance causes that service to be skipped
   and reported as `Skipped service: ...`; it never deletes by name prefix.
+- It also deletes retained shared fixtures recorded in
+  `cloud-runs/<run-id>/fixtures.json`, after re-checking their ownership
+  metadata.
 - After regular E2E cleanup, `--delete-services` scans monitoring resources
   under `cloud-runs`, stops retained monitoring processes whose PID, creation
   time and command still match, and deletes owned Agent, MCP and LangGraph
   Remote services plus MCP Service Contracts.
-- `--dry-run` only prints the processes, directories and remote services that
-  would be handled in both scopes and changes nothing. `--force` only skips the
-  regular E2E interactive confirmation and does not bypass ownership checks.
+- `--dry-run` only prints the processes, directories, remote services and shared Skill
+  that would be handled across regular E2E, retained fixtures and monitoring,
+  and changes nothing. `--force` only skips the regular E2E interactive
+  confirmation and does not bypass ownership checks.
 - Cleanup does not delete the namespace, nor externally provided
   `POLARIS_SKILL_NAME`, `POLARIS_AGENT_SERVICE` or `POLARIS_MCP_SERVICE`.
 
@@ -473,11 +491,11 @@ the command again. Do not delete resources by bypassing ownership checks.
 
 ### Clean Fixtures and Cloud Run Artifacts
 
-Fixtures created by `run-e2e.sh` (Skill, mounted AI Agent service, MCP service,
-instances and Service Contract) are also outside the scope of
-`./cleanup.sh --delete-services`. They are deleted at the end of every run
-according to `fixtures.json`. If a run was killed before cleanup or automatic
-cleanup failed, remove only the fixtures recorded for that run:
+Normal non-retain runs delete fixtures created by `run-e2e.sh` at the end
+according to `fixtures.json`. With `--retain`,
+`./cleanup.sh --force --delete-services` also removes those retained fixtures.
+If a run was killed before cleanup or automatic cleanup failed, remove only the
+fixtures recorded for that run:
 
 ```bash
 ./fixtures.sh cleanup --state cloud-runs/<run-id>/fixtures.json

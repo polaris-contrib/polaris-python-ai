@@ -68,19 +68,19 @@ from examples.agentscope.mcp.agent import main as mcp_agent_demo
 from examples.agentscope.runtime import main as runtime_demo
 from examples.agentscope.runtime.multi_agent import main as runtime_multi_demo
 from examples.agentscope.skill.console_agent import main as skill_console_demo
+from examples.agentscope.skill.dynamic_agent import main as agentscope_dynamic_agent
 from examples.agentscope.skill.mounted import main as mounted_demo
 from examples.agentscope.skill.published import main as published_demo
 from examples.langgraph.a2a.consumer import main as langgraph_a2a_consumer
 from examples.langgraph.a2a.provider import main as langgraph_a2a_provider
 from examples.langgraph.mcp import main as langgraph_mcp
 from examples.langgraph.mcp.agent import main as langgraph_mcp_agent
-from examples.langgraph.skill.console_agent import main as langgraph_skill_console
-from examples.langgraph.skill.mounted import main as langgraph_mounted
-from examples.langgraph.skill.published import main as langgraph_published
+from examples.langgraph.skill.dynamic_agent import main as langgraph_dynamic_agent
 from integration.stub import RegistryStub, offline_registry
 from integration.support import (
     capture_owned_service_identity,
     e2e_namespace,
+    ensure_ai_agent_service,
     record_external_process,
     record_owned_instance,
     record_owned_service,
@@ -111,7 +111,7 @@ def required_environment(demo):
         raise ValueError("POLARIS_SERVER_ADDRESS is required for real-service verification")
     address = address.split(",", 1)[0].strip()
     token = os.getenv("POLARIS_E2E_SERVICE_TOKEN") or os.getenv("POLARIS_SERVICE_TOKEN", "")
-    if demo in ("mounted", "langgraph-mounted") and not os.getenv("POLARIS_AGENT_SERVICE"):
+    if demo == "mounted" and not os.getenv("POLARIS_AGENT_SERVICE"):
         raise ValueError("POLARIS_AGENT_SERVICE must identify a service with mounted Skills")
     if demo in ("mcp", "langgraph-mcp") and not os.getenv("POLARIS_MCP_SERVICE"):
         raise ValueError("POLARIS_MCP_SERVICE must identify an MCP Server")
@@ -140,6 +140,11 @@ def scenario_environment(address):
 def service_name(kind="a2a"):
     timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
     return f"agentscope-{kind}-{timestamp}"
+
+
+def langgraph_service_name(kind):
+    timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+    return f"langgraph-{kind}-{timestamp}"
 
 
 def registration_host(address, stub):
@@ -1440,9 +1445,19 @@ async def verify_skill_a2a(address, namespace, token, stub):
     return published
 
 
-async def verify_dynamic_skill_a2a(address, namespace, token, stub):
-    """Mount one Skill after registration and verify it takes effect without a restart."""
-    name = service_name("a2a-dynamic-skill") if stub is None else "offline-dynamic-skill-agent"
+async def _verify_dynamic_skill_agent(
+    address,
+    namespace,
+    token,
+    stub,
+    *,
+    framework,
+    name,
+    provider_runner,
+    provider_arguments=(),
+    label,
+):
+    """Start an empty mounted Agent service, then mount a Skill without restarting."""
     host = registration_host(address, stub)
     args = sdk_arguments(address, namespace)
     ownership = own_service(address, namespace, name) if stub is None else None
@@ -1462,12 +1477,17 @@ async def verify_dynamic_skill_a2a(address, namespace, token, stub):
             "description": "weather integration fixture",
             "version": skill_version,
         }
-        stub.mounted_services.discard(name)
+        with stub.lock:
+            stub.mounted_services.discard(name)
+            stub.revision += 1
+    if stub is None:
+        ensure_ai_agent_service(address, namespace, name, token)
+        capture_owned_service_identity(ownership, token)
     initial_counts = (
         (stub.count("register"), stub.count("deregister")) if stub is not None else (0, 0)
     )
     provider = asyncio.create_task(
-        provider_demo.main(
+        provider_runner(
             [
                 *args,
                 "--service",
@@ -1482,11 +1502,11 @@ async def verify_dynamic_skill_a2a(address, namespace, token, stub):
                 "1",
                 "--registration-port",
                 "1",
-                "--multi-interface",
-                "--skill-source",
-                "mounted",
                 "--skill-service",
                 name,
+                "--skill-refresh-interval",
+                "0.2",
+                *provider_arguments,
             ]
         )
     )
@@ -1522,6 +1542,12 @@ async def verify_dynamic_skill_a2a(address, namespace, token, stub):
         registration_port = instance.get_port()
         business_port = urlsplit(interfaces[0]["url"]).port
         assert business_port and business_port != registration_port
+        before_mount = await consumer.async_get_all_instances(request)
+        assert not [
+            item
+            for item in before_mount.get_extended_metadata()
+            if item.agent_skill is not None
+        ], "Agent service unexpectedly had a mounted Skill before mount"
 
         initial = await call_card_interface(
             card_payload,
@@ -1565,7 +1591,9 @@ async def verify_dynamic_skill_a2a(address, namespace, token, stub):
             ]
 
         replies = await eventually(mounted_reply, timeout=20, task=provider)
-        assert replies[1].startswith(f"{skill_name}\n\n")
+        assert replies[1]
+        if framework == "agentscope":
+            assert replies[1].startswith(f"{skill_name}\n\n")
         assert not provider.done(), "Provider exited while the dynamic Skill was applied"
 
         async def mounted_snapshot():
@@ -1604,7 +1632,7 @@ async def verify_dynamic_skill_a2a(address, namespace, token, stub):
         else:
             await asyncio.sleep(3.2)
             assert await registered(), "TTL 1 provider disappeared after dynamic mount"
-        await hold_for_cleanup("dynamic-skill A2A provider")
+        await hold_for_cleanup(label)
     finally:
         provider.cancel()
         try:
@@ -1645,6 +1673,7 @@ async def verify_dynamic_skill_a2a(address, namespace, token, stub):
         await asyncio.sleep(1.2)
         assert stub.count("heartbeat") == heartbeats, "Heartbeat continued after deregistration"
     return {
+        "framework": framework,
         "service": name,
         "instance_id": instance_id,
         "host": host,
@@ -1658,6 +1687,41 @@ async def verify_dynamic_skill_a2a(address, namespace, token, stub):
         "same_instance": True,
         "deregistered": True,
     }
+
+
+async def verify_dynamic_skill_a2a(address, namespace, token, stub):
+    """Verify AgentScope dynamic Skill mounting through the dedicated example."""
+    name = service_name("a2a-dynamic-skill") if stub is None else "offline-dynamic-skill-agent"
+    return await _verify_dynamic_skill_agent(
+        address,
+        namespace,
+        token,
+        stub,
+        framework="agentscope",
+        name=name,
+        provider_runner=agentscope_dynamic_agent.main,
+        provider_arguments=("--multi-interface",),
+        label="AgentScope dynamic Skill A2A provider",
+    )
+
+
+async def verify_langgraph_dynamic_skill_a2a(address, namespace, token, stub):
+    """Verify LangGraph dynamic Skill mounting through the dedicated example."""
+    name = (
+        langgraph_service_name("a2a-dynamic-skill")
+        if stub is None
+        else "offline-langgraph-dynamic-skill-agent"
+    )
+    return await _verify_dynamic_skill_agent(
+        address,
+        namespace,
+        token,
+        stub,
+        framework="langgraph",
+        name=name,
+        provider_runner=langgraph_dynamic_agent.main,
+        label="LangGraph dynamic Skill A2A provider",
+    )
 
 
 async def verify_skills(demo, address, namespace, stub):
@@ -2149,38 +2213,190 @@ async def verify_langgraph_mcp_agent(address, namespace, token, stub):
     return {"transports": results}
 
 
-async def verify_langgraph_skills(demo, address, namespace, stub):
-    args = sdk_arguments(address, namespace)
+async def verify_langgraph_skills(demo, address, namespace, token, stub):
+    """Create one independent LangGraph Agent service for each Skill scenario."""
+    kind = {
+        "langgraph-published": "skill-published",
+        "langgraph-mounted": "skill-mounted",
+        "langgraph-skill-console": "skill-console",
+    }[demo]
+    name = f"offline-{kind}" if stub is not None else langgraph_service_name(kind)
     if demo == "langgraph-mounted":
-        service = "mounted-agent" if stub is not None else os.environ["POLARIS_AGENT_SERVICE"]
-        result = await langgraph_mounted.main([*args, "--skill-service", service])
-        assert result["skills"]
-        if stub is not None:
-            assert result["skills"] == [{"name": "weather", "version": "mounted-v2"}]
-            assert not stub.count("list_skills")
-        return result
-
-    if stub is None:
-        skill, version = await real_skill_reference(address, namespace, entry=__file__)
+        if stub is None:
+            resource, version = await real_skill_resource(
+                address,
+                namespace,
+                entry=__file__,
+            )
+            skill = resource.name
+            mount = skill_mount(resource, version)
+        else:
+            skill, version, mount = "weather", "mounted-v2", None
     else:
-        skill, version = "weather", "published-v1"
-    runner = langgraph_published if demo == "langgraph-published" else langgraph_skill_console
-    result = await runner.main([
-        *args, "--skill-name", skill, "--skill-version", version,
-        "--message", "/skill-list", "--message", f"/skill {skill}",
-    ])
-    assert result["replies"][0] == skill
-    assert result["replies"][1]
+        if stub is None:
+            skill, version = await real_skill_reference(
+                address,
+                namespace,
+                entry=__file__,
+            )
+        else:
+            skill, version = "weather", "published-v1"
+        mount = None
+
+    host = registration_host(address, stub)
+    args = sdk_arguments(address, namespace)
+    ownership = own_service(address, namespace, name) if stub is None else None
+    if stub is None:
+        ensure_ai_agent_service(address, namespace, name, token)
+        capture_owned_service_identity(ownership, token)
+        if demo == "langgraph-mounted":
+            await asyncio.to_thread(
+                update_service_skill_mounts,
+                address,
+                namespace,
+                name,
+                [mount],
+                token,
+            )
+    elif demo == "langgraph-mounted":
+        with stub.lock:
+            stub.mounted_services.add(name)
+            stub.revision += 1
+
+    provider_args = [
+        *args,
+        "--service",
+        name,
+        "--service-token",
+        token,
+        "--host",
+        host,
+        "--port",
+        "0",
+        "--ttl",
+        "1",
+        "--registration-port",
+        "1",
+    ]
+    if demo == "langgraph-mounted":
+        provider_args += [
+            "--skill-source",
+            "mounted",
+            "--skill-service",
+            name,
+            "--skill-refresh-interval",
+            "0",
+        ]
+    else:
+        provider_args += [
+            "--skill-source",
+            "published",
+            "--skill-name",
+            skill,
+            "--skill-version",
+            version,
+        ]
+    messages = ["/skill-list", f"/skill {skill}"]
+    if demo == "langgraph-skill-console":
+        messages = messages * 2
+    initial_counts = (
+        (stub.count("register"), stub.count("deregister")) if stub is not None else (0, 0)
+    )
+    provider = asyncio.create_task(langgraph_a2a_provider.run(provider_args))
+    probe = None
+    instance_id = None
+    try:
+        probe = _common.context(
+            _common.parser("LangGraph Skill probe").parse_args(args),
+            component="langgraph-skill-probe",
+        )
+        consumer = ConsumerAPI(probe)
+        request = GetAllInstancesRequest(namespace=namespace, service=name, timeout=1000)
+
+        async def registered():
+            snapshot = await consumer.async_get_all_instances(request)
+            return next(
+                (
+                    item
+                    for item in snapshot.get_instances()
+                    if item.get_metadata().get("ai-agent-name") == name
+                    and item.is_healthy()
+                    and not item.is_isolated()
+                ),
+                None,
+            )
+
+        instance = await eventually(registered, task=provider)
+        instance_id = instance.get_id()
+        assert instance_id
+        if ownership is not None:
+            record_ownership(ownership, instance_id, token)
+        card_payload, interfaces = assert_instance_agent_card(instance, name, host)
+        assert len(interfaces) == 1
+        registration_port = instance.get_port()
+        business_port = urlsplit(interfaces[0]["url"]).port
+        assert business_port and business_port != registration_port
+        if demo in ("langgraph-published", "langgraph-skill-console"):
+            assert [item["id"] for item in card_payload.get("skills", [])] == [skill]
+
+        replies = [
+            await call_card_interface(card_payload, "JSONRPC", "1.0", message)
+            for message in messages
+        ]
+        expected_listings = [skill] * (len(messages) // 2)
+        assert replies[0::2] == expected_listings
+        assert all(replies[1::2])
+        if stub is not None:
+            assert replies[1::2] == ["Use references.txt for weather."] * (
+                len(messages) // 2
+            )
+        current = await registered()
+        assert current is not None and current.get_id() == instance_id
+        if stub is not None:
+
+            async def heartbeat_seen():
+                return stub.count("heartbeat") > 0
+
+            await eventually(heartbeat_seen, timeout=5, task=provider)
+        await hold_for_cleanup("LangGraph Skill Agent provider")
+    finally:
+        provider.cancel()
+        try:
+            with contextlib.suppress(asyncio.CancelledError):
+                await provider
+            if probe is not None and instance_id is not None:
+
+                async def deregistered():
+                    snapshot = await ConsumerAPI(probe).async_get_all_instances(
+                        GetAllInstancesRequest(namespace=namespace, service=name, timeout=1000),
+                    )
+                    return all(item.get_id() != instance_id for item in snapshot.get_instances())
+
+                await eventually(deregistered)
+        finally:
+            if probe is not None:
+                await asyncio.to_thread(probe.destroy)
     if stub is not None:
-        assert result["replies"][1] == "Use references.txt for weather."
-    return result
+        assert stub.count("register") - initial_counts[0] == 1
+        assert stub.count("deregister") - initial_counts[1] == 1
+        assert not stub.instances
+        if demo == "langgraph-mounted":
+            assert not stub.count("list_skills")
+    return {
+        "service": name,
+        "instance_id": instance_id,
+        "host": host,
+        "skills": [{"name": skill, "version": version}],
+        "replies": replies,
+        "deregistered": True,
+    }
 
 
 async def verify_langgraph_agentcard(address, namespace, token, stub):
     """Exercise dynamic Skills, same-instance card updates and cross-framework A2A."""
     args = sdk_arguments(address, namespace)
-    name = service_name("langgraph-agentcard")
-    mcp_name = service_name("langgraph-agentcard-mcp")
+    name = langgraph_service_name("a2a-agentcard")
+    mcp_name = langgraph_service_name("a2a-agentcard-mcp")
     host = registration_host(address, stub)
     ownership = own_service(address, namespace, name) if stub is None else None
     mcp_ownership = own_service(address, namespace, mcp_name) if stub is None else None
@@ -2372,7 +2588,11 @@ async def verify(demo, real):
                     if demo == "langgraph-mcp-agent"
                     else await verify_langgraph_agentcard(address, namespace, token, stub)
                     if demo == "langgraph-agentcard"
-                    else await verify_langgraph_skills(demo, address, namespace, stub)
+                    else await verify_langgraph_dynamic_skill_a2a(
+                        address, namespace, token, stub,
+                    )
+                    if demo == "langgraph-dynamic-skill-a2a"
+                    else await verify_langgraph_skills(demo, address, namespace, token, stub)
                     if demo.startswith("langgraph-")
                     else await verify_skills(demo, address, namespace, stub)
                 )
@@ -2402,12 +2622,13 @@ async def verify(demo, real):
         "auto-discovery": ("base", "a2a"),
         "langgraph-auto-discovery": ("a2a",),
         "langgraph-a2a": ("a2a",),
+        "langgraph-dynamic-skill-a2a": ("a2a", "skill"),
         "langgraph-remote-graph": ("langgraph",),
         "langgraph-mcp": ("mcp",),
         "langgraph-mcp-agent": ("mcp",),
-        "langgraph-published": ("skill",),
-        "langgraph-mounted": ("skill",),
-        "langgraph-skill-console": ("skill",),
+        "langgraph-published": ("a2a", "skill"),
+        "langgraph-mounted": ("a2a", "skill"),
+        "langgraph-skill-console": ("a2a", "skill"),
         "langgraph-agentcard": ("a2a", "skill", "mcp"),
     }[demo]
     ai_logs = assert_ai_logs(*expected_ai_categories)
@@ -2449,6 +2670,7 @@ def main():
             "langgraph-mounted",
             "langgraph-skill-console",
             "langgraph-agentcard",
+            "langgraph-dynamic-skill-a2a",
         ),
         required=True,
     )

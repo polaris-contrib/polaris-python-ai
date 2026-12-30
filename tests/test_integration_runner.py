@@ -51,6 +51,7 @@ def test_default_case_registry_matches_runner_and_cloud_manifest_order():
         "langgraph/skill/published",
         "langgraph/skill/mounted",
         "langgraph/skill/console_agent",
+        "langgraph/a2a/dynamic_skill",
         "langgraph/a2a/agentcard",
     ]
     assert DEFAULT_CLOUD_CASES == DEFAULT_E2E_CASES + ("agentscope/monitoring", "langgraph/monitoring")
@@ -198,7 +199,7 @@ def test_runner_detaches_when_retained_child_reports_ready(example_tree):
                 pass
 
 
-def test_e2e_group_retain_is_rejected(example_tree, monkeypatch, capsys):
+def test_e2e_group_retain_retains_every_expanded_case(example_tree, monkeypatch):
     called = []
 
     def run(directory, *args, **kwargs):
@@ -222,11 +223,8 @@ def test_e2e_group_retain_is_rejected(example_tree, monkeypatch, capsys):
                 "--retain",
             ],
         )
-        with pytest.raises(SystemExit) as error:
-            manager.main()
-        assert error.value.code == 2
-        assert "--retain requires exactly one E2E case" in capsys.readouterr().err
-        assert called == []
+        assert manager.main() == 0
+        assert called == [(target, True) for target in manager.GROUPS[framework]]
 
 
 def test_e2e_single_case_retain_is_accepted(example_tree, monkeypatch):
@@ -253,6 +251,69 @@ def test_e2e_single_case_retain_is_accepted(example_tree, monkeypatch):
     )
     assert manager.main() == 0
     assert called == [("agentscope/a2a/provider", True)]
+
+
+def test_e2e_group_retain_keeps_each_case_alive_until_cleanup(example_tree, monkeypatch):
+    root = example_tree
+    fake_entry = root.parents[1] / "fake_scenarios.py"
+    fake_entry.write_text(
+        "import json, os, pathlib, time\n"
+        "import psutil\n"
+        "pathlib.Path(os.environ['POLARIS_E2E_RETAIN_READY_FILE']).write_text(\n"
+        "    json.dumps({'ready': True}), encoding='utf-8',\n"
+        ")\n"
+        "process = psutil.Process()\n"
+        "case = pathlib.Path(os.environ['POLARIS_DEMO_DIRECTORY'])\n"
+        "record = case / '.runtime' / 'processes' / f'{process.pid}.json'\n"
+        "record.parent.mkdir(parents=True, exist_ok=True)\n"
+        "record.write_text(json.dumps({\n"
+        "    'pid': process.pid, 'created': process.create_time(),\n"
+        "    'command': process.cmdline(),\n"
+        "    'entry': str((case / 'scenarios.py').resolve()),\n"
+        "}), encoding='utf-8')\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(manager, "CASES_SCRIPT", fake_entry)
+    monkeypatch.setattr(manager, "track_process", lambda *args: None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "manage",
+            "--directory",
+            str(root),
+            "verify-e2e",
+            "--only",
+            "agentscope/skill/published,agentscope/skill/mounted",
+            "--retain",
+        ],
+    )
+    pids = []
+    try:
+        assert manager.main() == 0
+        for case in ("agentscope/skill/published", "agentscope/skill/mounted"):
+            (run,) = (root / case / ".logs").iterdir()
+            result = json.loads((run / "result.json").read_text(encoding="utf-8"))
+            assert result["retained"] is True
+            process = psutil.Process(result["pid"])
+            assert process.is_running()
+            pids.append(result["pid"])
+        assert len(set(pids)) == 2
+
+        manager.cleanup(
+            root,
+            SimpleNamespace(force=True, dry_run=False, keep_logs=True, delete_services=False),
+        )
+        for pid in pids:
+            with pytest.raises(psutil.NoSuchProcess):
+                psutil.Process(pid)
+    finally:
+        for pid in pids:
+            try:
+                psutil.Process(pid).kill()
+            except psutil.NoSuchProcess:
+                pass
 
 
 def test_e2e_namespace_defaults_to_dedicated_namespace(monkeypatch):
@@ -426,6 +487,46 @@ def test_cleanup_terminates_recorded_retained_process(example_tree):
         if process.poll() is None:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_cleanup_deletes_recorded_case_skill_with_delete_services(example_tree, monkeypatch):
+    from integration.cloud import fixtures as cloud_fixtures
+
+    directory = example_tree / "agentscope/skill/published"
+    state_dir = directory / ".runtime" / "skills"
+    state_dir.mkdir(parents=True)
+    state = state_dir / "skill-state.json"
+    state.write_text(
+        json.dumps({
+            "server": "registry:8091",
+            "namespace": "polaris-python-ai-integration",
+            "console": "http://registry:8090",
+            "fixture_id": "skill-fixture-1",
+            "created": {"skill": {"name": "case-skill", "version": "1.0.0"}},
+        }),
+        encoding="utf-8",
+    )
+    calls = []
+
+    def cleanup_skill(console, namespace, record, fixture_id):
+        calls.append((console.address, namespace, record, fixture_id))
+        return []
+
+    monkeypatch.setattr(cloud_fixtures, "cleanup_skill", cleanup_skill)
+    manager.cleanup(
+        example_tree,
+        SimpleNamespace(force=True, dry_run=False, keep_logs=False, delete_services=True),
+    )
+
+    assert calls == [
+        (
+            "http://registry:8090",
+            "polaris-python-ai-integration",
+            {"name": "case-skill"},
+            "skill-fixture-1",
+        )
+    ]
+    assert not state.exists()
 
 
 def test_verification_tee_preserves_standard_stream_methods():
@@ -622,6 +723,49 @@ def test_service_skill_mount_update_uses_management_put(monkeypatch):
                     },
                 }
             ],
+        }
+    ]
+
+
+def test_ensure_ai_agent_service_creates_typed_service(monkeypatch):
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return json.dumps({"code": 200000, "responses": [{"code": 200000}]}).encode()
+
+    captured = {}
+
+    def urlopen(request, *args, **kwargs):
+        captured["url"] = request.full_url
+        captured["method"] = request.get_method()
+        captured["headers"] = {key.lower(): value for key, value in request.header_items()}
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return Response()
+
+    monkeypatch.delenv("POLARIS_CONSOLE_ADDRESS", raising=False)
+    monkeypatch.setattr(support.urllib.request, "urlopen", urlopen)
+
+    support.ensure_ai_agent_service(
+        "registry:8091",
+        "polaris-python-ai-integration",
+        "langgraph-skill-published",
+        "service-token",
+    )
+
+    assert captured["url"] == "http://registry:8090/naming/v1/services"
+    assert captured["method"] == "POST"
+    assert captured["headers"]["content-type"] == "application/json"
+    assert captured["headers"]["x-polaris-token"] == "service-token"
+    assert captured["body"] == [
+        {
+            "namespace": "polaris-python-ai-integration",
+            "name": "langgraph-skill-published",
+            "service_type": "SERVICE_TYPE_AI_AGENT",
         }
     ]
 

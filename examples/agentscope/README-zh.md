@@ -20,6 +20,7 @@
 - `a2a/state_resume`：持久化并恢复 `A2AAgentState`。
 - `mcp/agent`：启动自包含 MCP Server，注册到 Polaris 并真实调用 Tool。
 - `skill/console_agent`：带动态 Skill 刷新的交互式 Agent。
+- `skill/dynamic_agent`：以 mounted 模式运行 A2A Agent，服务挂载变更无需重启。
 - `runtime/multi_agent`：一个 Runtime 创建两个隔离 Agent，共享 Skill 快照。
 - `agent_service`：提供 `/health` 和 `/chat` 的精简 FastAPI Agent 服务。
 

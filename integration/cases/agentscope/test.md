@@ -101,7 +101,9 @@ Polaris、Skill 服务、Pushgateway 及前置 MCP/挂载服务由外部环境�
 真实验证传入 `--retain` 时，带服务的用例会保留 Provider/Server 进程并登记 PID，
 直到 cleanup 停止；标准 A2A Provider 使用独立多协议进程，其他同进程 Provider/
 Server 由保留的验证进程承载，MCP Agent 使用独立 `--serve-only` 进程。
-`--retain` 只接受一个具体用例，框架或父分组会在启动用例前被拒绝。
+`--retain` 支持单个用例、分组或全量选择，分组会为每个成功用例分别保留进程。
+AgentScope 的 Skill 用例复用运行前发布的共享 Skill fixture；`--retain` 时共享
+fixture 保留到 cleanup，普通运行结束时按 `fixtures.json` 自动删除。
 
 ## 注册服务与实例
 

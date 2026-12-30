@@ -39,6 +39,7 @@ DEFAULT_E2E_CASES = (
     "langgraph/skill/published",
     "langgraph/skill/mounted",
     "langgraph/skill/console_agent",
+    "langgraph/a2a/dynamic_skill",
     "langgraph/a2a/agentcard",
 )
 
