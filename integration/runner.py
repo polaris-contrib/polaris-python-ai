@@ -438,6 +438,7 @@ def _run_retained_process(directory, entry, arguments, action, timeout):
     interrupted = None
     code = None
     retained = False
+    retained_pid = process.pid
 
     def stop_tree(force=False):
         if os.name == "nt":
@@ -477,6 +478,9 @@ def _run_retained_process(directory, entry, arguments, action, timeout):
                 except (OSError, json.JSONDecodeError):
                     payload = None
                 if isinstance(payload, dict) and process.poll() is None:
+                    reported_pid = payload.get("pid")
+                    if isinstance(reported_pid, int) and reported_pid > 0:
+                        retained_pid = reported_pid
                     retained = True
                     code = 0
                     break
@@ -516,9 +520,9 @@ def _run_retained_process(directory, entry, arguments, action, timeout):
         "retained": retained,
     }
     if retained:
-        result["pid"] = process.pid
+        result["pid"] = retained_pid
     (run / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    suffix = f" (retained pid {process.pid})" if retained else ""
+    suffix = f" (retained pid {retained_pid})" if retained else ""
     print(
         f"{'PASS' if code == 0 and not timed_out and not interrupted else 'FAIL'} {directory.relative_to(CASES_ROOT)}{suffix}",
         flush=True,

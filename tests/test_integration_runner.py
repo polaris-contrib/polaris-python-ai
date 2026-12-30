@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -259,10 +260,10 @@ def test_e2e_group_retain_keeps_each_case_alive_until_cleanup(example_tree, monk
     fake_entry.write_text(
         "import json, os, pathlib, time\n"
         "import psutil\n"
-        "pathlib.Path(os.environ['POLARIS_E2E_RETAIN_READY_FILE']).write_text(\n"
-        "    json.dumps({'ready': True}), encoding='utf-8',\n"
-        ")\n"
         "process = psutil.Process()\n"
+        "pathlib.Path(os.environ['POLARIS_E2E_RETAIN_READY_FILE']).write_text(\n"
+        "    json.dumps({'pid': process.pid, 'ready': True}), encoding='utf-8',\n"
+        ")\n"
         "case = pathlib.Path(os.environ['POLARIS_DEMO_DIRECTORY'])\n"
         "record = case / '.runtime' / 'processes' / f'{process.pid}.json'\n"
         "record.parent.mkdir(parents=True, exist_ok=True)\n"
@@ -306,8 +307,19 @@ def test_e2e_group_retain_keeps_each_case_alive_until_cleanup(example_tree, monk
             SimpleNamespace(force=True, dry_run=False, keep_logs=True, delete_services=False),
         )
         for pid in pids:
-            with pytest.raises(psutil.NoSuchProcess):
-                psutil.Process(pid)
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    process = psutil.Process(pid)
+                    if not process.is_running():
+                        break
+                except psutil.NoSuchProcess:
+                    break
+                if time.monotonic() >= deadline:
+                    pytest.fail(f"retained process {pid} is still running after cleanup")
+                time.sleep(0.05)
+        for case in ("agentscope/skill/published", "agentscope/skill/mounted"):
+            assert not list((root / case / ".runtime" / "processes").glob("*.json"))
     finally:
         for pid in pids:
             try:
