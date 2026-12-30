@@ -94,10 +94,11 @@ Consumer、State Resume、A2A Skill、A2A Dynamic Skill。它们按顺序各启�
 但不在默认分组中增加两次运行。
 
 离线使用进程内 RegistryStub；真实 Polaris、Skill 服务和 Pushgateway 不由
-case 启动。状态恢复两次创建客户端，不启动第二个 OS 进程。结束时取消 Provider
-任务、关闭监听器和 SDK Context，不保留业务进程。唯一例外是
-`--only agentscope/a2a/provider --retain`：Provider 作为独立进程登记到
-`.runtime/processes`，验证进程退出后继续运行，由 cleanup 停止。
+case 启动。状态恢复两次创建客户端，不启动第二个 OS 进程。默认结束时取消 Provider
+任务、关闭监听器和 SDK Context，不保留业务进程。使用 `--retain` 时，标准 A2A
+Provider 作为独立进程登记到 `.runtime/processes`，验证进程退出后继续运行，
+由 cleanup 停止。`--retain` 支持单个用例或分组，分组会为每个成功用例分别保留
+完整验证进程，所有进程由一次 cleanup 统一停止。
 
 ## 注册服务与实例
 
@@ -122,7 +123,8 @@ JSONRPC 0.3 `/a2a/legacy` 和 HTTP+JSON 1.0 `/rest` 三个 interface，
 mounted 两轮，每轮只有 1 个实例，前一轮先反注册。其他 case 使用上述带时间戳
 名字，但均只写本地 Stub。真实静态 Skill case 读取已有资源，不创建挂载服务或
 Skill；Dynamic Skill case 只给本次自建服务动态写入挂载记录。
-所有自建实例反注册后，真实服务对象仍可能保留。
+默认验证结束时或 retained 进程被 cleanup 停止后，所有自建实例反注册，
+真实服务对象仍可能保留。
 
 ## 访问与验证链路
 

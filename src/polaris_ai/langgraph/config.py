@@ -68,6 +68,21 @@ class PolarisLangGraphDiscoveryConfig:
 
 
 @dataclass(frozen=True)
+class PolarisLangGraphA2AAutoDiscoveryConfig:
+    """Opt in to catalog search and bound remote Agent delegation."""
+
+    enabled: bool = False
+    max_candidates: int = 10
+    max_hops: int = 3
+
+    def __post_init__(self):
+        if type(self.max_candidates) is not int or not 1 <= self.max_candidates <= 10:
+            raise ValueError("max_candidates must be in 1..10")
+        if type(self.max_hops) is not int or not 1 <= self.max_hops <= 5:
+            raise ValueError("max_hops must be in 1..5")
+
+
+@dataclass(frozen=True)
 class PolarisLangGraphConfig:
     """Code-first settings for registration, discovery, and RemoteGraph calls."""
 
@@ -89,6 +104,9 @@ class PolarisLangGraphConfig:
     )
     discovery: PolarisLangGraphDiscoveryConfig = field(
         default_factory=PolarisLangGraphDiscoveryConfig,
+    )
+    a2a_auto_discovery: PolarisLangGraphA2AAutoDiscoveryConfig = field(
+        default_factory=PolarisLangGraphA2AAutoDiscoveryConfig,
     )
 
     @classmethod
@@ -112,6 +130,7 @@ class PolarisLangGraphConfig:
         ) or _list_env(
             value("POLARIS_AI_LANGGRAPH_ADDRESSES", "POLARIS_SERVER_ADDRESSES")
         ) or _list_env(value("POLARIS_AI_ADDRESS", "POLARIS_SERVER_ADDRESS"))
+        auto_discovery = "POLARIS_AI_LANGGRAPH_A2A_AUTO_DISCOVERY_"
         return cls(
             enabled=_bool_env(env.get("POLARIS_AI_LANGGRAPH_ENABLED", ""), default=True),
             namespace=(
@@ -155,6 +174,19 @@ class PolarisLangGraphConfig:
                     value("POLARIS_AI_LANGGRAPH_DISCOVERY_TIMEOUT"),
                     "POLARIS_AI_LANGGRAPH_DISCOVERY_TIMEOUT",
                     0,
+                ),
+            ),
+            a2a_auto_discovery=PolarisLangGraphA2AAutoDiscoveryConfig(
+                enabled=_bool_env(value(f"{auto_discovery}ENABLED"), default=False),
+                max_candidates=_int_env(
+                    value(f"{auto_discovery}MAX_CANDIDATES"),
+                    f"{auto_discovery}MAX_CANDIDATES",
+                    10,
+                ),
+                max_hops=_int_env(
+                    value(f"{auto_discovery}MAX_HOPS"),
+                    f"{auto_discovery}MAX_HOPS",
+                    3,
                 ),
             ),
         )

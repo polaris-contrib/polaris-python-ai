@@ -17,4 +17,4 @@ python -m examples.agentscope.a2a.consumer.main --address <host>:8091 --service 
 保持各自的粘性实例。
 `make build` 生成 `bin`；`make package` 生成带共享脚手架的
 `.build/consumer.tar.gz`；`make clean` 清理构建产物。
-日志和备份按运行保留；验证条件见 [test.md](/integration/cases/agentscope/a2a/consumer/test.md)。
+日志和备份按运行保留；验证条件见 [test.md](../../../../integration/cases/agentscope/a2a/consumer/test.md)。

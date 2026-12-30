@@ -664,11 +664,32 @@ LangGraph 适配位于单一 `polaris-python-ai` 包中，通过
 `graph_factory`、`reporter`、`caller_service`、`labels`；调用入口为
 `invoke`、`ainvoke`、`stream` 和 `astream`。
 
+### LangGraph MCP、Skill 和 A2A Provider
+
+| 入口 | 用法 |
+| --- | --- |
+| `PolarisLangGraphMCPClient(polaris, service, ...)` | 安装 `[langgraph,langgraph-mcp]`，通过已注册服务实例发现 Streamable HTTP 或 SSE。 `contract_type` 应匹配上报的契约身份，默认为服务名。 `timeout`、`close_timeout` 和 `idle_timeout` 使用秒。通过 `from_stdio` 可调用本地 MCP 子进程。 |
+| `PolarisLangGraphSkillLoader(polaris, ...)` | 安装 `[langgraph,langgraph-skill]`。传 `names`／`version` 选择已发布的 Skill，或传 `service_name` 从 Agent 服务读取挂载。 `refresh_interval` 默认 30 秒。图运行期间通过 `async with loader.snapshot()` 持有快照。 |
+| `PolarisLangGraphTools` | 把 `loader.tools` 等本地工具以及本轮 Context 的 `mcp_tools` 同时交给模型和工具节点。启用 A2A 自动发现时传入对应的 `PolarisLangGraphAutoDiscovery`，并把它创建的原始 `TurnContext` 传给图。 |
+| `create_langgraph_a2a_app(graph, card, ...)` | 安装 `[langgraph,a2a]` 与 `a2a-sdk[http-server]`。支持 JSONRPC 1.0、JSONRPC 0.3 兼容与 HTTP+JSON 1.0。使用 `build_agent_card(streaming=False, ...)` 配置标准卡片字段，从真实监听接口生成 URL。 |
+
+MCP 服务标注只读的工具默认可调用。可用 `allow_tools` 显式授权原始工具名，
+或用 `authorize_tool(name, arguments)` 接入应用的授权与确认。服务契约禁用优先。
+MCP 和 Skill 适配器借用 `PolarisLangGraphContext`，应在该 Context 关闭前完成图调用
+并退出适配器。使用持久化图时，可在 `checkpointer=False` 的子图中读取和消费 Skill 正文。
+
+应用可将 `PolarisA2AServerRegistration` 绑定到 `app.state.registration`。
+`async_update_card(card)` 以同实例身份提交新卡，公开 GET 在发现确认后返回新内容。
+`visibility_pending` 可以用同一张卡重新调用以核对发现结果。`outcome_unknown` 表示
+服务端写入仍未确认，当前注册会保留最近确认的公开卡并暂停后续覆盖。
+应用将鉴权扩展卡与 `authorize_extended` 一起传入 Provider。
+[LangGraph Provider 示例](../examples/langgraph/a2a/provider/README-zh.md)
+
 ## 14. 功能边界
 
 当前支持：
 
-- AgentScope Skill 已发布和挂载读取。
+- AgentScope 和 LangGraph Skill 已发布和挂载读取。
 - Skill Toolkit、动态刷新和快照降级。
 - A2A 注册、心跳、发现、AgentCard、黏性路由和重试。
 - MCP 发现、契约过滤、ClientPool watch、客户端重建。

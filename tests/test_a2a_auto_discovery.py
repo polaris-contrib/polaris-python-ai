@@ -21,15 +21,17 @@ import functools
 import httpx
 import pytest
 from polaris.pkg.model.agent_discovery import (
-    AgentServiceSummary,
     AgentServicesSnapshot,
+    AgentServiceSummary,
 )
 from polaris.pkg.model.error import ErrorCode, SDKError, ServerCode
+from polaris.pkg.model.service import ServiceInstances
 from polarismesh_specification.api.v1.service_manage import (
     response_pb2,
     service_pb2,
 )
 
+from polaris_ai.a2a._card import prepare_agent_card
 from polaris_ai.a2a.auto_discovery import (
     STATUS_AUTH_REQUIRED,
     STATUS_CANDIDATE_EXPIRED,
@@ -50,10 +52,9 @@ from polaris_ai.a2a.auto_discovery import (
     InvocationResult,
     PolarisAutoDiscovery,
     StaticAgentTarget,
-    rank_services,
     normalize_catalog_services,
+    rank_services,
 )
-from polaris_ai.a2a._card import prepare_agent_card
 from polaris_ai.a2a.chain import (
     CHAIN_ID_HEADER,
     HOP_COUNT_HEADER,
@@ -63,12 +64,9 @@ from polaris_ai.a2a.chain import (
     A2AChainMiddleware,
     ChainHeaderError,
     ChainHopLimitError,
-    chain_context,
-    get_chain_context,
     parse_chain_headers,
 )
 from polaris_ai.a2a.resolver import ResolvedAgentCard
-from polaris.pkg.model.service import ServiceInstances
 
 
 def async_test(func):
@@ -719,7 +717,6 @@ def test_http_invoker_uses_single_send_bounded_response_and_chain_headers(monkey
             interface=interface,
         )
         invoker = HttpClientA2AInvoker()
-        admission = type("Admission", (), {})()
 
         class Gate:
             deadline = None
@@ -871,3 +868,127 @@ async def test_run_credential_changes_and_deadline():
     run.deadline = time.monotonic() - 1
     result = await ctrl.discover(run, "billing")
     assert result.to_output()["reason"] == "discovery_unavailable"
+
+
+def test_rank_skips_runs_only_services_before_top_k():
+    services = normalize_catalog_services(snapshot(
+        ("orders", {"ai-agent-protocols": "langgraph"}),
+        ("orders-dual", {"ai-agent-protocols": " LangGraph , A2A "}),
+        ("orders-legacy", {}),
+    ))
+    ranked = rank_services(services, "ns", "orders", 2)
+    assert {item.name for item in ranked} == {"orders-dual", "orders-legacy"}
+
+
+@async_test
+async def test_dynamic_discovery_skips_runs_only_replicas():
+    native = instance_message(instance_id="native")
+    del native.metadata["ai-agent-card"]
+    del native.metadata["ai-a2a-version"]
+    api = FakeDiscoveryAPI(
+        [snapshot(("billing-refunds", {}))],
+        instances=[instances_response(instances=[native, instance_message(instance_id="dual")])],
+    )
+    ctrl, _, invoker = controller(api=api)
+    run = run_for(ctrl)
+    found = await ctrl.discover(run, "billing refunds")
+    result = await ctrl.invoke(run, found.candidates[0].candidate_id, "help with billing refunds")
+    assert result.status == STATUS_COMPLETED
+    assert invoker.sent[0][1].instance_id == "dual"
+
+
+@pytest.mark.parametrize("binding, streaming, operation", [
+    ("JSONRPC", False, "SendMessage"),
+    ("JSONRPC", True, "SendStreamingMessage"),
+    ("HTTP+JSON", False, "SendMessage"),
+    ("HTTP+JSON", True, "SendStreamingMessage"),
+])
+def test_invoker_records_one_actual_send_with_registered_instance(monkeypatch, binding, streaming, operation):
+    from polaris.pkg.model.service import InstanceType, RetStatus
+
+    from examples.agentscope.a2a.provider.server import create_server
+    from polaris_ai.a2a.resolver import select_interface
+    from tests.test_mcp import FakeReporter
+
+    async def check():
+        app, card = create_server("echo", "http://127.0.0.1:8080/", multi_protocol=True)
+        prepared = prepare_agent_card(card)
+        prepared.card.capabilities.streaming = streaming
+        resolved = ResolvedAgentCard(
+            instance_id="instance", host=prepared.host, port=1, version=card.version,
+            card=prepared.card, card_json=prepared.payload, a2a_version=prepared.a2a_version,
+            interface=select_interface(prepared.card, prepared.a2a_version, binding),
+        )
+        requests = []
+
+        async def record(scope, receive, send):
+            requests.append(scope["method"])
+            await app(scope, receive, send)
+
+        monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda: httpx.ASGITransport(app=record))
+        reporter = FakeReporter()
+        result = await HttpClientA2AInvoker(reporter=reporter).send_static(
+            resolved, "hello", A2AChainContext("chain-1", 0, 3),
+        )
+        assert result.status == STATUS_COMPLETED
+        (report,) = reporter.calls
+        assert requests == ["POST"]
+        assert report["instance_type"] == InstanceType.A2A
+        assert report["port"] == 1 and report["host"] == "127.0.0.1"
+        assert report["method"] == operation
+        assert report["http_status"] == 200 and report["ret_status"] == RetStatus.RetSuccess
+        assert report["delay_ns"] > 0
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("failure, code", [("read_timeout", 0), ("cancel", 0), ("http", 503)])
+def test_invoker_reports_failures_and_closes_transport(monkeypatch, failure, code):
+    from polaris.pkg.model.service import RetStatus
+
+    from tests.test_mcp import FakeReporter
+
+    async def check():
+        entered = asyncio.Event()
+
+        class Transport(httpx.AsyncBaseTransport):
+            closed = False
+
+            async def handle_async_request(self, request):
+                entered.set()
+                if failure == "read_timeout":
+                    raise httpx.ReadTimeout("read deadline", request=request)
+                if failure == "cancel":
+                    await asyncio.Future()
+                return httpx.Response(503, json={"detail": "unavailable"})
+
+            async def aclose(self):
+                self.closed = True
+
+        transport = Transport()
+        monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda: transport)
+        prepared = prepare_agent_card(card_dict("echo"))
+        resolved = ResolvedAgentCard(
+            instance_id="instance", host=prepared.host, port=1, version=prepared.card.version,
+            card=prepared.card, card_json=prepared.payload, a2a_version=prepared.a2a_version,
+            interface=prepared.card.supported_interfaces[0],
+        )
+        reporter = FakeReporter()
+        invoker = HttpClientA2AInvoker(reporter=reporter)
+        send = asyncio.create_task(invoker.send_static(resolved, "hello", A2AChainContext("chain-1", 0, 3)))
+        if failure == "cancel":
+            await entered.wait()
+            send.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await send
+        else:
+            assert (await send).status == STATUS_INVOCATION_FAILED
+        assert transport.closed
+        (report,) = reporter.calls
+        assert report["http_status"] == code
+        assert report["ret_status"] == {
+            "read_timeout": RetStatus.RetTimeout, "cancel": RetStatus.RetUnknown,
+            "http": RetStatus.RetFail,
+        }[failure]
+
+    asyncio.run(check())

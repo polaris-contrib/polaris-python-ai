@@ -27,22 +27,30 @@ PYTHON_REQUEST="${CLOUD_PYTHON:-}"
 RUN_ID=""
 RUNS_ROOT="${CLOUD_RUNS_DIR:-${ROOT}/cloud-runs}"
 CREATE_ARCHIVE=true
+RETAIN=false
 EXTRA_ARGS=()
 
 usage() {
     cat <<EOF
 Usage: $0 --server HOST:8091 [options] [-- extra verify_e2e args]
 
-By default, run all registered AgentScope E2E cases and
-agentscope/monitoring in cloud Push mode.
+By default, run all registered E2E cases and
+agentscope/monitoring and langgraph/monitoring in cloud Push mode.
 
 Options:
   --server ADDRESS       Polaris registry address; default: POLARIS_SERVER_ADDRESS
   --namespace NS         E2E namespace; default: ${NAMESPACE}
   --only LIST            Comma-separated cases or groups (examples:
-                         agentscope/a2a-auto-discovery, agentscope/monitoring)
+                         agentscope/a2a-auto-discovery,
+                         langgraph/a2a, langgraph/remote_graph,
+                         langgraph/a2a-auto-discovery, langgraph/a2a/agentcard,
+                         langgraph/mcp, langgraph/skill, agentscope/monitoring,
+                         langgraph/monitoring)
                          default: all registered cases
   --all                  Run every registered case and prepare fixtures (default)
+  --retain               Keep E2E provider/server and monitoring provider
+                         processes and owned monitoring resources for every
+                         selected case or group running until cleanup
   --pushgateway-address URL
                          Pushgateway base URL for monitoring Push; default:
                          POLARIS_PUSHGATEWAY_ADDRESS or http://<server-host>:9091
@@ -62,9 +70,11 @@ Credentials are read only from environment variables:
   POLARIS_TOKEN, POLARIS_SERVICE_TOKEN, POLARIS_E2E_SERVICE_TOKEN
 
 Pre-set POLARIS_SKILL_NAME, POLARIS_AGENT_SERVICE and POLARIS_MCP_SERVICE are
-reused and never deleted. Fixtures created by this script are removed after the
-verification. The script does not delete retained processes or unrelated remote
-services.
+reused and never deleted. Fixtures created by this script are removed after
+normal verification. With --retain they remain published with the retained
+processes until ./cleanup.sh --force --delete-services removes them.
+--retain is forwarded to verify_e2e.sh and run-monitoring-e2e.sh. The script
+does not delete retained processes or unrelated remote services.
 EOF
 }
 
@@ -90,6 +100,10 @@ while [[ $# -gt 0 ]]; do
         --all)
             ALL=true
             ONLY=""
+            shift
+            ;;
+        --retain)
+            RETAIN=true
             shift
             ;;
         --pushgateway-address)
@@ -164,9 +178,13 @@ fi
 E2E_ONLY=""
 RUN_E2E=true
 RUN_MONITORING=true
+MONITOR_AGENTSCOPE=true
+MONITOR_LANGGRAPH=true
 if [[ "$ALL" == false ]]; then
     RUN_E2E=false
     RUN_MONITORING=false
+    MONITOR_AGENTSCOPE=false
+    MONITOR_LANGGRAPH=false
     e2e_items=()
     IFS=',' read -r -a selection_items <<< "$ONLY"
     for item in "${selection_items[@]}"; do
@@ -174,12 +192,19 @@ if [[ "$ALL" == false ]]; then
         token="${token%"${token##*[![:space:]]}"}"
         [[ -n "$token" ]] || continue
         case "$token" in
-            agentscope/monitoring)
+            agentscope/monitoring|agentscope)
                 RUN_MONITORING=true
+                MONITOR_AGENTSCOPE=true
+                if [[ "$token" == agentscope ]]; then
+                    e2e_items+=("$token")
+                fi
                 ;;
-            agentscope)
+            langgraph/monitoring|langgraph)
                 RUN_MONITORING=true
-                e2e_items+=("$token")
+                MONITOR_LANGGRAPH=true
+                if [[ "$token" == langgraph ]]; then
+                    e2e_items+=("$token")
+                fi
                 ;;
             *)
                 e2e_items+=("$token")
@@ -200,7 +225,10 @@ selection_needs_fixtures() {
     local item=""
     local IFS=','
     for item in $selection; do
-        case "${item// /}" in
+        case "$item" in
+            langgraph|langgraph/a2a|langgraph/a2a/agentcard|langgraph/a2a/dynamic_skill|langgraph/mcp|langgraph/skill|langgraph/skill/*)
+                return 0
+                ;;
             agentscope|agentscope/a2a|agentscope/a2a/skill|agentscope/a2a/dynamic_skill|agentscope/mcp|agentscope/runtime|agentscope/runtime/multi_agent|agentscope/skill|agentscope/skill/published|agentscope/skill/mounted|agentscope/skill/console_agent|agentscope/agent_service)
                 return 0
                 ;;
@@ -210,7 +238,7 @@ selection_needs_fixtures() {
 }
 
 if [[ -z "$PREPARE_FIXTURES" ]]; then
-    if [[ "$ALL" == true ]] || selection_needs_fixtures "$ONLY"; then
+    if [[ "$ALL" == true ]] || selection_needs_fixtures "$E2E_ONLY"; then
         PREPARE_FIXTURES=true
     else
         PREPARE_FIXTURES=false
@@ -227,6 +255,31 @@ PYTHON_BIN="$(cloud_find_python "$PYTHON_REQUEST" "$TARGET_PYTHON" "$BUNDLED")" 
     cloud_die "Python >=3.12 is required"
 }
 cloud_prepare_runtime "$ROOT" "$PYTHON_BIN" "$TARGET_PYTHON"
+if [[ "$ALL" == true || "$MONITOR_LANGGRAPH" == true || "$E2E_ONLY" == *langgraph* ]]; then
+    "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph' ||
+        cloud_die "runtime does not contain the LangGraph integration"
+fi
+if [[ "$ALL" == true || ",${E2E_ONLY}," == *",langgraph,"* || \
+      ",${E2E_ONLY}," == *",langgraph/a2a-auto-discovery,"* ]]; then
+    "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph._auto_discovery_tools' ||
+        cloud_die "runtime does not contain the LangGraph A2A auto-discovery tools"
+fi
+
+if [[ "$ALL" == true || ",${E2E_ONLY}," == *",langgraph,"* ||
+      ",${E2E_ONLY}," == *",langgraph/a2a,"* || "$E2E_ONLY" == *langgraph/a2a/agentcard* ]]; then
+    "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph.a2a' ||
+        cloud_die "runtime does not contain the LangGraph A2A provider"
+fi
+if [[ "$ALL" == true || ",${E2E_ONLY}," == *",langgraph,"* || "$E2E_ONLY" == *langgraph/mcp* ||
+      ",${E2E_ONLY}," == *",langgraph/a2a,"* || "$E2E_ONLY" == *langgraph/a2a/agentcard* ]]; then
+    "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph.mcp' ||
+        cloud_die "runtime does not contain the LangGraph MCP integration"
+fi
+if [[ "$ALL" == true || ",${E2E_ONLY}," == *",langgraph,"* || "$E2E_ONLY" == *langgraph/skill* ||
+      ",${E2E_ONLY}," == *",langgraph/a2a,"* || "$E2E_ONLY" == *langgraph/a2a/agentcard* ]]; then
+    "$POLARIS_PYTHON" -c 'import polaris_ai.langgraph.skill' ||
+        cloud_die "runtime does not contain the LangGraph Skill integration"
+fi
 
 if [[ "$RUN_MONITORING" == true && -z "$PUSHGATEWAY" ]]; then
     PUSHGATEWAY="$(cloud_derive_pushgateway_address "$SERVER" "$PYTHON_BIN")" ||
@@ -249,12 +302,18 @@ FIXTURES_STATE="${RUN_DIR}/fixtures.json"
 FIXTURES_ENV="${RUN_DIR}/fixtures.env"
 FIXTURES_PREPARED=false
 FIXTURES_CLEANED=false
+FIXTURES_RETAINED=false
 FIXTURES_CLEANUP_EXIT_CODE=""
 
 cleanup_fixtures() {
     [[ -f "$FIXTURES_STATE" ]] || return 0
     [[ "$FIXTURES_CLEANED" == false ]] || return 0
     FIXTURES_CLEANED=true
+    if [[ "$RETAIN" == true && "$FIXTURES_PREPARED" == true ]]; then
+        FIXTURES_RETAINED=true
+        log "Retaining auto-prepared E2E fixtures in ${FIXTURES_STATE}; run ./cleanup.sh --force --delete-services to remove them."
+        return 0
+    fi
     local log_file="${RUN_DIR}/fixtures-cleanup.log"
     local code=0
     "$PYTHON_BIN" "$FIXTURES_SCRIPT" cleanup \
@@ -350,6 +409,7 @@ fi
     echo "pushgateway=${PUSHGATEWAY}"
     echo "run_e2e=${RUN_E2E}"
     echo "run_monitoring=${RUN_MONITORING}"
+    echo "retain=${RETAIN}"
     echo "timeout=${TIMEOUT}"
     echo "runtime_bundled=${BUNDLED}"
     echo "prepare_fixtures=${PREPARE_FIXTURES}"
@@ -366,7 +426,7 @@ fi
 
 PACKAGE_NAME="$(basename "$ROOT")"
 export RUN_DIR RUN_ID SERVER NAMESPACE ONLY TIMEOUT PACKAGE_NAME STARTED_AT ROOT
-export PREPARE_FIXTURES FIXTURE_TIMEOUT PUSHGATEWAY RUN_E2E RUN_MONITORING
+export PREPARE_FIXTURES FIXTURE_TIMEOUT PUSHGATEWAY RUN_E2E RUN_MONITORING RETAIN
 "$PYTHON_BIN" - "$RUN_DIR" <<'PY'
 import json
 import os
@@ -403,6 +463,7 @@ manifest = {
     "pushgateway": os.environ["PUSHGATEWAY"],
     "run_e2e": os.environ["RUN_E2E"] == "true",
     "monitoring": os.environ["RUN_MONITORING"] == "true",
+    "retain": os.environ["RETAIN"] == "true",
     "timeout": os.environ["TIMEOUT"],
     "started_at": os.environ["STARTED_AT"],
     "prepare_fixtures": os.environ["PREPARE_FIXTURES"] == "true",
@@ -430,6 +491,9 @@ if [[ "$PREPARE_OK" == true ]]; then
         if [[ -n "$TIMEOUT" ]]; then
             COMMAND+=(--timeout "$TIMEOUT")
         fi
+        if [[ "$RETAIN" == true ]]; then
+            COMMAND+=(--retain)
+        fi
         if [[ -n "${EXTRA_ARGS[0]+x}" ]]; then
             COMMAND+=("${EXTRA_ARGS[@]}")
         fi
@@ -442,7 +506,15 @@ if [[ "$PREPARE_OK" == true ]]; then
             EXIT_CODE="$E2E_EXIT_CODE"
         fi
     fi
-    if [[ "$RUN_MONITORING" == true ]]; then
+    monitoring_frameworks=()
+    if [[ "$MONITOR_AGENTSCOPE" == true ]]; then
+        monitoring_frameworks+=(agentscope)
+    fi
+    if [[ "$MONITOR_LANGGRAPH" == true ]]; then
+        monitoring_frameworks+=(langgraph)
+    fi
+    for framework in "${monitoring_frameworks[@]+"${monitoring_frameworks[@]}"}"; do
+        monitoring_run_id="monitoring-${framework}"
         MONITORING_COMMAND=(
             "${ROOT}/integration/cloud/run-monitoring-e2e.sh"
             --server "$SERVER"
@@ -451,12 +523,16 @@ if [[ "$PREPARE_OK" == true ]]; then
             --mode push
             --python "$PYTHON_BIN"
             --runs-root "$RUN_DIR"
-            --run-id monitoring
-            --ownership-id "${RUN_ID}-monitoring"
+            --framework "$framework"
+            --run-id "$monitoring_run_id"
+            --ownership-id "${monitoring_run_id}-${RUN_ID}"
             --no-archive
         )
         if [[ -n "$TIMEOUT" ]]; then
             MONITORING_COMMAND+=(--timeout "$TIMEOUT")
+        fi
+        if [[ "$RETAIN" == true ]]; then
+            MONITORING_COMMAND+=(--retain)
         fi
         set +e
         "${MONITORING_COMMAND[@]}" 2>&1 | tee -a "$RUN_LOG"
@@ -465,7 +541,7 @@ if [[ "$PREPARE_OK" == true ]]; then
         if [[ "$MONITORING_EXIT_CODE" -ne 0 && "$EXIT_CODE" -eq 0 ]]; then
             EXIT_CODE="$MONITORING_EXIT_CODE"
         fi
-    fi
+    done
 else
     log "Skipping verification because fixture preparation failed."
 fi
@@ -473,7 +549,7 @@ fi
 cleanup_fixtures
 
 FINISHED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-export EXIT_CODE FINISHED_AT FIXTURES_PREPARED FIXTURES_CLEANUP_EXIT_CODE
+export EXIT_CODE FINISHED_AT FIXTURES_PREPARED FIXTURES_RETAINED FIXTURES_CLEANUP_EXIT_CODE
 "$PYTHON_BIN" - "$RUN_DIR" <<'PY'
 import json
 import os
@@ -497,6 +573,7 @@ if fixtures_path.is_file():
             "external": list(fixtures.get("external") or []),
             "effective_env": dict(fixtures.get("effective_env") or {}),
             "cleanup_errors": list((fixtures.get("cleanup") or {}).get("errors") or []),
+            "retained": os.environ["FIXTURES_RETAINED"] == "true",
         }
 if os.environ.get("FIXTURES_CLEANUP_EXIT_CODE"):
     manifest["fixtures_cleanup_exit_code"] = int(os.environ["FIXTURES_CLEANUP_EXIT_CODE"])

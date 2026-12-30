@@ -33,7 +33,8 @@ Pushgateway 不由脚本拉起，离线使用同进程 Stub。
 同一时刻只有 1 个。published 从 Stub 读取 `weather`；mounted 为同名服务
 模拟挂载 `weather@mounted-v2`，不另注册挂载服务的实例。
 真实只读取已有 Skill 或挂载服务，不创建、发布或删除它们；Consumer/Probe
-不注册。结束反注册自建实例，服务对象可能保留。
+不注册。默认验证结束反注册自建实例，真实 `--retain` 保留 Provider 进程直到
+cleanup。服务对象可能保留。
 
 ## 访问与验证链路
 

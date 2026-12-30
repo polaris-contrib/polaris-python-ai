@@ -17,4 +17,4 @@ interface hosts and instance version. The callable endpoint comes from the
 AgentCard, not the registration identity port.
 `make build` creates `bin`; `make package` creates `.build/consumer.tar.gz`
 with shared helpers; `make clean` removes build products. Logs and backups
-are kept per run. See [test.md](/integration/cases/agentscope/a2a/consumer/test.md) and the parent documentation.
+are kept per run. See [test.md](../../../../integration/cases/agentscope/a2a/consumer/test.md) and the parent documentation.

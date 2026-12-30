@@ -14,6 +14,7 @@
 # specific language governing permissions and limitations under the License.
 
 import asyncio
+import gc
 import io
 import shutil
 import stat
@@ -116,11 +117,11 @@ class SkillTests(IsolatedAsyncioTestCase):
         self.download()
         self.download(version="v2")
         loader = self.loader()
-        with patch("polaris_ai.agentscope.skill.time.monotonic", return_value=10):
+        with patch("polaris_ai._skill.time.monotonic", return_value=10):
             first = (await loader.list_skills())[0]
-        with patch("polaris_ai.agentscope.skill.time.monotonic", return_value=39):
+        with patch("polaris_ai._skill.time.monotonic", return_value=39):
             self.assertIs(first, (await loader.list_skills())[0])
-        with patch("polaris_ai.agentscope.skill.time.monotonic", return_value=40):
+        with patch("polaris_ai._skill.time.monotonic", return_value=40):
             self.assertIsNot(first, (await loader.list_skills())[0])
 
     async def test_configured_names_skip_list_and_active_key_is_distinct(self):
@@ -136,12 +137,14 @@ class SkillTests(IsolatedAsyncioTestCase):
         self.engine.downloads[("weather", "")] = SkillDownloadResponse(
             version="v1",
             content_type="application/zip",
-            data=skill_zip(markdown=(
+            data=skill_zip(root="weather/", markdown=(
                 "---\nname: weather\ndescription: version-v1\n---\nUse weather.txt.\n"
             )),
         )
-        loader = self.loader(names=["weather"], refresh_interval=0)
+        loader = self.loader(names=["weather"], refresh_interval=0, max_skills=1)
         first = (await loader.list_skills())[0]
+        first_directory = Path(first.dir)
+        first_install = first_directory.parent
         self.assertEqual("version-v1", first.description)
 
         self.engine.downloads[("weather", "")] = SkillDownloadResponse(
@@ -154,10 +157,76 @@ class SkillTests(IsolatedAsyncioTestCase):
         second = (await loader.list_skills())[0]
         self.assertIsNot(first, second)
         self.assertEqual("version-v2", second.description)
+        self.assertEqual([("weather", "v2")], list(loader._cache))
+        self.assertEqual([("weather", "v2")], list(loader._install_meta))
+        self.assertTrue(first_directory.exists())
+        del first
+        gc.collect()
+        self.assertFalse(first_install.exists())
         downloads = [request for method, request in self.engine.skill_calls
                      if method == "download_skill"]
         self.assertEqual(2, len(downloads))
         self.assertEqual(["", ""], [request.version for request in downloads])
+
+    async def test_version_change_prunes_old_install_after_last_reference(self):
+        self.engine.pages = [
+            SkillListResponse(1, self.resources("weather")),
+            SkillListResponse(
+                1,
+                [SkillResource(name="weather", version_info=SkillVersionInfo(active_version="v2"))],
+            ),
+        ]
+        self.download()
+        self.download(version="v2")
+        loader = self.loader(refresh_interval=0)
+
+        first = (await loader.list_skills())[0]
+        first_directory = Path(first.dir)
+        second = (await loader.list_skills())[0]
+
+        self.assertIsNot(first, second)
+        self.assertEqual([("weather", "v2")], list(loader._cache))
+        self.assertTrue(first_directory.exists())
+        del first
+        gc.collect()
+        self.assertFalse(first_directory.exists())
+
+    async def test_same_version_refresh_removes_replaced_install(self):
+        self.download()
+        loader = self.loader(names=["weather"], version="v1", cache_max_age=5)
+        first = (await loader.list_skills())[0]
+        first_directory = Path(first.dir)
+        self.download(version="v1", data=skill_zip(markdown=(
+            "---\nname: weather\ndescription: refreshed\n---\nUse weather.txt.\n"
+        )))
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 6):
+            second = (await loader.list_skills())[0]
+
+        self.assertIsNot(first, second)
+        self.assertEqual("refreshed", second.description)
+        del first
+        gc.collect()
+        self.assertFalse(first_directory.exists())
+
+    async def test_explicit_versions_keep_a_bounded_lru_cache(self):
+        loader = self.loader(max_skills=2)
+        for version in ("v1", "v2", "v3"):
+            self.download(version=version)
+
+        first = await loader.async_get_skill("weather", version="v1")
+        first_directory = Path(first.dir)
+        second = await loader.async_get_skill("weather", version="v2")
+        third = await loader.async_get_skill("weather", version="v3")
+
+        self.assertEqual(
+            [("weather", "v2"), ("weather", "v3")],
+            list(loader._cache),
+        )
+        self.assertIs(second, await loader.async_get_skill("weather", version="v2"))
+        del first
+        gc.collect()
+        self.assertFalse(first_directory.exists())
+        self.assertIs(third, loader._cache[("weather", "v3")])
 
     async def test_mounted_names_parse_first_colon_and_keep_first_version(self):
         self.engine.snapshot = snapshot(mounts=[
@@ -239,12 +308,12 @@ class SkillTests(IsolatedAsyncioTestCase):
         loader = self.loader(names=["weather"], version="v1", cache_max_age=10)
         first = (await loader.list_skills())[0]
         self.engine.downloads[("weather", "v1")] = RuntimeError("offline")
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 11):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 11):
             self.assertIs(first, (await loader.list_skills())[0])
         self.download(version="v1", data=skill_zip(markdown=(
             "---\nname: weather\ndescription: refreshed\n---\nUse weather.txt.\n"
         )))
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 12):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 12):
             second = (await loader.list_skills())[0]
         self.assertIsNot(first, second)
         self.assertEqual("refreshed", second.description)
@@ -266,7 +335,7 @@ class SkillTests(IsolatedAsyncioTestCase):
                 "---\nname: weather\ndescription: refreshed\n---\nUse weather.txt.\n"
             )),
         )
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 6):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 6):
             second = (await loader.list_skills())[0]
         self.assertIsNot(first, second)
         self.assertEqual("refreshed", second.description)
@@ -281,7 +350,7 @@ class SkillTests(IsolatedAsyncioTestCase):
         )
         loader = self.loader(names=["weather"], cache_max_age=5, failure_threshold=0)
         first = (await loader.list_skills())[0]
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 6):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 6):
             for data in (b"not a ZIP file", b""):
                 self.engine.downloads[("weather", "")] = SkillDownloadResponse(
                     version="v1", content_type="application/zip", data=data,
@@ -297,13 +366,13 @@ class SkillTests(IsolatedAsyncioTestCase):
         first = (await loader.list_skills())[0]
 
         self.engine.downloads[("weather", "")] = RuntimeError("download offline")
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 6):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 6):
             self.assertIs(first, (await loader.list_skills())[0])
 
         self.engine.downloads[("weather", "")] = SkillDownloadResponse(
             version="v2", content_type="application/zip", data=b"not a ZIP file",
         )
-        with patch("polaris_ai.agentscope.skill.time.time", return_value=time.time() + 7):
+        with patch("polaris_ai._skill.time.time", return_value=time.time() + 7):
             self.assertIs(first, (await loader.list_skills())[0])
 
     async def test_fixed_version_failure_does_not_fallback_to_active(self):
@@ -450,7 +519,7 @@ class SkillTests(IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             await loader.async_get_skill("weather")
         self.download()
-        with patch("polaris_ai.agentscope.skill._MAX_ARCHIVE_BYTES", 10):
+        with patch("polaris_ai._skill._MAX_ARCHIVE_BYTES", 10):
             with self.assertRaisesRegex(ValueError, "limit"):
                 await loader.async_get_skill("weather")
 

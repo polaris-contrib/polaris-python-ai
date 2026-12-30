@@ -89,8 +89,8 @@ verification.log、console.log 和 SDK 分类日志。所有 Context 都验证�
 
 ## 进程与组件
 
-`--only agentscope` 与默认全量运行一样，按顺序运行 15 个 case。
-15 个默认 case 的完整列表、每个 case 的验证摘要和详细说明链接见
+`--only agentscope` 按顺序运行 15 个 AgentScope case。
+15 个 AgentScope case 的完整列表、每个 case 的验证摘要和详细说明链接见
 [总说明的用例总览](../../test.md)。
 `runner.py` 每次只启动一个 `scenarios.py` 验证子进程；Provider、Consumer、
 Probe、Uvicorn 与本地 Agent 都在该子进程内。A2A、MCP Agent 和 Agent Service
@@ -98,8 +98,12 @@ Probe、Uvicorn 与本地 Agent 都在该子进程内。A2A、MCP Agent 和 Agen
 
 Polaris、Skill 服务、Pushgateway 及前置 MCP/挂载服务由外部环境提供，
 不会自动启动。验证结束关闭自建监听器、客户端及 SDK Context，不保留业务进程。
-唯一例外是 A2A Provider 的 `--retain` 模式：Provider 作为独立进程登记 PID，
-验证进程退出后继续心跳，等待 cleanup 停止。
+真实验证传入 `--retain` 时，带服务的用例会保留 Provider/Server 进程并登记 PID，
+直到 cleanup 停止；标准 A2A Provider 使用独立多协议进程，其他同进程 Provider/
+Server 由保留的验证进程承载，MCP Agent 使用独立 `--serve-only` 进程。
+`--retain` 支持单个用例、分组或全量选择，分组会为每个成功用例分别保留进程。
+AgentScope 的 Skill 用例复用运行前发布的共享 Skill fixture；`--retain` 时共享
+fixture 保留到 cleanup，普通运行结束时按 `fixtures.json` 自动删除。
 
 ## 注册服务与实例
 
@@ -122,7 +126,8 @@ A2A 自动搜索另注册 `billing-refunds-auto-*` 与 `order-status-auto-*` 两
 
 因此默认全量成功时共 10 个自建服务、每个 1 个实例。纯 Skill/Runtime 不注册，
 MCP 解析只读 `POLARIS_MCP_SERVICE`，挂载 Skill 只读 `POLARIS_AGENT_SERVICE`
-及已发布资源。离线注册仅存在于各自 Stub。结束时反注册自建实例，但真实服务
+及已发布资源。离线注册仅存在于各自 Stub。默认结束时反注册自建实例；真实验证
+传入 `--retain` 时，实例和心跳保留到 cleanup 停止进程后再反注册。真实服务
 对象可能保留，外部资源不删除。
 
 ## 访问与验证链路

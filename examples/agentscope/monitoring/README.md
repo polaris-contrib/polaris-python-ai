@@ -8,6 +8,12 @@ Server, registers both in Polaris, and serves deterministic success, slow,
 HTTP 403, HTTP 503, and HTTP 200 MCP Tool Error behavior. `caller.py` uses one
 Polaris SDK Context with real `PolarisA2AAgent`, `PolarisMCPResolver`, and the
 MCP pool, exporting the Core SDK's v2 seven-metric Prometheus output.
+The same Provider is also used by
+[`examples/langgraph/monitoring/caller.py`](../../langgraph/monitoring/caller.py):
+the LangGraph caller exercises static non-streaming and streaming A2A
+(`SendMessage` / `SendStreamingMessage`), MCP tools, and native RemoteGraph
+through real `StateGraph`/`ToolNode`, adding `langgraph.invoke` and
+`langgraph.stream` without requiring an AI Agent catalog snapshot.
 
 ## Scenarios
 
@@ -19,6 +25,10 @@ MCP pool, exporting the Core SDK's v2 seven-metric Prometheus output.
   MCP `search` HTTP 403 and 503 calls, and an HTTP 200 `lookup` Tool Error.
   This yields 8 series and 56 samples.
 
+The LangGraph caller shares these A2A/MCP calls and adds the two native Runs
+methods: `success` yields 6 series / 42 samples and `mixed` yields 10 series /
+70 samples.
+
 Agent metrics use `callee_instance_type="agent"` and an empty `callee_tool`;
 MCP metrics keep `callee_method="tools/call"` and the actual Tool name in
 `callee_tool`. The seven metrics are `upstream_rq_total`,
@@ -26,7 +36,8 @@ MCP metrics keep `callee_method="tools/call"` and the actual Tool name in
 `upstream_rq_timeout` (total duration in milliseconds),
 `upstream_rq_max_timeout`, and `upstream_rq_min_timeout`.
 
-Only the caller enables the stat reporter. Pull mode exposes
+The Provider leaves the stat reporter disabled; the AgentScope and LangGraph
+callers enable v2 reporting. Pull mode exposes
 `/metrics` on `127.0.0.1:<ephemeral-port>` and keeps the SDK alive until the
 runner scrapes and verifies the exported window. Push mode flushes sealed
 Agent and MCP v2 batches while destroying the SDK Context.
@@ -40,6 +51,10 @@ POLARIS_SERVER_ADDRESS=<host>:8091 \
 POLARIS_SERVER_ADDRESS=<host>:8091 \
 POLARIS_PUSHGATEWAY_ADDRESS=http://<pushgateway>:9091 \
   ./integration/monitoring/run-local.sh --mode push
+
+# LangGraph caller; add --retain to keep Provider/Caller until cleanup
+POLARIS_SERVER_ADDRESS=<host>:8091 \
+  ./integration/monitoring/run-local.sh --framework langgraph --retain
 ```
 
 Manual processes:

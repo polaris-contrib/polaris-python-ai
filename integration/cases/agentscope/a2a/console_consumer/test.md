@@ -30,6 +30,7 @@ Provider 注册 → Probe 校验实例和卡片 → PolarisA2AResolver 发现 �
 进程内调用，不注册独立 weather/calculate 服务，也不依赖外部模型 API。
 
 验证通过 `--message` 运行非交互路径，不覆盖终端 `launch_console`。结束取消
-Provider、等待实例消失、关闭 Context；真实服务对象可保留。产物包含
+Provider、等待实例消失、关闭 Context；真实 `--retain` 保留 Provider 进程直到
+cleanup。真实服务对象可保留。产物包含
 `console.log`、`verification.log`、`result.json` 和 AI a2a 分类日志。
 详见 [Streaming Provider 用例](../streaming_provider/test.md)。

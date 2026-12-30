@@ -1313,7 +1313,7 @@ class MCPTests(IsolatedAsyncioTestCase):
 
     async def test_native_connection_closed_error_retires_the_replica(self):
         from mcp.shared.exceptions import MCPError
-        from mcp_types import CONNECTION_CLOSED
+        from mcp.types import CONNECTION_CLOSED
 
         class ClosedTool(FakeTool):
             async def call(self, **kwargs):

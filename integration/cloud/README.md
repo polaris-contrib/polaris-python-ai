@@ -2,23 +2,26 @@
 
 [中文](README-zh.md)
 
-These scripts package the local SDK, examples, and integration verification into
-a self-contained bundle for a cloud test host. The bundle supports two
-independent suites:
+These scripts package the current checkouts of the SDKs, examples, and
+integration verification into a self-contained bundle for a cloud test host.
+The bundle supports two independent suites:
 
-- `run-e2e.sh`: unified cloud entrypoint. By default it runs every AgentScope
-  E2E case plus `agentscope/monitoring` in cloud Push mode.
+- `run-e2e.sh`: unified cloud entrypoint. By default it runs all 25 E2E cases
+  (including ten LangGraph cases) plus `agentscope/monitoring` and
+  `langgraph/monitoring` in cloud Push mode.
 - `run-monitoring-e2e.sh`: A2A/MCP v2 call monitoring in Push mode registers
   deterministic Agent and MCP endpoints, forwards batches through a loopback
   relay to the Pushgateway, and verifies HTTP 200/202 acceptance plus all seven
   metrics.
 
-The package does not deploy Polaris Server. The target test environment must
-already support AI Agent catalog queries, token-filtered visibility, and
-one-shot instance discovery. Unsupported servers fail explicitly instead of
-falling back to the offline stub.
+The package does not deploy Polaris Server. Auto-discovery E2E cases require
+AI Agent catalog queries, token-filtered visibility, and one-shot instance
+discovery. Monitoring and basic RemoteGraph calls only need instance
+AgentCards, MCP Service Contracts, and native Runs instances. Unsupported
+catalog servers fail auto-discovery explicitly instead of falling back to the
+offline stub.
 
-For the complete cloud test procedure, default 16-case selection, fixture
+For the complete cloud test procedure, default 27-case selection, fixture
 lifecycle, pass criteria, and recovery steps, see `integration/cloud/test.md`
 (Chinese) inside the repository and the extracted deployment package. This
 README focuses on packaging, upload, run options, resource cleanup, and log
@@ -79,8 +82,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
 ./run-e2e.sh --server <polaris-host>:8091
 ```
 
-The default selection is every registered case: all 15 AgentScope E2E cases
-plus `agentscope/monitoring` in Push mode. Monitoring uses
+The default selection includes 25 E2E cases (15 AgentScope and 10 LangGraph)
+plus `agentscope/monitoring` and `langgraph/monitoring` in Push mode. Monitoring uses
 `http://<polaris-host>:9091` by default; override it with
 `--pushgateway-address` or `POLARIS_PUSHGATEWAY_ADDRESS`. Use `--only` for a
 comma-separated list or `--all` for the same full selection:
@@ -94,7 +97,7 @@ comma-separated list or `--all` for the same full selection:
 # Monitoring only (Push mode, default mixed scenario)
 ./run-e2e.sh \
   --server <polaris-host>:8091 \
-  --only agentscope/monitoring \
+  --only langgraph/monitoring \
   --pushgateway-address http://<pushgateway>:9091
 
 # Explicit --all is equivalent to the default full run
@@ -102,7 +105,32 @@ comma-separated list or `--all` for the same full selection:
   --server <polaris-host>:8091 \
   --namespace polaris-python-integration \
   --all
+
+# Retain one E2E case and its monitoring resources
+./run-e2e.sh --server <polaris-host>:8091 \
+  --only agentscope/a2a/provider,agentscope/monitoring --retain
+
+# Retain the whole LangGraph E2E group and its monitoring resources
+./run-e2e.sh --server <polaris-host>:8091 \
+  --only langgraph --retain
 ```
+
+`--retain` is forwarded to both phases. The E2E phase keeps its Provider/Server
+processes running, and the monitoring phase keeps its Provider processes and
+owned remote services and MCP Service Contracts until cleanup. `--retain`
+supports a single case, comma-separated cases, framework or parent groups and
+`--all`. Groups expand to multiple cases; every successful case that starts a
+service retains its own live verifier process with its SDK contexts, threads
+and connections, recorded under that case's `.runtime/processes`. With
+`--retain`, automatically prepared shared fixtures, including the shared
+published Skill reused by LangGraph Skill, dynamic-mount, AgentCard and
+AgentScope cases, are also kept, so mounts remain valid and visible in Skill
+Management. Stop
+the E2E processes and clean both E2E and monitoring resources with
+`./cleanup.sh --force --delete-services`. Use
+`./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` when only one monitoring
+run should be cleaned. External Skill, Agent or MCP resources can still be
+supplied through the environment variables with `--no-prepare-fixtures`.
 
 The default full run, `--all`, or `--only` selecting a case that needs Skill or
 MCP resources (`agentscope/mcp`, `agentscope/skill`, `agentscope/runtime`,
@@ -122,8 +150,9 @@ The fixture Skill name and version are exported as `POLARIS_SKILL_NAME` and
 `POLARIS_SKILL_VERSION`. Names include a UTC timestamp and random suffix and
 carry `polaris.python.ai.e2e.owner` and `fixture_id` ownership metadata. The
 created resources are recorded in `cloud-runs/<run-id>/fixtures.json` and are
-deleted after verification, including when verification fails. A failed
-prepare skips verification and cleans up whatever was already created.
+deleted after verification, including when verification fails. With `--retain`
+they remain until explicit cleanup instead. A failed prepare skips verification
+and cleans up whatever was already created.
 
 Pre-set fixtures are reused and never deleted:
 
@@ -173,6 +202,9 @@ Useful options:
   --timeout 120 --runs-root /data/monitoring-runs
 ```
 
+- Use `./run-e2e.sh --only langgraph/monitoring --server '<host>:8091'` to select LangGraph only.
+  The standalone entrypoint takes `--framework langgraph`. Counts are 10 series / 70 samples
+  for `mixed` and 6 series / 42 samples for `success`.
 - `mixed` is the default and yields 8 series / 56 samples, covering Agent
   `SendMessage`, `SendStreamingMessage`, MCP `search`/`lookup`, HTTP 403/503,
   and an HTTP 200 Tool Error.
@@ -182,7 +214,7 @@ Useful options:
   Pushgateway. The batch succeeds when the gateway returns HTTP 200/202; a
   non-empty `X-Polaris-Metrics-Accepted-Batch-ID` must match the request batch ID.
 - The runner creates and deletes run-owned `AI_AGENT` and `MCP_SERVER` services
-  plus the MCP Service Contract. With `--keep-remote`, use
+  plus the MCP Service Contract. With `--keep-remote` or `--retain`, use
   `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` to remove only owned
   resources; see
   [Clean Monitoring Verification Resources](#clean-monitoring-verification-resources).
@@ -192,8 +224,8 @@ Useful options:
 
 ## Test Cases
 
-By default, `./run-e2e.sh` (and explicit `--all`) runs the following 15 real
-Polaris E2E cases in order, followed by the `agentscope/monitoring` Push case.
+By default, `./run-e2e.sh` (and explicit `--all`) runs the following 25 real
+Polaris E2E cases in order, followed by both frameworks' monitoring Push cases.
 Each E2E case runs in its own subprocess with `--real`. See the case overview
 in [integration/test.md](../test.md) and the linked `test.md` for full
 assertions and resource details.
@@ -215,12 +247,30 @@ assertions and resource details.
 | 13 | `agentscope/skill/mounted` | Load a mounted Skill from AI Agent service extended metadata | `POLARIS_AGENT_SERVICE` |
 | 14 | `agentscope/skill/console_agent` | Console Agent loads a Skill and answers `/skill-list` and `/skill <name>` | Published Skill |
 | 15 | `agentscope/agent_service` | Agent Service `/health`, multi-session `/chat` and deregistration | Published Skill |
-| 16 | `agentscope/monitoring` | A2A/MCP v2 seven-metric cloud Push verification (default `mixed`, 8 series / 56 samples) | None |
+| 16 | `langgraph/a2a` | LangGraph A2A Provider/Consumer known-service registration, AgentCard discovery and invocation | None |
+| 17 | `langgraph/a2a-auto-discovery` | Static A2A calls and dynamic candidate selection across AgentScope and LangGraph Providers | None |
+| 18 | `langgraph/remote_graph` | Graph registration, healthy discovery, native `RemoteGraph` invocation and metric ownership without an AI Agent catalog snapshot | None |
+| 19 | `langgraph/mcp` | MCP discovery, contract lookup, and disabled-Tool verification (strict offline assertion) | MCP fixture |
+| 20 | `langgraph/mcp/agent` | Native graph calls an MCP server | None |
+| 21 | `langgraph/skill/published` | Own LangGraph Agent service loads the shared published Skill over A2A | Published Skill |
+| 22 | `langgraph/skill/mounted` | Own LangGraph Agent service mounts the shared Skill and loads its mounted version | Published Skill |
+| 23 | `langgraph/skill/console_agent` | Own LangGraph Agent service serves repeated shared-Skill requests on one graph | Published Skill |
+| 24 | `langgraph/a2a/dynamic_skill` | Own LangGraph Agent service applies a dynamic mount of the shared Skill without restart | Published Skill |
+| 25 | `langgraph/a2a/agentcard` | Own Agent/MCP with the shared Skill; explicit card publication and cross-framework calls | Published Skill |
+| 26 | `agentscope/monitoring` | A2A/MCP v2 seven-metric cloud Push verification (default `mixed`, 8 series / 56 samples) | None |
+| 27 | `langgraph/monitoring` | A2A/MCP/RemoteGraph v2 seven-metric cloud Push verification (default `mixed`, 10 series / 70 samples) | None |
+
+Run the LangGraph group with
+`./run-e2e.sh --server <host>:8091 --only langgraph`, or select one case with
+`--only langgraph/a2a`, `--only langgraph/a2a-auto-discovery`, or
+`--only langgraph/remote_graph` or `--only langgraph/monitoring`.
+Each case starts its own providers.
+[LangGraph verification](../cases/langgraph/test.md)
 
 `agentscope/a2a/provider` and `agentscope/a2a/consumer` are subselectors of the
 `agentscope/a2a` group and are not duplicated as separate entries in the
-default 16-case list. Per-case documentation lives under
-`integration/cases/agentscope/<case>/test.md`.
+default 27-case list. Per-case documentation lives under
+`integration/cases/<framework>/<case>/test.md`.
 
 ## Results and Logs
 
@@ -240,7 +290,8 @@ cloud-runs/<run-id>/
 ├── fixtures-sdk/
 ├── logs/
 │   └── agentscope/a2a-auto-discovery/verify-e2e-.../
-├── monitoring/
+├── monitoring-agentscope/
+├── monitoring-langgraph/
 │   ├── manifest.json
 │   ├── summary.json
 │   ├── analysis.txt
@@ -254,6 +305,10 @@ cloud-runs/<run-id>/
 │   └── push.mcp.metrics
 └── runtime-records/
 ```
+
+`fixtures-cleanup.log` is only created by the non-`--retain` automatic cleanup.
+With `--retain`, `manifest.json` records `fixtures.retained=true` and the shared
+fixtures remain until `cleanup.sh --force --delete-services` removes them.
 
 `run-e2e.sh` also creates `<run-id>-logs.tar.gz` and its checksum. Return the
 archive and import it locally:
@@ -309,20 +364,23 @@ Build with `--name` or `--keep-old` to retain the old packages.
 
 ### Clean Monitoring Verification Resources
 
-Monitoring runs (`agentscope/monitoring`) record their Agent/MCP services and
-MCP Service Contract in each run's `resources.json`. Use
-`cleanup-monitoring.sh` to clean these resources; `./cleanup.sh --delete-services`
-only handles regular E2E cases.
+Both monitoring cases record their Agent/MCP services and MCP Service Contract
+in each run's `resources.json`. `./cleanup.sh --delete-services` runs regular
+E2E cleanup first and then calls `cleanup-monitoring.sh`, so it cleans both
+resource scopes in one command. `cleanup-monitoring.sh` remains available when
+only monitoring resources, or one exact monitoring run, should be cleaned.
 
 Normal monitoring runs (including failed verification) deregister instances and
-delete owned services automatically. Manual cleanup is only needed when you ran
-`./run-monitoring-e2e.sh --keep-remote`, or when a run was interrupted before
-automatic cleanup completed. Run the commands below from the same extracted
-deployment package directory used for that verification.
+delete owned services automatically. Manual cleanup is only needed when you
+retained resources with `--retain` or `--keep-remote`, including through
+`run-e2e.sh --retain`, or when a run was interrupted before automatic cleanup
+completed. Run the commands below from the same extracted deployment package
+directory used for that verification.
 
 Preview first. A standalone `run-monitoring-e2e.sh` run lives in
 `cloud-runs/<run-id>`; when launched by `run-e2e.sh`, the monitoring sub-run
-lives in `cloud-runs/<run-id>/monitoring`:
+lives under `cloud-runs/<run-id>/monitoring-agentscope` or
+`cloud-runs/<run-id>/monitoring-langgraph`:
 
 ```bash
 # Scan every monitoring run with resources.json under cloud-runs
@@ -330,7 +388,7 @@ lives in `cloud-runs/<run-id>/monitoring`:
 
 # Or preview one run
 ./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>
-./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
 
 After confirming the preview, remove `--dry-run`:
@@ -338,8 +396,20 @@ After confirming the preview, remove `--dry-run`:
 ```bash
 ./cleanup-monitoring.sh
 ./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>
-./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
+
+The unified command previews or cleans both scopes:
+
+```bash
+./cleanup.sh --dry-run --delete-services
+./cleanup.sh --force --delete-services
+```
+
+`--dry-run` is forwarded to monitoring cleanup. Without `--delete-services`,
+`cleanup.sh` does not scan monitoring runs or delete monitoring remote
+resources. If regular E2E cleanup fails, the script still attempts monitoring
+cleanup and returns the E2E failure status.
 
 The script reads `manifest.json` and `resources.json`, deletes only Agent/MCP
 services and MCP Service Contracts whose ownership metadata matches, and writes
@@ -353,16 +423,15 @@ fields are missing, set `POLARIS_SERVER_ADDRESS` and/or
 provide the same `POLARIS_CONSOLE_TOKEN`, `POLARIS_SERVICE_TOKEN` (or
 `POLARIS_E2E_SERVICE_TOKEN`), and `POLARIS_TOKEN` used for the verification run.
 
-### Clean Remote Polaris Resources for Regular E2E
+### Clean E2E and Monitoring Remote Polaris Resources
 
-Regular AgentScope E2E cases deregister the Provider instances they start, but
-remote service objects remain by default. Monitoring resources are handled by
-`cleanup-monitoring.sh` above. Remote cleanup here only handles resources with
-ownership records from regular E2E runs. Before cleaning, point to the registry
-and namespace used by the verification run, and enter the same extracted
-package directory that ran that `run-e2e.sh` (the cleanup script reads
-ownership records from `integration/cases/**/.runtime/resources` under that
-directory):
+Regular E2E cases deregister the Provider instances they start, but
+remote service objects remain by default. Their ownership records are stored in
+`integration/cases/**/.runtime/resources`. Monitoring ownership records are
+stored in `cloud-runs/**/resources.json`. Monitoring cleanup also stops
+identity-matched processes recorded in `retained-processes.json`. Before
+cleaning, point to the registry and namespace used by the verification run, and
+enter the same extracted package directory that ran that `run-e2e.sh`:
 
 ```bash
 cd <deployment-package-directory-used-for-the-run>
@@ -393,14 +462,23 @@ Preview first, then run cleanup:
 Behavior of `cleanup.sh`:
 
 - Without `--delete-services`, it only stops locally recorded processes and
-  removes local `.logs` and `.runtime/processes`; remote services and instances
-  are not deleted. Adding `--keep-logs` stops processes and keeps logs.
+  removes local `.logs` and `.runtime/processes`; remote services, shared
+  fixtures and instances are not deleted, and monitoring runs are not scanned.
+  Adding `--keep-logs` stops processes and keeps logs.
 - With `--delete-services`, it re-checks the registry, management endpoint,
   namespace, service ID and instance list recorded for each service. Any
   identity mismatch or unrecorded instance causes that service to be skipped
   and reported as `Skipped service: ...`; it never deletes by name prefix.
-- `--dry-run` only prints the processes, directories and remote services that
-  would be handled and changes nothing. `--force` only skips the interactive
+- It also deletes retained shared fixtures recorded in
+  `cloud-runs/<run-id>/fixtures.json`, after re-checking their ownership
+  metadata.
+- After regular E2E cleanup, `--delete-services` scans monitoring resources
+  under `cloud-runs`, stops retained monitoring processes whose PID, creation
+  time and command still match, and deletes owned Agent, MCP and LangGraph
+  Remote services plus MCP Service Contracts.
+- `--dry-run` only prints the processes, directories, remote services and shared Skill
+  that would be handled across regular E2E, retained fixtures and monitoring,
+  and changes nothing. `--force` only skips the regular E2E interactive
   confirmation and does not bypass ownership checks.
 - Cleanup does not delete the namespace, nor externally provided
   `POLARIS_SKILL_NAME`, `POLARIS_AGENT_SERVICE` or `POLARIS_MCP_SERVICE`.
@@ -413,11 +491,11 @@ the command again. Do not delete resources by bypassing ownership checks.
 
 ### Clean Fixtures and Cloud Run Artifacts
 
-Fixtures created by `run-e2e.sh` (Skill, mounted AI Agent service, MCP service,
-instances and Service Contract) are also outside the scope of
-`./cleanup.sh --delete-services`. They are deleted at the end of every run
-according to `fixtures.json`. If a run was killed before cleanup or automatic
-cleanup failed, remove only the fixtures recorded for that run:
+Normal non-retain runs delete fixtures created by `run-e2e.sh` at the end
+according to `fixtures.json`. With `--retain`,
+`./cleanup.sh --force --delete-services` also removes those retained fixtures.
+If a run was killed before cleanup or automatic cleanup failed, remove only the
+fixtures recorded for that run:
 
 ```bash
 ./fixtures.sh cleanup --state cloud-runs/<run-id>/fixtures.json

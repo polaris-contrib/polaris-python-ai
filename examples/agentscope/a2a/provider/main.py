@@ -37,9 +37,15 @@ from polaris_ai.agentscope import (
 logger = logging.getLogger(__name__)
 
 
-async def main(argv=None):
+async def main(
+    argv=None,
+    *,
+    default_service="echo-agent",
+    default_skill_source="none",
+    default_skill_refresh_interval=30.0,
+):
     arguments = parser("Register a model-free A2A Agent")
-    arguments.add_argument("--service", default="echo-agent")
+    arguments.add_argument("--service", default=default_service)
     arguments.add_argument("--host")
     arguments.add_argument("--port", type=int, default=8080)
     arguments.add_argument("--ttl", type=int, default=5)
@@ -53,11 +59,16 @@ async def main(argv=None):
     )
     arguments.add_argument("--agent-version", default="1.0.0")
     arguments.add_argument(
-        "--skill-source", choices=("none", "published", "mounted"), default="none"
+        "--skill-source",
+        choices=("none", "published", "mounted"),
+        default=default_skill_source,
     )
     arguments.add_argument("--skill-name", action="append", default=[])
     arguments.add_argument("--skill-version", default="")
     arguments.add_argument("--skill-service")
+    arguments.add_argument(
+        "--skill-refresh-interval", type=float, default=default_skill_refresh_interval,
+    )
     arguments.add_argument("--service-token", default=os.environ.get("POLARIS_SERVICE_TOKEN", ""))
     args = arguments.parse_args(argv)
     args.host = args.host or get_local_host(server_address(args))
@@ -80,6 +91,7 @@ async def main(argv=None):
             names=args.skill_name,
             version=args.skill_version,
             service_name=service_name,
+            refresh_interval=args.skill_refresh_interval,
         )
         async with loader:
             try:

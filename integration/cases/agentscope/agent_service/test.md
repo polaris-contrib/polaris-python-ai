@@ -20,11 +20,16 @@ Skill loader 和按 session 创建的本地 Agent；验证器的 HTTP 请求在�
 时使用的本机源 IP 绑定并注册，不使用 `127.0.0.1`；离线 Stub 仍使用
 `127.0.0.1`。port 为动态 HTTP 监听端口，protocol
 `http`、version `1.0.0`、TTL `1`。metadata 为 `framework=agentscope`、
-`agent-service=true`，没有 A2A AgentCard 注册端口。
+`agent-service=true` 和 `ai-agent-name=<service>`，服务端据此识别为
+`AI_AGENT` 服务；没有 A2A AgentCard 注册端口。
 
 两个 session 只在应用内创建 Agent，不增加实例或 caller 服务。离线注册
 只在 Stub；真实只读取指定或自动选择的已发布 Skill，不创建/发布 Skill。
-应用退出前反注册唯一实例，但真实服务对象可能保留。
+默认应用退出前反注册唯一实例；真实 `--retain` 保留承载 FastAPI/Uvicorn
+服务的验证进程直到 cleanup。真实服务对象可能保留。
+
+示例的进程内 session 缓存默认最多保留 100 个 Agent，并淘汰空闲超过一小时的
+条目；本用例只创建两个 session，不触发容量或 TTL 淘汰。
 
 ## 访问与验证链路
 

@@ -31,8 +31,19 @@ DEFAULT_E2E_CASES = (
     "agentscope/skill/mounted",
     "agentscope/skill/console_agent",
     "agentscope/agent_service",
+    "langgraph/a2a",
+    "langgraph/a2a-auto-discovery",
+    "langgraph/remote_graph",
+    "langgraph/mcp",
+    "langgraph/mcp/agent",
+    "langgraph/skill/published",
+    "langgraph/skill/mounted",
+    "langgraph/skill/console_agent",
+    "langgraph/a2a/dynamic_skill",
+    "langgraph/a2a/agentcard",
 )
 
 MONITORING_CASE = "agentscope/monitoring"
-DEFAULT_CLOUD_CASES = DEFAULT_E2E_CASES + (MONITORING_CASE,)
+MONITORING_CASES = (MONITORING_CASE, "langgraph/monitoring")
+DEFAULT_CLOUD_CASES = DEFAULT_E2E_CASES + MONITORING_CASES
 DEFAULT_CLOUD_SELECTOR = "agentscope"

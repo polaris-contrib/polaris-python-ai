@@ -122,6 +122,52 @@ jobs:
       - name: Build AI distributions
         working-directory: polaris-python-ai
         run: uv build
+      - name: Verify LangGraph wheel extras without AgentScope
+        shell: bash
+        run: |
+          set -euo pipefail
+          core_wheel="$(ls polaris-python/dist/*.whl)"
+          ai_wheel="$(ls polaris-python-ai/dist/*.whl)"
+          for variant in base mcp skill a2a combined; do
+            venv="$RUNNER_TEMP/polaris-ai-wheel-langgraph-$variant"
+            uv venv "$venv" --python 3.12
+            case "$variant" in
+              base) extras=langgraph ;;
+              mcp) extras=langgraph,langgraph-mcp ;;
+              skill) extras=langgraph,langgraph-skill ;;
+              a2a) extras=langgraph,a2a ;;
+              combined) extras=langgraph,langgraph-mcp,langgraph-skill,a2a ;;
+            esac
+            set -- "$core_wheel" "${ai_wheel}[$extras]"
+            if [[ "$variant" == a2a || "$variant" == combined ]]; then
+              set -- "$@" "a2a-sdk[http-server]>=1.2.3,<2"
+            fi
+            uv pip install --python "$venv/bin/python" "$@"
+            uv pip check --python "$venv/bin/python"
+            "$venv/bin/python" -I - "$variant" <<'PY'
+          import sys
+          from importlib.util import find_spec
+          from pathlib import Path
+
+          import polaris_ai
+          from polaris_ai.langgraph import PolarisLangGraphContext, PolarisRemoteGraph
+
+          assert Path(polaris_ai.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+          assert find_spec("agentscope") is None
+          variant = sys.argv[1]
+          if variant in ("mcp", "combined"):
+              from polaris_ai.langgraph import PolarisLangGraphMCPClient
+          if variant in ("skill", "combined"):
+              from polaris_ai.langgraph import PolarisLangGraphSkillLoader, PolarisLangGraphTools
+          if variant in ("a2a", "combined"):
+              from polaris_ai.a2a import build_agent_card
+              from polaris_ai.langgraph import create_langgraph_a2a_app
+          if variant == "base":
+              for module in ("a2a", "mcp", "frontmatter"):
+                  assert find_spec(module) is None
+          print(f"verified LangGraph wheel variant {variant}")
+          PY
+          done
       - name: Create clean wheel environment
         run: uv venv "$RUNNER_TEMP/polaris-ai-wheel-venv" --python 3.12
       - name: Install verified wheel

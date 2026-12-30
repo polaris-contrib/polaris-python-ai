@@ -2159,11 +2159,31 @@ agentscope = [
 all = [
     { name = "a2a-sdk" },
     { name = "agentscope" },
+    { name = "httpx2" },
+    { name = "jsonschema" },
+    { name = "langchain-core" },
     { name = "langgraph" },
+    { name = "langgraph-prebuilt" },
     { name = "mcp" },
+    { name = "python-frontmatter" },
+    { name = "pyyaml" },
+    { name = "referencing" },
 ]
 langgraph = [
     { name = "langgraph" },
+]
+langgraph-mcp = [
+    { name = "httpx2" },
+    { name = "jsonschema" },
+    { name = "langchain-core" },
+    { name = "mcp" },
+    { name = "referencing" },
+]
+langgraph-skill = [
+    { name = "langchain-core" },
+    { name = "langgraph-prebuilt" },
+    { name = "python-frontmatter" },
+    { name = "pyyaml" },
 ]
 mcp = [
     { name = "a2a-sdk" },
@@ -2189,13 +2209,29 @@ requires-dist = [
     { name = "agentscope", marker = "extra == 'agentscope'", specifier = ">=2.0.10,<3" },
     { name = "agentscope", marker = "extra == 'all'", specifier = ">=2.0.10,<3" },
     { name = "agentscope", marker = "extra == 'mcp'", specifier = ">=2.0.10,<3" },
+    { name = "httpx2", marker = "extra == 'all'", specifier = ">=2.10,<3" },
+    { name = "httpx2", marker = "extra == 'langgraph-mcp'", specifier = ">=2.10,<3" },
+    { name = "jsonschema", marker = "extra == 'all'", specifier = ">=4.20,<5" },
+    { name = "jsonschema", marker = "extra == 'langgraph-mcp'", specifier = ">=4.20,<5" },
+    { name = "langchain-core", marker = "extra == 'all'", specifier = ">=1.7,<2" },
+    { name = "langchain-core", marker = "extra == 'langgraph-mcp'", specifier = ">=1.7,<2" },
+    { name = "langchain-core", marker = "extra == 'langgraph-skill'", specifier = ">=1.7,<2" },
     { name = "langgraph", marker = "extra == 'all'", specifier = ">=1.0,<2" },
     { name = "langgraph", marker = "extra == 'langgraph'", specifier = ">=1.0,<2" },
-    { name = "mcp", marker = "extra == 'all'", specifier = ">=2,<3" },
+    { name = "langgraph-prebuilt", marker = "extra == 'all'", specifier = ">=1.0.2,<2" },
+    { name = "langgraph-prebuilt", marker = "extra == 'langgraph-skill'", specifier = ">=1.0.2,<2" },
+    { name = "mcp", marker = "extra == 'all'", specifier = ">=2.3,<3" },
+    { name = "mcp", marker = "extra == 'langgraph-mcp'", specifier = ">=2.3,<3" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2,<3" },
     { name = "polaris-python", editable = "../polaris-python" },
+    { name = "python-frontmatter", marker = "extra == 'all'", specifier = ">=1,<2" },
+    { name = "python-frontmatter", marker = "extra == 'langgraph-skill'", specifier = ">=1,<2" },
+    { name = "pyyaml", marker = "extra == 'all'", specifier = ">=6,<7" },
+    { name = "pyyaml", marker = "extra == 'langgraph-skill'", specifier = ">=6,<7" },
+    { name = "referencing", marker = "extra == 'all'", specifier = ">=0.30,<1" },
+    { name = "referencing", marker = "extra == 'langgraph-mcp'", specifier = ">=0.30,<1" },
 ]
-provides-extras = ["a2a", "agentscope", "langgraph", "mcp", "all"]
+provides-extras = ["a2a", "agentscope", "langgraph", "langgraph-mcp", "langgraph-skill", "mcp", "all"]
 
 [package.metadata.requires-dev]
 dev = [

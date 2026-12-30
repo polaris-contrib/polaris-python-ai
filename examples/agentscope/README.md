@@ -6,7 +6,7 @@ development group. The A2A echo server needs no model API key.
 Run all offline integration scenarios with `./integration/verify.sh`, or select
 `--only agentscope/a2a` / `--only agentscope/skill`. Real-registry checks use
 `./integration/verify_e2e.sh`; prerequisites, retained logs and cleanup commands
-are documented in [../test.md](/integration/cases/agentscope/test.md).
+are documented in [AgentScope verification](../../integration/cases/agentscope/test.md).
 
 `agentscope/a2a/skill` runs the complete model-free chain with both published
 and mounted Skills: load an AgentScope `Agent`, expose it through A2A, discover
@@ -28,6 +28,7 @@ Additional runnable demos:
 - `a2a/state_resume`: persist and resume `A2AAgentState`.
 - `mcp/agent`: self-contained MCP Server, Polaris registration and real Tool call.
 - `skill/console_agent`: interactive Agent with dynamically refreshed Skills.
+- `skill/dynamic_agent`: A2A Agent in mounted mode that applies service mount changes without a restart.
 - `runtime/multi_agent`: two isolated Agents sharing one Runtime and Skill snapshot.
 - `agent_service`: a small FastAPI `/health` and `/chat` service around an Agent.
 
@@ -101,5 +102,9 @@ borrowed context lifetime and native AgentScope invocation. A live Polaris
 registry and published Skill packages are needed for the preceding examples.
 
 `agentscope/monitoring` provides deterministic, model-free A2A/MCP calls for
-verifying the Core SDK's seven v2 call-monitoring metrics; see
+verifying the Core SDK's seven v2 call-monitoring metrics. Its Provider is also
+shared by [`langgraph/monitoring/caller.py`](../langgraph/monitoring/caller.py).
+Run `integration/monitoring/run-local.sh --framework agentscope --retain` to
+keep the Provider and Pull Caller alive until `integration/monitoring/cleanup.sh`;
+see
 [`monitoring/README.md`](monitoring/README.md).

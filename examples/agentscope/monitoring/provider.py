@@ -22,8 +22,8 @@ import asyncio
 import json
 import logging
 import os
-import signal
 import socket
+from contextlib import nullcontext
 from pathlib import Path
 
 import uvicorn
@@ -42,6 +42,7 @@ from polaris.pkg.model.server import (
     InstanceRegisterRequest,
 )
 
+from examples._monitoring import _install_stop_handlers, _write_ready
 from examples._support import get_local_host
 from examples.agentscope.monitoring.scenario import (
     MCP_ENDPOINT_PATH,
@@ -52,7 +53,7 @@ from examples.agentscope.monitoring.scenario import (
     create_scenario_mcp_app,
     create_scenario_mcp_server,
 )
-from polaris_ai.agentscope import PolarisA2ARegistrar, PolarisA2AServerRegistration
+from polaris_ai.a2a import PolarisA2ARegistrar, PolarisA2AServerRegistration
 
 logger = logging.getLogger(__name__)
 
@@ -115,28 +116,6 @@ async def _wait_until_started(server: uvicorn.Server, task: asyncio.Task, name: 
             await asyncio.sleep(0.01)
 
 
-def _install_stop_handlers(stop: asyncio.Event):
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, stop.set)
-        except (NotImplementedError, RuntimeError):
-            signal.signal(
-                sig,
-                lambda *_args, event=stop: loop.call_soon_threadsafe(event.set),
-            )
-
-
-def _write_ready(path: Path | None, payload: dict):
-    if path is None:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n",
-                         encoding="utf-8")
-    temporary.replace(path)
-
-
 async def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Register deterministic A2A and MCP endpoints for monitoring verification"
@@ -145,6 +124,7 @@ async def main(argv=None):
     parser.add_argument("--namespace", default="polaris-python-ai-integration")
     parser.add_argument("--agent-service", required=True)
     parser.add_argument("--mcp-service", required=True)
+    parser.add_argument("--remote-service", default="")
     parser.add_argument("--host")
     parser.add_argument("--ttl", type=int, default=5)
     parser.add_argument("--registration-port", type=int, default=1)
@@ -168,14 +148,14 @@ async def main(argv=None):
     provider = ProviderAPI(sdk)
     a2a_listener = None
     mcp_listener = None
-    a2a_server = None
-    mcp_server = None
-    a2a_task = None
-    mcp_task = None
+    remote_listener = None
     mcp_port = 0
     a2a_registration = None
     mcp_registered = None
     mcp_request = None
+    remote_registrar = None
+    remote_ready = None
+    server_tasks = {}
     stop = asyncio.Event()
     _install_stop_handlers(stop)
     try:
@@ -199,20 +179,27 @@ async def main(argv=None):
         mcp_server = uvicorn.Server(
             uvicorn.Config(mcp_app, log_level="info", access_log=False)
         )
-        a2a_server.install_signal_handlers = lambda: None
-        mcp_server.install_signal_handlers = lambda: None
-        a2a_task = asyncio.create_task(
-            a2a_server.serve(sockets=[a2a_listener]),
-            name="monitoring-a2a-server",
-        )
-        mcp_task = asyncio.create_task(
-            mcp_server.serve(sockets=[mcp_listener]),
-            name="monitoring-mcp-server",
-        )
-        await asyncio.gather(
-            _wait_until_started(a2a_server, a2a_task, "A2A"),
-            _wait_until_started(mcp_server, mcp_task, "MCP"),
-        )
+        endpoints = [(a2a_server, a2a_listener, "A2A"), (mcp_server, mcp_listener, "MCP")]
+        if args.remote_service:
+            from examples.langgraph.remote_graph.provider.server import create_server
+            from polaris_ai.langgraph import LangGraphTransport, PolarisLangGraphRegistrar
+
+            remote_app = create_server(args.remote_service, args.remote_service)
+            remote_listener = _listener(host)
+            remote_server = uvicorn.Server(
+                uvicorn.Config(remote_app, log_level="info", access_log=False),
+            )
+            endpoints.append((remote_server, remote_listener, "Runs"))
+        for server, listener, name in endpoints:
+            # Newer Uvicorn uses capture_signals rather than install_signal_handlers.
+            server.install_signal_handlers = lambda: None
+            server.capture_signals = nullcontext
+            task = asyncio.create_task(server.serve(sockets=[listener]), name=f"monitoring-{name}")
+            server_tasks[task] = (server, listener, name)
+        await asyncio.gather(*(
+            _wait_until_started(server, task, name)
+            for task, (server, _listener_socket, name) in server_tasks.items()
+        ))
 
         service_token = (
             os.getenv("POLARIS_E2E_SERVICE_TOKEN")
@@ -229,6 +216,21 @@ async def main(argv=None):
         a2a_registration = PolarisA2AServerRegistration(registrar, a2a_card)
         await a2a_registration.async_start()
         registered_a2a = registrar.registered[0] if registrar.registered else None
+        if args.remote_service:
+            remote_port = remote_listener.getsockname()[1]
+            remote_registrar = PolarisLangGraphRegistrar(
+                sdk, args.namespace, service_token=service_token, ttl=args.ttl,
+            )
+            (registered_remote,) = await remote_registrar.async_register(
+                args.remote_service,
+                [LangGraphTransport(host, remote_port, graph_id=args.remote_service)],
+                version="1.0.0",
+            )
+            remote_ready = {
+                "service": args.remote_service,
+                "port": remote_port,
+                "instance_id": registered_remote.instance_id,
+            }
 
         mcp_request = InstanceRegisterRequest(
             namespace=args.namespace,
@@ -274,6 +276,8 @@ async def main(argv=None):
                 "protocol_version": args.protocol_version,
             },
         }
+        if remote_ready is not None:
+            ready["remote"] = remote_ready
         _write_ready(args.ready_file, ready)
         print(
             "monitoring endpoints ready: "
@@ -283,12 +287,12 @@ async def main(argv=None):
 
         stop_task = asyncio.create_task(stop.wait(), name="monitoring-stop")
         done, _ = await asyncio.wait(
-            {stop_task, a2a_task, mcp_task},
+            {stop_task, *server_tasks},
             return_when=asyncio.FIRST_COMPLETED,
         )
         stop_task.cancel()
         await asyncio.gather(stop_task, return_exceptions=True)
-        for task, name in ((a2a_task, "A2A"), (mcp_task, "MCP")):
+        for task, (_server, _socket, name) in server_tasks.items():
             if task in done and not task.cancelled():
                 error = task.exception()
                 if error is not None:
@@ -316,16 +320,12 @@ async def main(argv=None):
                 )
             except Exception as error:
                 logger.warning("Failed to deregister MCP endpoint: %s", error)
-        for server in (a2a_server, mcp_server):
-            if server is not None:
-                server.should_exit = True
-        for task in (a2a_task, mcp_task):
-            if task is not None:
-                try:
-                    await task
-                except Exception:
-                    pass
-        for listener in (a2a_listener, mcp_listener):
+        if remote_registrar is not None:
+            await remote_registrar.async_close()
+        for server, _socket, _name in server_tasks.values():
+            server.should_exit = True
+        await asyncio.gather(*server_tasks, return_exceptions=True)
+        for listener in (a2a_listener, mcp_listener, remote_listener):
             if listener is not None:
                 listener.close()
         try:

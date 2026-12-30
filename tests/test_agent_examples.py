@@ -24,6 +24,48 @@ from examples.agentscope import _common
 from examples.agentscope._mock import DemoChatModel, _last_tool_result
 
 
+def test_agent_service_bounds_and_expires_session_agents(monkeypatch):
+    import httpx
+
+    from examples.agentscope.agent_service import main as agent_service
+
+    now = 100.0
+    monkeypatch.setattr(agent_service.time, "monotonic", lambda: now)
+    app = agent_service.create_agent_service(max_sessions=2, session_ttl=10)
+
+    async def check():
+        nonlocal now
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://agent") as client:
+            for session_id in ("first", "second"):
+                response = await client.post(
+                    "/chat", json={"session_id": session_id, "message": "hello"},
+                )
+                assert response.status_code == 200
+            assert (await client.get("/health")).json()["sessions"] == 2
+
+            now += 11
+            assert (await client.get("/health")).json()["sessions"] == 0
+
+            for session_id in ("third", "fourth", "fifth"):
+                response = await client.post(
+                    "/chat", json={"session_id": session_id, "message": "hello"},
+                )
+                assert response.status_code == 200
+            assert (await client.get("/health")).json()["sessions"] == 2
+
+    asyncio.run(check())
+
+
+def test_agent_service_rejects_invalid_session_bounds():
+    from examples.agentscope.agent_service.main import create_agent_service
+
+    with pytest.raises(ValueError, match="max_sessions"):
+        create_agent_service(max_sessions=0)
+    with pytest.raises(ValueError, match="session_ttl"):
+        create_agent_service(session_ttl=-1)
+
+
 def test_tool_result_does_not_leak_into_the_next_user_turn():
     messages = [
         UserMsg(name="user", content="first"),

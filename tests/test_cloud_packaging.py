@@ -130,6 +130,16 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
             "polaris_ai/agentscope/mcp_observation.py": "",
             "polaris_ai/metrics.py": "",
             "polaris_ai/monitoring.py": "",
+            "polaris_ai/langgraph/auto_discovery.py": "",
+            "polaris_ai/langgraph/_auto_discovery_tools.py": "",
+            "polaris_ai/langgraph/mcp.py": "",
+            "polaris_ai/langgraph/skill.py": "",
+            "polaris_ai/langgraph/tools.py": "",
+            "polaris_ai/langgraph/a2a.py": "",
+            "polaris_ai/a2a/cards.py": "",
+            "polaris_ai/_mcp.py": "",
+            "polaris_ai/_mcp_observation.py": "",
+            "polaris_ai/_skill.py": "",
         },
     )
     requirements = tmp_path / "requirements.txt"
@@ -138,6 +148,7 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
         "    # via polaris-python-ai\n"
         "a2a-sdk==1.3.0\n"
         "agentscope==2.0.11\n"
+        "langgraph==1.2.20\n"
         "psutil==7.2.2\n",
         encoding="utf-8",
     )
@@ -196,6 +207,16 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
         "polaris-python-ai-cloud-test/examples/agentscope/monitoring/provider.py",
         "polaris-python-ai-cloud-test/integration/monitoring/run.py",
         "polaris-python-ai-cloud-test/integration/monitoring/run-cloud-push.sh",
+        "polaris-python-ai-cloud-test/examples/langgraph/a2a/provider/main.py",
+        "polaris-python-ai-cloud-test/examples/langgraph/a2a/consumer/main.py",
+        "polaris-python-ai-cloud-test/examples/langgraph/a2a-auto-discovery/coordinator/main.py",
+        "polaris-python-ai-cloud-test/examples/langgraph/a2a-auto-discovery/provider/main.py",
+        "polaris-python-ai-cloud-test/examples/langgraph/remote_graph/provider/main.py",
+        "polaris-python-ai-cloud-test/examples/langgraph/remote_graph/consumer/main.py",
+        "polaris-python-ai-cloud-test/examples/langgraph/monitoring/caller.py",
+        "polaris-python-ai-cloud-test/integration/cases/langgraph/a2a/test.md",
+        "polaris-python-ai-cloud-test/integration/cases/langgraph/a2a-auto-discovery/test.md",
+        "polaris-python-ai-cloud-test/integration/cases/langgraph/remote_graph/test.md",
         "polaris-python-ai-cloud-test/wheels/polaris_python-0.1.0-py3-none-any.whl",
         "polaris-python-ai-cloud-test/wheels/polaris_python_ai-0.0.1.dev0-py3-none-any.whl",
     }
@@ -206,7 +227,7 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
     assert manifest["monitoring_default_mode"] == "push"
     assert manifest["monitoring_entrypoint"] == "run-monitoring-e2e.sh"
     assert manifest["suites"] == list(DEFAULT_CLOUD_CASES)
-    assert len(manifest["suites"]) == 16
+    assert len(manifest["suites"]) == len(DEFAULT_CLOUD_CASES)
     assert manifest["polaris_python_ai"]["git_branch"]
     assert manifest["polaris_python_ai"]["git_commit"] != "unknown"
     assert manifest["polaris_python"]["version"] == "0.1.0"
@@ -215,6 +236,7 @@ def test_cloud_package_contains_both_feature_wheels_without_logs(tmp_path):
     assert "../polaris-python" not in packaged_requirements
     assert str(REPO) not in packaged_requirements
     assert "a2a-sdk==1.3.0" in packaged_requirements
+    assert "langgraph==1.2.20" in packaged_requirements
     assert not any(
         "/.logs/" in name
         or "/.runtime/" in name
@@ -247,6 +269,12 @@ def staged_runtime(root: Path):
         "polaris_ai/agentscope/mcp_observation.py",
         "polaris_ai/metrics.py",
         "polaris_ai/monitoring.py",
+        "polaris_ai/langgraph/__init__.py",
+        "polaris_ai/langgraph/_auto_discovery_tools.py",
+        "polaris_ai/langgraph/mcp.py",
+        "polaris_ai/langgraph/skill.py",
+        "polaris_ai/langgraph/tools.py",
+        "polaris_ai/langgraph/a2a.py",
     ):
         path = runtime / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -296,44 +324,47 @@ def write_staged_package(root: Path):
     verify.chmod(0o755)
     monitoring = cloud / "run-monitoring-e2e.sh"
     monitoring.write_text(
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        "if [[ -n \"${FAKE_MONITORING_ARGS_FILE:-}\" ]]; then\n"
-        "  printf '%s\\n' \"$@\" > \"${FAKE_MONITORING_ARGS_FILE}\"\n"
-        "fi\n"
-        "runs_root=\"\"\n"
-        "run_id=\"\"\n"
-        "previous=\"\"\n"
-        "for argument in \"$@\"; do\n"
-        "  if [[ \"$previous\" == \"--runs-root\" ]]; then runs_root=\"$argument\"; fi\n"
-        "  if [[ \"$previous\" == \"--run-id\" ]]; then run_id=\"$argument\"; fi\n"
-        "  previous=\"$argument\"\n"
-        "done\n"
-        "[[ -n \"$runs_root\" && -n \"$run_id\" ]]\n"
-        "run_dir=\"${runs_root}/${run_id}\"\n"
-        "mkdir -p \"$run_dir\"\n"
-        "exit_code=\"${FAKE_MONITORING_EXIT_CODE:-0}\"\n"
-        "if [[ \"$exit_code\" -eq 0 ]]; then\n"
-        "  cat > \"${run_dir}/summary.json\" <<'JSON'\n"
-        "{\"mode\": \"push\", \"scenario\": \"mixed\", \"metrics_verified\": true, "
-        "\"series\": 8, \"samples\": 56, \"passed\": 1, \"failed\": 0, \"results\": "
-        "[{\"scenario\": \"agentscope/monitoring\", \"run\": \"monitoring\", "
-        "\"path\": \"summary.json\", \"entry\": \"monitoring\", \"code\": 0, "
-        "\"timed_out\": false, \"interrupted\": null, \"invalid\": false, "
-        "\"status\": \"passed\"}]}\n"
-        "JSON\n"
-        "else\n"
-        "  cat > \"${run_dir}/summary.json\" <<'JSON'\n"
-        "{\"mode\": \"push\", \"scenario\": \"mixed\", \"metrics_verified\": false, "
-        "\"series\": 0, \"samples\": 0, \"passed\": 0, \"failed\": 1, \"results\": "
-        "[{\"scenario\": \"agentscope/monitoring\", \"run\": \"monitoring\", "
-        "\"path\": \"summary.json\", \"entry\": \"monitoring\", \"code\": 1, "
-        "\"timed_out\": false, \"interrupted\": null, \"invalid\": false, "
-        "\"status\": \"failed\"}]}\n"
-        "JSON\n"
-        "fi\n"
-        "printf 'fake monitoring\\n' > \"${run_dir}/console.log\"\n"
-        "exit \"$exit_code\"\n",
+        """#!/usr/bin/env bash
+set -euo pipefail
+args=("$@")
+runs_root=""
+run_id=""
+framework="agentscope"
+while [[ $# -ge 2 ]]; do
+    case "$1" in
+        --runs-root) runs_root="$2"; shift ;;
+        --run-id) run_id="$2"; shift ;;
+        --framework) framework="$2"; shift ;;
+    esac
+    shift
+done
+[[ -n "$runs_root" && -n "$run_id" ]]
+run_dir="${runs_root}/${run_id}"
+mkdir -p "$run_dir"
+if [[ -n "${FAKE_MONITORING_ARGS_FILE:-}" ]]; then
+    printf '%s\n' "${args[@]}" > "${FAKE_MONITORING_ARGS_FILE}"
+    cp "${FAKE_MONITORING_ARGS_FILE}" "${run_dir}/arguments.txt"
+fi
+exit_code="${FAKE_MONITORING_EXIT_CODE:-0}"
+rc=false
+series=0
+passed=0
+status=failed
+if [[ "$exit_code" -eq 0 ]]; then
+    rc=true
+    series=8
+    if [[ "$framework" == langgraph ]]; then series=10; fi
+    passed=1
+    status=passed
+fi
+cat > "${run_dir}/summary.json" <<JSON
+{"mode":"push","scenario":"mixed","metrics_verified":$rc,
+ "series":$series,"samples":$((series * 7)),"passed":$passed,"failed":$((1 - passed)),
+ "results":[{"scenario":"$framework/monitoring","run":"$run_id","path":"summary.json",
+             "entry":"monitoring","code":$exit_code,"status":"$status"}]}
+JSON
+exit "$exit_code"
+""",
         encoding="utf-8",
     )
     monitoring.chmod(0o755)
@@ -385,6 +416,184 @@ def write_fake_fixtures(root: Path):
     )
 
 
+def write_staged_cleanup_package(root: Path):
+    root.mkdir(parents=True)
+    (root / "pyproject.toml").write_text("[project]\nname='staged'\n", encoding="utf-8")
+    (root / "manifest.json").write_text(
+        json.dumps({"target_python": TARGET_PYTHON, "package": "staged-package"}) + "\n",
+        encoding="utf-8",
+    )
+    (root / "runtime").mkdir()
+    cloud = root / "integration" / "cloud"
+    cloud.mkdir(parents=True)
+    shutil.copy2(CLOUD / "lib.sh", cloud / "lib.sh")
+    shutil.copy2(CLOUD / "cleanup.sh", cloud / "cleanup.sh")
+
+    def fake_cleanup(path: Path, name: str, exit_variable: str):
+        path.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f"printf '{name}\\n' >> \"${{FAKE_CLEANUP_CALLS_FILE}}\"\n"
+            "{\n"
+            "  printf 'argc=%s\\n' \"$#\"\n"
+            "  for argument in \"$@\"; do printf '%s\\n' \"$argument\"; done\n"
+            f"}} > \"${{FAKE_{name.upper()}_ARGS_FILE}}\"\n"
+            f"exit \"${{{exit_variable}:-0}}\"\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+
+    fake_cleanup(root / "integration" / "cleanup.sh", "e2e", "FAKE_E2E_CLEANUP_EXIT")
+    fake_cleanup(cloud / "cleanup-monitoring.sh", "monitoring", "FAKE_MONITORING_CLEANUP_EXIT")
+    return root
+
+
+def run_staged_cleanup(
+    root: Path, *arguments, e2e_exit=0, monitoring_exit=0, extra_env=None,
+):
+    calls = root / "cleanup-calls.txt"
+    e2e_arguments = root / "e2e-arguments.txt"
+    monitoring_arguments = root / "monitoring-arguments.txt"
+    env = os.environ.copy()
+    env.update(
+        CLOUD_PYTHON=sys.executable,
+        FAKE_CLEANUP_CALLS_FILE=str(calls),
+        FAKE_E2E_ARGS_FILE=str(e2e_arguments),
+        FAKE_MONITORING_ARGS_FILE=str(monitoring_arguments),
+        FAKE_E2E_CLEANUP_EXIT=str(e2e_exit),
+        FAKE_MONITORING_CLEANUP_EXIT=str(monitoring_exit),
+    )
+    if extra_env:
+        env.update(extra_env)
+    result = run_bash(
+        root / "integration" / "cloud" / "cleanup.sh",
+        *arguments,
+        cwd=root,
+        env=env,
+    )
+    return result, calls, e2e_arguments, monitoring_arguments
+
+
+def test_cloud_cleanup_deletes_e2e_and_monitoring_services(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    result, calls, e2e_arguments, monitoring_arguments = run_staged_cleanup(
+        root, "--force", "--delete-services",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text(encoding="utf-8").splitlines() == ["e2e", "monitoring"]
+    assert e2e_arguments.read_text(encoding="utf-8").splitlines() == [
+        "argc=2", "--force", "--delete-services",
+    ]
+    assert monitoring_arguments.read_text(encoding="utf-8").splitlines() == ["argc=0"]
+
+
+def test_cloud_cleanup_dry_run_previews_monitoring_services(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    result, calls, e2e_arguments, monitoring_arguments = run_staged_cleanup(
+        root, "--dry-run", "--delete-services",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text(encoding="utf-8").splitlines() == ["e2e", "monitoring"]
+    assert e2e_arguments.read_text(encoding="utf-8").splitlines() == [
+        "argc=2", "--dry-run", "--delete-services",
+    ]
+    assert monitoring_arguments.read_text(encoding="utf-8").splitlines() == [
+        "argc=1", "--dry-run",
+    ]
+
+
+def test_cloud_cleanup_keeps_monitoring_services_without_delete_flag(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    result, calls, e2e_arguments, monitoring_arguments = run_staged_cleanup(
+        root, "--force", "--keep-logs",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text(encoding="utf-8").splitlines() == ["e2e"]
+    assert e2e_arguments.read_text(encoding="utf-8").splitlines() == [
+        "argc=2", "--force", "--keep-logs",
+    ]
+    assert not monitoring_arguments.exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_cloud_cleanup_deletes_retained_fixtures_with_delete_services(tmp_path, dry_run):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    state = root / "cloud-runs" / "run-retained" / "fixtures.json"
+    state.parent.mkdir(parents=True)
+    state.write_text('{"created": {"skill": {"name": "fixture-skill"}}}', encoding="utf-8")
+    calls_file = tmp_path / "fixture-cleanup-calls.txt"
+    fake = root / "integration" / "cloud" / "fixtures.py"
+    fake.write_text(
+        "import os, pathlib, sys\n"
+        "pathlib.Path(os.environ['FAKE_FIXTURE_CALLS_FILE']).write_text(\n"
+        "    '\\n'.join(sys.argv[1:]) + '\\n', encoding='utf-8',\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    arguments = ["--force", "--delete-services"]
+    if dry_run:
+        arguments.insert(0, "--dry-run")
+    result, _, _, _ = run_staged_cleanup(
+        root,
+        *arguments,
+        extra_env={"FAKE_FIXTURE_CALLS_FILE": str(calls_file)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    expected = ["cleanup", "--state", str(state)]
+    if dry_run:
+        expected.append("--dry-run")
+    assert calls_file.read_text(encoding="utf-8").splitlines() == expected
+
+
+def test_cloud_cleanup_keeps_retained_fixtures_without_delete_flag(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    state = root / "cloud-runs" / "run-retained" / "fixtures.json"
+    state.parent.mkdir(parents=True)
+    state.write_text('{"created": {"skill": {"name": "fixture-skill"}}}', encoding="utf-8")
+    calls_file = tmp_path / "fixture-cleanup-calls.txt"
+    fake = root / "integration" / "cloud" / "fixtures.py"
+    fake.write_text(
+        "import os, pathlib, sys\n"
+        "pathlib.Path(os.environ['FAKE_FIXTURE_CALLS_FILE']).write_text(\n"
+        "    '\\n'.join(sys.argv[1:]) + '\\n', encoding='utf-8',\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    result, _, _, _ = run_staged_cleanup(
+        root,
+        "--force",
+        extra_env={"FAKE_FIXTURE_CALLS_FILE": str(calls_file)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not calls_file.exists()
+
+
+def test_cloud_cleanup_runs_monitoring_after_e2e_failure(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    result, calls, _, monitoring_arguments = run_staged_cleanup(
+        root, "--force", "--delete-services", e2e_exit=7,
+    )
+
+    assert result.returncode == 7
+    assert calls.read_text(encoding="utf-8").splitlines() == ["e2e", "monitoring"]
+    assert monitoring_arguments.read_text(encoding="utf-8").splitlines() == ["argc=0"]
+
+
+def test_cloud_cleanup_returns_monitoring_failure(tmp_path):
+    root = write_staged_cleanup_package(tmp_path / "package")
+    result, calls, _, _ = run_staged_cleanup(
+        root, "--force", "--delete-services", monitoring_exit=9,
+    )
+
+    assert result.returncode == 9
+    assert calls.read_text(encoding="utf-8").splitlines() == ["e2e", "monitoring"]
+
+
 def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
     root = write_staged_package(tmp_path / "package")
     write_fake_fixtures(root)
@@ -417,18 +626,22 @@ def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
     assert calls.read_text(encoding="utf-8").splitlines() == ["prepare", "cleanup"]
 
     run = root / "cloud-runs" / "run-test"
-    monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
-    assert monitored == [
-        "--server", "registry:8091",
-        "--namespace", "polaris-python-ai-integration",
-        "--pushgateway-address", "http://registry:9091",
-        "--mode", "push",
-        "--python", sys.executable,
-        "--runs-root", str(run),
-        "--run-id", "monitoring",
-        "--ownership-id", "run-test-monitoring",
-        "--no-archive",
-    ]
+    for framework in ("agentscope", "langgraph"):
+        child = run / f"monitoring-{framework}"
+        monitored = (child / "arguments.txt").read_text(encoding="utf-8").splitlines()
+        assert monitored == [
+            "--server", "registry:8091",
+            "--namespace", "polaris-python-ai-integration",
+            "--pushgateway-address", "http://registry:9091",
+            "--mode", "push",
+            "--python", sys.executable,
+            "--runs-root", str(run),
+            "--framework", framework,
+            "--run-id", f"monitoring-{framework}",
+            "--ownership-id", f"monitoring-{framework}-run-test",
+            "--no-archive",
+        ]
+        assert (child / "summary.json").is_file()
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert manifest["exit_code"] == 0
@@ -436,16 +649,20 @@ def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
     assert manifest["pushgateway"] == "http://registry:9091"
     assert manifest["run_e2e"] is True
     assert manifest["monitoring"] is True
+    assert manifest["retain"] is False
     assert manifest["prepare_fixtures"] is True
-    assert summary["passed"] == 2
+    assert "retain=false" in (run / "environment.txt").read_text(encoding="utf-8")
+    assert "--retain" not in verified.splitlines()[0].split()
+    assert summary["passed"] == 3
     assert summary["failed"] == 0
     assert {item["scenario"] for item in summary["results"]} == {
         "agentscope/a2a-auto-discovery",
         "agentscope/monitoring",
+        "langgraph/monitoring",
     }
     assert summary["metrics_verified"] is True
-    assert summary["series"] == 8
-    assert summary["samples"] == 56
+    assert summary["series"] == 18
+    assert summary["samples"] == 126
     assert (
         run
         / "logs"
@@ -463,15 +680,158 @@ def test_cloud_runner_defaults_to_all_cases_including_monitoring(tmp_path):
         / "resources"
         / "owned.json"
     ).is_file()
-    assert (run / "monitoring" / "summary.json").is_file()
     analysis = (run / "analysis.txt").read_text(encoding="utf-8")
-    assert "2 passed, 0 failed" in analysis
+    assert "3 passed, 0 failed" in analysis
     assert "agentscope/monitoring" in analysis
     assert "Metrics verified: True" in analysis
-    assert "8 / 56" in analysis
+    assert "18 / 126" in analysis
 
 
-def test_cloud_runner_only_monitoring_defaults_to_push_and_no_fixtures(tmp_path):
+def test_cloud_runner_retain_propagates_to_single_case_and_monitoring(tmp_path):
+    framework = "agentscope"
+    case = "agentscope/a2a/skill"
+    root = write_staged_package(tmp_path / "package")
+    write_fake_fixtures(root)
+    arguments = tmp_path / "arguments.txt"
+    monitoring_arguments = tmp_path / "monitoring-arguments.txt"
+    calls = tmp_path / "fixture-calls.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FAKE_MONITORING_ARGS_FILE"] = str(monitoring_arguments)
+    env["FIXTURE_CALLS_FILE"] = str(calls)
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--only",
+        f"{case},{framework}/monitoring",
+        "--retain",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-retain",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert arguments.read_text(encoding="utf-8").splitlines()[0] == (
+        f"--only {case} --retain"
+    )
+    monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
+    assert "--retain" in monitored
+    assert monitored[monitored.index("--framework") + 1] == framework
+    assert calls.read_text(encoding="utf-8").splitlines() == ["prepare"]
+
+    run = root / "cloud-runs" / "run-retain"
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["retain"] is True
+    assert manifest["fixtures"]["retained"] is True
+    assert not (run / "fixtures-cleanup.log").exists()
+    assert "retain=true" in (run / "environment.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "selection,monitored_framework",
+    [
+        ("agentscope", "agentscope"),
+        ("langgraph", "langgraph"),
+        ("agentscope/a2a", ""),
+    ],
+)
+def test_cloud_runner_retains_group_processes_and_resources(
+    tmp_path, selection, monitored_framework,
+):
+    root = write_staged_package(tmp_path / "package")
+    write_fake_fixtures(root)
+    arguments = tmp_path / "arguments.txt"
+    monitoring_arguments = tmp_path / "monitoring-arguments.txt"
+    calls = tmp_path / "fixture-calls.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FAKE_MONITORING_ARGS_FILE"] = str(monitoring_arguments)
+    env["FIXTURE_CALLS_FILE"] = str(calls)
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--only",
+        selection,
+        "--retain",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-retain-group",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert arguments.read_text(encoding="utf-8").splitlines()[0] == (
+        f"--only {selection} --retain"
+    )
+    assert calls.read_text(encoding="utf-8").splitlines() == ["prepare"]
+    if monitored_framework:
+        monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
+        assert "--retain" in monitored
+        assert monitored[monitored.index("--framework") + 1] == monitored_framework
+    else:
+        assert not monitoring_arguments.exists()
+    run = root / "cloud-runs" / "run-retain-group"
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["retain"] is True
+    assert manifest["fixtures"]["retained"] is True
+    assert manifest["exit_code"] == 0
+
+
+def test_cloud_runner_all_accepts_retain(tmp_path):
+    root = write_staged_package(tmp_path / "package")
+    write_fake_fixtures(root)
+    arguments = tmp_path / "arguments.txt"
+    monitoring_arguments = tmp_path / "monitoring-arguments.txt"
+    calls = tmp_path / "fixture-calls.txt"
+    env = os.environ.copy()
+    env["FAKE_ARGS_FILE"] = str(arguments)
+    env["FAKE_MONITORING_ARGS_FILE"] = str(monitoring_arguments)
+    env["FIXTURE_CALLS_FILE"] = str(calls)
+
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server",
+        "registry:8091",
+        "--all",
+        "--retain",
+        "--python",
+        sys.executable,
+        "--run-id",
+        "run-retain-all",
+        "--runs-root",
+        root / "cloud-runs",
+        "--no-archive",
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert arguments.read_text(encoding="utf-8").splitlines()[0] == "--retain"
+    assert calls.read_text(encoding="utf-8").splitlines() == ["prepare"]
+    monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
+    assert "--retain" in monitored
+    manifest = json.loads(
+        (root / "cloud-runs" / "run-retain-all" / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["retain"] is True
+    assert manifest["fixtures"]["retained"] is True
+    assert manifest["exit_code"] == 0
+
+
+@pytest.mark.parametrize("framework", ["agentscope", "langgraph"])
+def test_cloud_runner_only_monitoring_defaults_to_push_and_no_fixtures(tmp_path, framework):
     root = write_staged_package(tmp_path / "package")
     arguments = tmp_path / "arguments.txt"
     monitoring_arguments = tmp_path / "monitoring-arguments.txt"
@@ -484,7 +844,7 @@ def test_cloud_runner_only_monitoring_defaults_to_push_and_no_fixtures(tmp_path)
         "--server",
         "10.0.0.7:8091",
         "--only",
-        "agentscope/monitoring",
+        f"{framework}/monitoring",
         "--python",
         sys.executable,
         "--run-id",
@@ -501,15 +861,16 @@ def test_cloud_runner_only_monitoring_defaults_to_push_and_no_fixtures(tmp_path)
     monitored = monitoring_arguments.read_text(encoding="utf-8").splitlines()
     assert monitored[monitored.index("--pushgateway-address") + 1] == "http://10.0.0.7:9091"
     assert monitored[monitored.index("--mode") + 1] == "push"
+    assert monitored[monitored.index("--framework") + 1] == framework
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["only"] == "agentscope/monitoring"
+    assert manifest["only"] == f"{framework}/monitoring"
     assert manifest["prepare_fixtures"] is False
     assert manifest["run_e2e"] is False
     assert manifest["monitoring"] is True
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert summary["passed"] == 1
     assert summary["failed"] == 0
-    assert summary["results"][0]["scenario"] == "agentscope/monitoring"
+    assert summary["results"][0]["scenario"] == f"{framework}/monitoring"
     assert summary["metrics_verified"] is True
     assert not (run / "fixtures.json").exists()
 
@@ -556,6 +917,20 @@ def test_cloud_runner_mixed_selection_and_pushgateway_override(tmp_path):
         "agentscope/a2a-auto-discovery",
         "agentscope/monitoring",
     }
+
+
+def test_cloud_runner_prechecks_langgraph_cases_with_whitespace(tmp_path):
+    root = write_staged_package(tmp_path / "package")
+    (root / "runtime" / "polaris_ai" / "langgraph" / "_auto_discovery_tools.py").unlink()
+    result = run_bash(
+        root / "run-e2e.sh",
+        "--server", "registry:8091",
+        "--only", "agentscope/a2a-auto-discovery, \tlanggraph/a2a-auto-discovery ",
+        "--python", sys.executable,
+        cwd=root,
+    )
+    assert result.returncode != 0
+    assert "runtime does not contain the LangGraph A2A auto-discovery tools" in result.stderr
 
 
 def test_cloud_runner_runs_monitoring_when_e2e_cases_fail(tmp_path):
@@ -661,6 +1036,16 @@ def test_cloud_runner_all_prepares_and_cleans_up_fixtures(tmp_path):
         ("agentscope/a2a/provider", False),
         ("agentscope/mcp/agent", False),
         ("agentscope/a2a-auto-discovery", False),
+        ("langgraph", True),
+        ("langgraph/a2a", True),
+        ("langgraph/a2a-auto-discovery", False),
+        ("langgraph/a2a/agentcard", True),
+        ("langgraph/mcp", True),
+        ("langgraph/mcp/agent", False),
+        ("langgraph/skill", True),
+        ("langgraph/skill/mounted", True),
+        ("langgraph/a2a/dynamic_skill", True),
+        ("langgraph/remote_graph", False),
     ],
 )
 def test_cloud_runner_auto_prepares_only_for_fixture_cases(tmp_path, only, expected):

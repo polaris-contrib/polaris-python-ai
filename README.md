@@ -58,6 +58,7 @@ Install framework adapters through package extras:
 pip install "polaris-python-ai[a2a]"
 pip install "polaris-python-ai[agentscope]"
 pip install "polaris-python-ai[langgraph]"
+pip install "polaris-python-ai[langgraph,langgraph-mcp,langgraph-skill]"
 pip install "polaris-python-ai[mcp]"
 ```
 
@@ -84,6 +85,14 @@ AgentScope, A2A, and LangGraph are optional. Base-package imports do not load
 their SDKs. The integration targets AgentScope 2.0.10, A2A SDK 1.2.3, and
 LangGraph 1.x. Legacy Java AgentCard JSON is decoded through the official A2A
 compatibility parser.
+
+LangGraph applications can load Polaris Skills through `PolarisLangGraphSkillLoader`
+and call Polaris-discovered MCP tools through `PolarisLangGraphMCPClient`.
+For Streamable HTTP, each tool call initializes a new MCP session and fetches
+every page of `tools/list` before `tools/call`. These extra requests let the
+client reject schema or annotation changes that affect tool authorization.
+`PolarisLangGraphTools` routes native tools together with A2A auto-discovery.
+See the [LangGraph examples](examples/langgraph/README.md).
 
 ## Shared AgentScope Context
 
@@ -363,6 +372,17 @@ client is reused until the selected URL changes.
 accepts `POLARIS_SERVER_ADDRESS`, `POLARIS_TOKEN`,
 `POLARIS_SERVICE_TOKEN`, and `POLARIS_NAMESPACE` as fallbacks.
 
+See [examples/langgraph](examples/langgraph/README.md) for basic registration,
+`RemoteGraph`, and known-service A2A examples.
+
+### LangGraph A2A auto discovery
+
+Install `polaris-python-ai[langgraph,a2a]` with `langgraph-prebuilt>=1.0.2` and
+set `POLARIS_AI_LANGGRAPH_A2A_AUTO_DISCOVERY_ENABLED=true`. The adapter exposes
+`discover_agents` and `invoke_agent` over the current Polaris namespace.
+The reference coordinator calls configured static targets first and scopes
+dynamic candidates to one graph execution. [Example and configuration](examples/langgraph/a2a-auto-discovery/README.md)
+
 ## Validation
 
 ```bash
@@ -371,6 +391,11 @@ uv build
 ./integration/verify.sh
 ./integration/verify.sh --only agentscope/a2a/skill
 ./integration/verify.sh --only agentscope/mcp
+./integration/verify.sh --only langgraph/a2a
+./integration/verify.sh --only langgraph/a2a-auto-discovery
+./integration/verify.sh --only langgraph/remote_graph
+./integration/verify.sh --only langgraph/mcp,langgraph/skill,langgraph/a2a/agentcard
+./integration/verify.sh --only langgraph/a2a/dynamic_skill
 ./integration/verify_e2e.sh --only agentscope/a2a
 ```
 
@@ -378,11 +403,16 @@ Tests use real AgentScope Toolkit and A2A types, public Polaris API wrappers and
 a deterministic SDK engine. The A2A transport test exercises the official server
 routes, JSON-RPC/SSE and `A2AAgent` through an in-process HTTP transport. These
 tests do not constitute a commercial Polaris server integration test.
+LangGraph Skill, dynamic-mount and AgentCard cases each create their own Agent
+service while reusing the shared published Skill fixture managed by
+`fixtures.py`. Cloud verification supports `--retain` for individual cases,
+groups and `--all`; cleanup verifies ownership before deleting processes,
+services and retained shared fixtures.
 
-Offline integration verification uses real SDK contexts and AgentScope,
+Offline integration verification uses real SDK contexts, AgentScope and LangGraph,
 replacing only Polaris RPC calls. Real-registry verification is explicitly
 enabled through `verify_e2e.sh`. See [integration/README.md](integration/README.md)
 for prerequisites, per-run logs, assertions and cleanup, and
-[AgentScope examples](examples/agentscope/README.md) for manual commands.
-Real MCP Server E2E, remote controller governance, and Skill write operations
-remain outside the current integration coverage.
+[examples](examples/README.md) for manual commands.
+Real-registry LangGraph cases exercise MCP discovery and calls, Skill downloads
+and mounts, and in-place updates to registered AgentCards.

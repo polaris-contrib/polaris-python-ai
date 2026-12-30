@@ -23,13 +23,13 @@ import time
 from threading import RLock
 
 from polaris.pkg.model.service import (
+    Instance,
     RetStatus,
     ServiceCallResult,
     ServiceInfo,
 )
 
 from polaris_ai.log import get_ai_logger
-
 
 AI_COUNTERS = (
     "a2a_discovery_total",
@@ -49,6 +49,7 @@ AI_COUNTERS = (
     "a2a_auto_discovery_fallback_total",
     "a2a_auto_discovery_hop_limit_total",
 )
+DEFAULT_MAX_METRIC_SERIES = 1024
 
 _metrics_lock = RLock()
 _default_metrics = None
@@ -95,11 +96,15 @@ class PolarisAIMetrics:
 
     Labels may describe namespace, service, protocol binding and a short
     reason. Caller keys, full URLs, cards and arbitrary card content must not
-    be used as labels.
+    be used as labels. Once ``max_series`` distinct label sets are stored, new
+    label sets are aggregated into one overflow series per metric name.
     """
 
-    def __init__(self):
+    def __init__(self, max_series: int = DEFAULT_MAX_METRIC_SERIES):
+        if type(max_series) is not int or max_series <= 0:
+            raise ValueError("max_series must be a positive integer")
         self._lock = RLock()
+        self.max_series = max_series
         self._counters: dict[tuple[str, tuple[tuple[str, str], ...]], int] = {}
 
     def inc(self, name: str, **labels):
@@ -112,7 +117,14 @@ class PolarisAIMetrics:
             )),
         )
         with self._lock:
-            self._counters[key] = self._counters.get(key, 0) + 1
+            if key in self._counters:
+                self._counters[key] += 1
+                return
+            if len(self._counters) < self.max_series:
+                self._counters[key] = 1
+                return
+            overflow = (name, (("__overflow__", "true"),))
+            self._counters[overflow] = self._counters.get(overflow, 0) + 1
 
     def snapshot(self) -> dict[tuple[str, tuple[tuple[str, str], ...]], int]:
         """Return a copy of all counter values."""
@@ -220,6 +232,7 @@ class PolarisCallReporter:
         delay_ns: int | None = None,
         started_ns: int | None = None,
         ret_status: int | None = None,
+        called_instance: Instance | None = None,
     ):
         if not service or not host:
             return None
@@ -230,14 +243,16 @@ class PolarisCallReporter:
         else:
             status = ret_status
         if started_ns is not None:
-            delay_ns_value = max(0, time.monotonic_ns() - started_ns)
+            delay_ns_value = max(1, time.monotonic_ns() - started_ns)
             delay_ms = delay_ns_value // 1_000_000
         else:
             delay_ns_value = delay_ns
-            delay_ms = max(0, int((time.monotonic() - started_at) * 1000))
+            delay_ms = (delay_ns_value // 1_000_000 if delay_ns_value is not None
+                        else max(0, int((time.monotonic() - started_at) * 1000)))
         if completed_at is None:
             completed_at = time.time()
         return ServiceCallResult(
+            called_instance=called_instance,
             ret_status=status,
             ret_code=ret_code,
             delay=delay_ms,
@@ -413,6 +428,7 @@ class PolarisCallReporter:
         delay_ns: int | None = None,
         started_ns: int | None = None,
         ret_status: int | None = None,
+        called_instance: Instance | None = None,
     ):
         result = self._build_result(
             service=service,
@@ -430,6 +446,7 @@ class PolarisCallReporter:
             delay_ns=delay_ns,
             started_ns=started_ns,
             ret_status=ret_status,
+            called_instance=called_instance,
         )
         self.submit(result)
 

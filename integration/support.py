@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 import psutil
+from polaris.pkg.model.error import ServerCode
 
 DEFAULT_E2E_NAMESPACE = "polaris-python-ai-integration"
 _tracked = set()
@@ -138,19 +139,71 @@ def update_service_skill_mounts(registry, namespace, service, skills, token=""):
     headers = {"Content-Type": "application/json"}
     if token:
         headers["X-Polaris-Token"] = token
+
+    def update(extended_metadata):
+        request_payload = [{**payload[0], "extended_metadata": extended_metadata}]
+        request = urllib.request.Request(
+            f"{management_address(registry)}/naming/v1/services",
+            data=json.dumps(request_payload).encode("utf-8"),
+            headers=headers,
+            method="PUT",
+        )
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    body = update(payload[0]["extended_metadata"])
+    if body.get("code") == ServerCode.NoNeedUpdate and not skills:
+        # Older servers treat an empty JSON repeated field as absent and keep the
+        # old mounts. A single empty entry replaces the list and serializes as [].
+        body = update([{}])
+    if body.get("code") not in (ServerCode.ExecuteSuccess, ServerCode.NoNeedUpdate):
+        raise RuntimeError(f"Polaris service update failed: {body}")
+    failures = [
+        item for item in body.get("responses", [])
+        if item.get("code") not in (ServerCode.ExecuteSuccess, ServerCode.NoNeedUpdate)
+    ]
+    if failures:
+        raise RuntimeError(f"Polaris service update partially failed: {failures}")
+    return body
+
+
+def ensure_ai_agent_service(registry, namespace, service, token=""):
+    """Create the AI_AGENT service that an A2A provider registers an instance into."""
+    if not isinstance(namespace, str) or not namespace.strip():
+        raise ValueError("namespace is required")
+    if not isinstance(service, str) or not service.strip():
+        raise ValueError("service is required")
+    token = (
+        token or os.getenv("POLARIS_E2E_SERVICE_TOKEN") or os.getenv("POLARIS_SERVICE_TOKEN", "")
+    )
+    payload = [
+        {
+            "namespace": namespace.strip(),
+            "name": service.strip(),
+            "service_type": "SERVICE_TYPE_AI_AGENT",
+        }
+    ]
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Polaris-Token"] = token
     request = urllib.request.Request(
         f"{management_address(registry)}/naming/v1/services",
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
-        method="PUT",
+        method="POST",
     )
     with urllib.request.urlopen(request, timeout=20) as response:
         body = json.loads(response.read().decode("utf-8"))
-    if body.get("code") != 200000:
-        raise RuntimeError(f"Polaris service update failed: {body}")
-    failures = [item for item in body.get("responses", []) if item.get("code") != 200000]
-    if failures:
-        raise RuntimeError(f"Polaris service update partially failed: {failures}")
+    codes = [body.get("code")]
+    items = body.get("responses")
+    if isinstance(items, list):
+        codes.extend(
+            item.get("code", ServerCode.ExecuteSuccess)
+            for item in items
+            if isinstance(item, dict)
+        )
+    if any(code not in (ServerCode.ExecuteSuccess, ServerCode.ExistedResource) for code in codes):
+        raise RuntimeError(f"Polaris service creation failed: {body}")
     return body
 
 

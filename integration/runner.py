@@ -13,7 +13,7 @@
 # CONDITIONS OF ANY KIND, either express or implied. See the License for the
 # specific language governing permissions and limitations under the License.
 
-"""Run, inspect and clean AgentScope integration cases."""
+"""Run, inspect and clean AI SDK integration cases."""
 
 import argparse
 import json
@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -35,13 +36,13 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parents[1] / "src"),
     str(Path(__file__).resolve().parents[1]),
 ]
+from integration.case_registry import DEFAULT_E2E_CASES  # noqa: E402
 from integration.support import (  # noqa: E402,F401
     e2e_namespace,
     new_run_directory,
     registry_identity,
     track_process,
 )
-from integration.case_registry import DEFAULT_E2E_CASES  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 INTEGRATION = Path(__file__).resolve().parent
@@ -68,11 +69,29 @@ VERIFIERS = {
     "agentscope/runtime": ["--demo", "runtime"],
     "agentscope/runtime/multi_agent": ["--demo", "runtime-multi"],
     "agentscope/agent_service": ["--demo", "agent-service"],
+    "langgraph/a2a": ["--demo", "langgraph-a2a"],
+    "langgraph/a2a/provider": ["--demo", "langgraph-a2a"],
+    "langgraph/a2a/consumer": ["--demo", "langgraph-a2a"],
+    "langgraph/a2a-auto-discovery": ["--demo", "langgraph-auto-discovery"],
+    "langgraph/remote_graph": ["--demo", "langgraph-remote-graph"],
+    "langgraph/mcp": ["--demo", "langgraph-mcp"],
+    "langgraph/mcp/agent": ["--demo", "langgraph-mcp-agent"],
+    "langgraph/skill/published": ["--demo", "langgraph-published"],
+    "langgraph/skill/mounted": ["--demo", "langgraph-mounted"],
+    "langgraph/skill/console_agent": ["--demo", "langgraph-skill-console"],
+    "langgraph/a2a/dynamic_skill": ["--demo", "langgraph-dynamic-skill-a2a"],
+    "langgraph/a2a/agentcard": ["--demo", "langgraph-agentcard"],
 }
-INTEGRATION_ONLY_VERIFIERS = {"agentscope/a2a/dynamic_skill"}
+INTEGRATION_ONLY_VERIFIERS = {
+    "agentscope/a2a/dynamic_skill",
+    "langgraph/a2a/dynamic_skill",
+    "langgraph/a2a/agentcard",
+}
 GROUPS = {
     "": list(DEFAULT_E2E_CASES),
-    "agentscope": list(DEFAULT_E2E_CASES),
+    "agentscope": [
+        case for case in DEFAULT_E2E_CASES if case.startswith("agentscope/")
+    ],
     "agentscope/a2a": [
         "agentscope/a2a",
         "agentscope/a2a/provider",
@@ -89,6 +108,17 @@ GROUPS = {
         "agentscope/skill/published",
         "agentscope/skill/mounted",
         "agentscope/skill/console_agent",
+    ],
+    "langgraph": [
+        case for case in DEFAULT_E2E_CASES if case.startswith("langgraph/")
+    ],
+    "langgraph/a2a": [
+        "langgraph/a2a", "langgraph/a2a/provider", "langgraph/a2a/consumer",
+        "langgraph/a2a/dynamic_skill", "langgraph/a2a/agentcard",
+    ],
+    "langgraph/mcp": ["langgraph/mcp", "langgraph/mcp/agent"],
+    "langgraph/skill": [
+        "langgraph/skill/published", "langgraph/skill/mounted", "langgraph/skill/console_agent",
     ],
 }
 REAL_VERIFIERS = {name: [*arguments, "--real"] for name, arguments in VERIFIERS.items()}
@@ -226,7 +256,15 @@ def verification_targets(name, only, groups=None):
     return list(dict.fromkeys(selected))
 
 
+def validate_retain_targets(targets):
+    """Allow retaining every expanded target in a case selection."""
+    if not targets:
+        raise ValueError("--retain requires at least one E2E case")
+
+
 def run_process(directory, entry, arguments, action, timeout, retain=False):
+    if retain:
+        return _run_retained_process(directory, entry, arguments, action, timeout)
     run = new_run_directory(directory, action)
     work = run / "work"
     work.mkdir()
@@ -237,10 +275,7 @@ def run_process(directory, entry, arguments, action, timeout, retain=False):
         PYTHONUNBUFFERED="1",
         PYTHONDONTWRITEBYTECODE="1",
     )
-    if retain:
-        env["POLARIS_E2E_RETAIN"] = "1"
-    else:
-        env.pop("POLARIS_E2E_RETAIN", None)
+    env.pop("POLARIS_E2E_RETAIN", None)
     env["PYTHONPATH"] = os.pathsep.join(
         filter(None, [str(REPO / "src"), str(REPO), env.get("PYTHONPATH", "")])
     )
@@ -357,6 +392,142 @@ def run_process(directory, entry, arguments, action, timeout, retain=False):
         flush=True,
     )
     return 128 + interrupted if interrupted else 124 if timed_out else code
+
+
+def _run_retained_process(directory, entry, arguments, action, timeout):
+    """Start one verifier and detach it after it reports a retained process."""
+    run = new_run_directory(directory, action)
+    work = run / "work"
+    work.mkdir()
+    ready_path = run / "retained.ready.json"
+    env = os.environ.copy()
+    env.update(
+        POLARIS_DEMO_RUN_DIR=str(run),
+        POLARIS_DEMO_DIRECTORY=str(directory),
+        POLARIS_E2E_RETAIN="1",
+        POLARIS_E2E_RETAIN_READY_FILE=str(ready_path),
+        PYTHONUNBUFFERED="1",
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(REPO / "src"), str(REPO), env.get("PYTHONPATH", "")])
+    )
+    print(f"{action.upper()} {directory.relative_to(CASES_ROOT) or '.'}", flush=True)
+    print(f"Run: {run}", flush=True)
+    print(f"Logs: {run / 'polaris' / 'log'}", flush=True)
+    print(f"AI logs: {run / 'polaris' / 'log' / 'ai'}", flush=True)
+    print(f"Backups: {run / 'polaris' / 'backup'}", flush=True)
+    command = [sys.executable, str(entry), *arguments]
+    process_options = (
+        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        if os.name == "nt"
+        else {"start_new_session": True}
+    )
+    log_path = run / "console.log"
+    logfile = log_path.open("w", encoding="utf-8")
+    process = subprocess.Popen(
+        command,
+        cwd=work,
+        env=env,
+        stdout=logfile,
+        stderr=subprocess.STDOUT,
+        text=True,
+        **process_options,
+    )
+    timed_out = False
+    interrupted = None
+    code = None
+    retained = False
+    retained_pid = process.pid
+
+    def stop_tree(force=False):
+        if os.name == "nt":
+            try:
+                root = psutil.Process(process.pid)
+                try:
+                    targets = root.children(recursive=True) + [root]
+                except (psutil.AccessDenied, psutil.NoSuchProcess):
+                    targets = [root]
+                for target in targets:
+                    try:
+                        target.kill() if force else target.terminate()
+                    except (psutil.AccessDenied, psutil.NoSuchProcess):
+                        pass
+            except psutil.NoSuchProcess:
+                pass
+            return
+        try:
+            os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    def interrupt(signum, _frame):
+        nonlocal interrupted
+        interrupted = signum
+        stop_tree()
+
+    old_handlers = {
+        value: signal.signal(value, interrupt) for value in (signal.SIGINT, signal.SIGTERM)
+    }
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            if ready_path.is_file():
+                try:
+                    payload = json.loads(ready_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    payload = None
+                if isinstance(payload, dict) and process.poll() is None:
+                    reported_pid = payload.get("pid")
+                    if isinstance(reported_pid, int) and reported_pid > 0:
+                        retained_pid = reported_pid
+                    retained = True
+                    code = 0
+                    break
+            code = process.poll()
+            if code is not None:
+                break
+            if interrupted is not None:
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                stop_tree()
+                break
+            time.sleep(0.05)
+    finally:
+        for value, handler in old_handlers.items():
+            signal.signal(value, handler)
+        logfile.close()
+        if not retained and process.poll() is None:
+            stop_tree()
+            try:
+                process.wait(timeout=TERMINATE_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                stop_tree(force=True)
+                process.wait()
+    if code is None:
+        code = process.wait()
+    if interrupted is not None:
+        code = 128 + interrupted
+    elif timed_out:
+        code = 124
+    result = {
+        "entry": str(entry.relative_to(REPO)),
+        "exit_code": code,
+        "timed_out": timed_out,
+        "interrupted": interrupted,
+        "action": action,
+        "retained": retained,
+    }
+    if retained:
+        result["pid"] = retained_pid
+    (run / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    suffix = f" (retained pid {retained_pid})" if retained else ""
+    print(
+        f"{'PASS' if code == 0 and not timed_out and not interrupted else 'FAIL'} {directory.relative_to(CASES_ROOT)}{suffix}",
+        flush=True,
+    )
+    return code
 
 
 def log_files(scope):
@@ -642,11 +813,53 @@ def owned_processes(scope):
     return list(found.values()), stale
 
 
+def owned_skill_states(scope):
+    """Return recorded case Skill fixtures that passed local record validation."""
+    found = []
+    for directory in directories(scope):
+        root = directory / ".runtime" / "skills"
+        if (
+            root.is_symlink()
+            or not root.exists()
+            or not contained(root.resolve(), directory.resolve())
+        ):
+            continue
+        for path in sorted(root.glob("*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                created = data.get("created")
+                skill = created.get("skill") if isinstance(created, dict) else None
+                namespace = data.get("namespace")
+                fixture_id = data.get("fixture_id")
+                name = skill.get("name") if isinstance(skill, dict) else None
+                if (
+                    not isinstance(namespace, str)
+                    or not namespace
+                    or not isinstance(fixture_id, str)
+                    or not fixture_id
+                    or not isinstance(name, str)
+                    or not name
+                ):
+                    continue
+                found.append({
+                    "path": path,
+                    "namespace": namespace,
+                    "name": name,
+                    "version": str(skill.get("version", "") or ""),
+                    "fixture_id": fixture_id,
+                    "console": data.get("console", ""),
+                })
+            except (OSError, ValueError, TypeError):
+                continue
+    return found
+
+
 def cleanup(scope, args):
     processes, _ = owned_processes(scope)
     keep_logs = getattr(args, "keep_logs", False)
     delete_services = getattr(args, "delete_services", False)
     services = test_services(scope) if delete_services else None
+    skills = owned_skill_states(scope) if delete_services else []
     directories_to_clean = directories(scope)
     if include_legacy_examples():
         directories_to_clean += legacy_example_directories(scope)
@@ -672,10 +885,15 @@ def cleanup(scope, args):
             print(f"Service: {address} {service.namespace}/{service.name}")
         for service, reason in skipped_services:
             print(f"Skipped service: {service.namespace}/{service.name} ({reason})")
+    for skill in skills:
+        print(
+            f"Skill: {skill['namespace']}/{skill['name']}"
+            + (f"@{skill['version']}" if skill["version"] else ""),
+        )
     if args.dry_run:
         print("Dry run; nothing changed.")
         return 0
-    if not targets and not processes and not safe_services:
+    if not targets and not processes and not safe_services and not skills:
         print("Nothing to clean.")
         return 0
     if not args.force:
@@ -719,6 +937,8 @@ def cleanup(scope, args):
         except psutil.NoSuchProcess:
             pass
     psutil.wait_procs(alive, timeout=2)
+    for _, record in processes:
+        record.unlink(missing_ok=True)
     if services is not None and safe_services:
         address = services[0]
         deleted, changed = delete_test_services(address, safe_services)
@@ -726,6 +946,28 @@ def cleanup(scope, args):
             print(f"Deleted service: {service.namespace}/{service.name}")
         for service, reason in changed:
             print(f"Skipped service: {service.namespace}/{service.name} ({reason})")
+    if skills:
+        from integration.cloud import fixtures as cloud_fixtures
+
+        for skill in skills:
+            try:
+                console = cloud_fixtures.ConsoleClient(skill["console"], timeout=20)
+                errors = cloud_fixtures.cleanup_skill(
+                    console,
+                    skill["namespace"],
+                    {"name": skill["name"]},
+                    skill["fixture_id"],
+                )
+            except Exception as error:  # noqa: BLE001 - report and keep the record
+                errors = [str(error)]
+            if errors:
+                print(
+                    f"Skipped Skill: {skill['namespace']}/{skill['name']} "
+                    f"({'; '.join(errors)})",
+                )
+                continue
+            skill["path"].unlink(missing_ok=True)
+            print(f"Deleted Skill: {skill['namespace']}/{skill['name']}")
     if keep_logs:
         print("Kept logs.")
         return 0
@@ -736,7 +978,7 @@ def cleanup(scope, args):
             shutil.rmtree(path)
         print(f"Removed: {path}")
     for directory in directories_to_clean:
-        for relative in (".runtime/resources", ".runtime"):
+        for relative in (".runtime/resources", ".runtime/skills", ".runtime"):
             path = directory / relative
             try:
                 path.rmdir()
@@ -762,7 +1004,7 @@ def main():
     verify_e2e.add_argument(
         "--retain",
         action="store_true",
-        help="keep the A2A provider process running after successful verification",
+        help="keep provider or server processes for every selected case until cleanup",
     )
     logs = commands.add_parser("logs", help="list retained console and SDK logs")
     logs.add_argument("--tail", type=int, default=0, help="show the last N lines of each file")
@@ -810,11 +1052,11 @@ def main():
             parser.error("--timeout must be between 0 and 3600 seconds")
         if args.action == "verify-e2e":
             targets = verification_targets(name, args.only, groups=REAL_GROUPS)
-            if args.retain and targets not in (
-                ["agentscope/a2a"],
-                ["agentscope/a2a/provider"],
-            ):
-                parser.error("--retain requires exactly one A2A provider target")
+            if args.retain:
+                try:
+                    validate_retain_targets(targets)
+                except ValueError as error:
+                    parser.error(str(error))
             failed = []
             for target in targets:
                 arguments = REAL_VERIFIERS[target]

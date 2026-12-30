@@ -33,6 +33,8 @@ MCP Server 先监听 → Provider 注册并启动自动心跳 → Resolver 发�
 `MCP echo: hello over MCP`。离线额外断言 1 次注册、1 次反注册且 Stub 无残留实例。
 `finally` 关闭 Client、反注册、停止 Server 并销毁 Context；本 case 没有独立
 的端口 connect 探测断言，监听关闭由关闭流程完成。真实服务对象可能保留。
+真实 `--retain` 在完成验证后启动并保留独立的 `--serve-only` MCP Server
+进程，直到 cleanup 停止进程并反注册实例。
 
 每次运行保留 `console.log`、`verification.log`、`result.json`、SDK 日志与
 `polaris/log/ai/mcp/` 分类日志。

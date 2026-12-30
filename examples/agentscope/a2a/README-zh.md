@@ -20,4 +20,4 @@ Provider 也可通过 `--registration-port` 覆盖注册身份端口。同 IP �
 
 真实验证需 `POLARIS_SERVER_ADDRESS`，服务 token 可为空。
 使用唯一服务名、本机动态端口和 TTL 1 秒，验证注册、发现、调用和退出反注册。
-细节见 [test.md](/integration/cases/agentscope/a2a/test.md)。
+细节见 [test.md](../../../integration/cases/agentscope/a2a/test.md)。

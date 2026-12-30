@@ -130,11 +130,10 @@ class PolarisLangGraphResolver:
                 )
             for instance in instances:
                 metadata = instance.get_metadata()
-                registered_graph = metadata.get(META_GRAPH_ID, "").strip()
-                if registered_graph and registered_graph != graph_id:
+                if metadata.get(META_GRAPH_ID, "").strip() != graph_id:
                     continue
-                protocol = metadata.get(META_PROTOCOL, "").strip() or instance.get_protocol().strip()
-                path = metadata.get(META_PATH, "").strip() or "/"
+                protocol = metadata.get(META_PROTOCOL, "").strip()
+                path = metadata.get(META_PATH, "").strip()
                 if protocol not in ("http", "https") or not path.startswith("/"):
                     self.logger.warning_throttled(
                         ("invalid-endpoint", service, instance.get_host(), instance.get_port()),

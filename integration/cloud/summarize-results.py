@@ -70,17 +70,23 @@ def collect_results(root: Path) -> dict:
             }
             result["status"] = result_status(result)
             results.append(result)
-    monitoring_summary = load_json(root / "monitoring" / "summary.json")
-    monitoring_results = monitoring_summary.get("results")
-    if isinstance(monitoring_results, list):
-        for item in monitoring_results:
-            if not isinstance(item, dict):
-                continue
-            result = dict(item)
-            result["scenario"] = result.get("scenario") or "agentscope/monitoring"
-            result["path"] = "monitoring/summary.json"
-            result["status"] = result_status(result)
-            results.append(result)
+    monitoring_summaries = []
+    for directory in ("monitoring", "monitoring-agentscope", "monitoring-langgraph"):
+        path = root / directory / "summary.json"
+        summary = load_json(path)
+        if not summary:
+            continue
+        monitoring_summaries.append(summary)
+        monitoring_results = summary.get("results")
+        if isinstance(monitoring_results, list):
+            for item in monitoring_results:
+                if not isinstance(item, dict):
+                    continue
+                result = dict(item)
+                result["scenario"] = result.get("scenario") or "agentscope/monitoring"
+                result["path"] = path.relative_to(root).as_posix()
+                result["status"] = result_status(result)
+                results.append(result)
     passed = sum(1 for item in results if item["status"] == "passed")
     collected = {
         "passed": passed,
@@ -88,9 +94,10 @@ def collect_results(root: Path) -> dict:
         "results": results,
         "missing_results": not results,
     }
-    for key in ("metrics_verified", "series", "samples"):
-        if key in monitoring_summary:
-            collected[key] = monitoring_summary[key]
+    if monitoring_summaries:
+        collected["metrics_verified"] = all(row.get("metrics_verified") for row in monitoring_summaries)
+        for key in ("series", "samples"):
+            collected[key] = sum(int(row.get(key, 0) or 0) for row in monitoring_summaries)
     return collected
 
 

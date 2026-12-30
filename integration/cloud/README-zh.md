@@ -2,22 +2,24 @@
 
 [English](README.md)
 
-这套脚本把本地 SDK、示例和集成验证打成自包含部署包，上传到测试环境后连接
-真实 Polaris 完成两套云端验证：
+这套脚本把当前 checkout 的本地 SDK、示例和集成验证打成自包含部署包，
+上传到测试环境后连接真实 Polaris 完成两套云端验证：
 
-- `run-e2e.sh`：统一云端入口。默认运行全部 AgentScope E2E 用例，并包含
-  `agentscope/monitoring` 监控验证；监控在云端默认使用 Push 模式。
+- `run-e2e.sh`：统一云端入口。默认运行全部 25 个 E2E 用例（含 10 个 LangGraph
+  用例），并包含 `agentscope/monitoring` 和 `langgraph/monitoring` 监控验证；
+  监控在云端默认使用 Push 模式。
 - `run-monitoring-e2e.sh`：A2A/MCP v2 调用监控 Push 验证。注册确定性的
   Agent 与 MCP Provider，经回环中继把批次推送到真实 Pushgateway，校验批次接收结果
   与七项指标。
 
 两种入口都会回收日志、结果摘要和资源归属记录。
 
-部署包不会部署 Polaris Server。测试环境的服务端必须已经支持 AI Agent
-目录查询、按 token 过滤可见服务，以及选中服务的一次性实例查询；否则场景会
-明确失败，不会回退到离线 Stub。
+部署包不会部署 Polaris Server。自动搜索 E2E 要求测试环境的服务端支持 AI Agent
+目录查询、按 token 过滤可见服务和一次性实例查询；监控用例与 RemoteGraph 基础
+调用只依赖实例 AgentCard、MCP Service Contract 和原生 Runs 实例，不依赖目录
+快照。服务端不支持目录时自动搜索场景明确失败，不会回退到离线 Stub。
 
-完整云端测试流程、默认 16 项用例、fixture 生命周期、判定标准和异常清理见
+完整云端测试流程、默认 27 项用例、fixture 生命周期、判定标准和异常清理见
 部署包内（与仓库路径相同）的 `integration/cloud/test.md`。本文档重点说明
 打包、上传、运行选项、资源清理和日志回传。
 
@@ -51,6 +53,7 @@ integration/cloud/dist/polaris-python-ai-cloud-<version>-<commit>[-dirty]-<time>
 
 - `polaris.api.agent_discovery`、目录 flow 和模型。
 - `polaris_ai.a2a.auto_discovery`、链路上下文和 AgentScope 工具中间件。
+- `polaris_ai.langgraph` 的注册、解析、`RemoteGraph`、自动搜索及原生工具。
 - Core v2 监控 reporter、Prometheus 插件和配置。
 - `polaris_ai.monitoring`、`metrics`、A2A/MCP observation。
 
@@ -129,6 +132,9 @@ POLARIS_TOKEN=<optional-sdk-token> \
   --timeout 120 --runs-root /data/monitoring-runs
 ```
 
+- 只验证 LangGraph 可运行 `./run-e2e.sh --only langgraph/monitoring --server '<host>:8091'`。
+  独立入口使用 `--framework langgraph`，并支持 `--retain` 保留进程和资源。
+  LangGraph 的 `mixed` 输出 10 组 / 70 个样本，`success` 输出 6 组 / 42 个样本。
 - 默认场景为 `mixed`，产生 8 组序列 / 56 个样本，覆盖 Agent
   `SendMessage`、`SendStreamingMessage`、MCP `search`/`lookup`、HTTP 403/503
   和 HTTP 200 Tool Error。
@@ -138,7 +144,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
   `--pushgateway-address`。Pushgateway 返回 HTTP 200/202 即视为接收成功；
   若返回非空的 `X-Polaris-Metrics-Accepted-Batch-ID`，则必须与批次号一致。
 - 脚本会创建并清理本次运行独占的 `AI_AGENT`、`MCP_SERVER` 服务和
-  Service Contract；失败时同样自动清理。`--keep-remote` 保留资源后，可用
+  Service Contract；失败时同样自动清理。`--keep-remote` 或 `--retain`
+  保留资源后，可用
   `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>` 精确删除，详见
   [清理监控验证资源](#清理监控验证资源)。
 - 运行产物包括 `provider.log`、`caller.log`、`push-relay.log`、
@@ -147,8 +154,8 @@ POLARIS_TOKEN=<optional-sdk-token> \
 
 ## 云端运行
 
-默认运行全部用例（15 个 AgentScope E2E 用例 + `agentscope/monitoring` 监控
-Push 验证）：
+默认运行 15 个 AgentScope 和 10 个 LangGraph E2E 用例，再执行两个框架的
+监控 Push 用例。
 
 ```bash
 POLARIS_SERVICE_TOKEN=<optional-service-token> \
@@ -159,7 +166,7 @@ POLARIS_TOKEN=<optional-sdk-token> \
 监控在云端默认使用 Push 模式，Pushgateway 地址默认取
 `http://<polaris-host>:9091`，可通过 `--pushgateway-address` 或
 `POLARIS_PUSHGATEWAY_ADDRESS` 覆盖。`--only` 可手动指定部分用例或分组，
-也支持单独选择 `agentscope/monitoring`：
+也支持单独选择 `agentscope/monitoring` 或 `langgraph/monitoring`。
 
 ```bash
 # 只运行指定 E2E 用例或分组
@@ -171,7 +178,7 @@ POLARIS_TOKEN=<optional-sdk-token> \
 # 只运行监控（云端固定 Push，默认 mixed 场景）
 ./run-e2e.sh \
   --server <polaris-host>:8091 \
-  --only agentscope/monitoring \
+  --only langgraph/monitoring \
   --pushgateway-address http://<pushgateway>:9091
 
 # 显式指定 --all 与默认行为相同：运行全部 E2E 用例和监控 Push 验证
@@ -179,7 +186,29 @@ POLARIS_TOKEN=<optional-sdk-token> \
   --server <polaris-host>:8091 \
   --namespace polaris-python-integration \
   --all
+
+# 保留单个 E2E 用例及其监控资源
+./run-e2e.sh --server <polaris-host>:8091 \
+  --only agentscope/a2a/provider,agentscope/monitoring --retain
+
+# 保留整组 LangGraph E2E 与监控进程和资源
+./run-e2e.sh --server <polaris-host>:8091 \
+  --only langgraph --retain
 ```
+
+`--retain` 会同时透传到 E2E 和监控阶段。E2E 阶段保留自建 Provider/Server
+进程，监控阶段保留 Provider 进程与独占的远端服务和 MCP Service Contract。
+`--retain` 支持单个用例、逗号分隔的多个用例、框架或父分组以及 `--all`。分组会
+展开成多个用例，每个成功且启动服务的用例各自留下一个完整验证进程及其 SDK
+Context、线程和连接，进程分别记录在对应 case 的 `.runtime/processes` 下。
+`--retain` 下自动准备的共享 E2E fixture（包括共享已发布 Skill）也会保留，
+LangGraph Skill/动态挂载/AgentCard 和 AgentScope 相关用例继续复用同一个
+Skill，因此挂载关系保持有效并在技能管理页面可见。验证结束后用
+`./cleanup.sh --force --delete-services` 停止全部进程并统一清理普通 E2E 服务、
+保留的共享 fixture 与监控资源。只需清理单个监控
+运行时，使用 `./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>`。仍可通过
+环境变量传入外部 Skill、Agent 或 MCP 资源，并使用 `--no-prepare-fixtures` 跳过
+自动准备。
 
 默认全量或 `--all` 会先调用 `integration/cloud/fixtures.py` 在目标
 namespace 准备并校验；`--only` 选择依赖 Skill/MCP 的 case（例如
@@ -198,7 +227,8 @@ fixture。自动准备的内容包括：
 `POLARIS_SKILL_VERSION`。fixture 名称带 UTC 时间和随机后缀，服务/技能记录
 `polaris.python.ai.e2e.owner` 与 `fixture_id` 归属元数据。`run-e2e.sh` 把
 创建的资源记录在 `cloud-runs/<run-id>/fixtures.json`，验证结束后（包括验证
-失败）自动删除；准备阶段失败时不会启动验证，并会清理已创建的部分资源。
+失败）自动删除；使用 `--retain` 时保留到显式 cleanup，不再随退出删除。准备阶段
+失败时不会启动验证，并会清理已创建的部分资源。
 
 已有的外部资源不会被覆盖或删除：
 
@@ -251,8 +281,8 @@ POLARIS_E2E_NAMESPACE=polaris-python-integration \
 
 ## 用例总览
 
-`./run-e2e.sh` 默认（以及显式 `--all`）按以下顺序运行 15 个真实 Polaris
-E2E 用例和 1 个云端 Push 监控用例；E2E 用例在独立子进程中执行并追加
+`./run-e2e.sh` 默认（以及显式 `--all`）按以下顺序运行 25 个真实 Polaris
+E2E 用例和 2 个云端 Push 监控用例。E2E 用例在独立子进程中执行并追加
 `--real`。用例的完整断言与资源说明见 [总说明的用例总览](../test.md)
 及每个用例链接的 `test.md`。
 
@@ -273,11 +303,29 @@ E2E 用例和 1 个云端 Push 监控用例；E2E 用例在独立子进程中执
 | 13 | `agentscope/skill/mounted` | 从 AI Agent 服务挂载元数据加载 Skill | `POLARIS_AGENT_SERVICE` |
 | 14 | `agentscope/skill/console_agent` | Console Agent 加载 Skill 并回答 `/skill-list`、`/skill <name>` | 已发布 Skill |
 | 15 | `agentscope/agent_service` | Agent Service `/health`、多 session `/chat` 与反注册验证 | 已发布 Skill |
-| 16 | `agentscope/monitoring` | A2A/MCP v2 七项调用指标云端 Push 验证（默认 `mixed`，8 组/56 样本） | 无 |
+| 16 | `langgraph/a2a` | LangGraph A2A Provider/Consumer 已知服务注册、AgentCard 发现与调用 | 无 |
+| 17 | `langgraph/a2a-auto-discovery` | 静态 A2A 调用、动态选人及 AgentScope 和 LangGraph Provider 回包 | 无 |
+| 18 | `langgraph/remote_graph` | graph 注册、健康解析、原生 `RemoteGraph` 调用与指标归属，不依赖 AI Agent 目录 | 无 |
+| 19 | `langgraph/mcp` | MCP 实例发现、契约读取与禁用 Tool 校验（离线严格断言） | 已注册 MCP 服务 |
+| 20 | `langgraph/mcp/agent` | 原生图调用真实 MCP Server | 无 |
+| 21 | `langgraph/skill/published` | 自建独立 LangGraph Agent 服务，从共享 Skill 加载并通过 A2A 返回列表和正文 | 已发布 Skill |
+| 22 | `langgraph/skill/mounted` | 自建独立 LangGraph Agent 服务，挂载共享 Skill 并按挂载版本加载 | 已发布 Skill |
+| 23 | `langgraph/skill/console_agent` | 自建独立 LangGraph Agent 服务，同一张图连续处理四次共享 Skill 请求 | 已发布 Skill |
+| 24 | `langgraph/a2a/dynamic_skill` | 自建 LangGraph Agent 服务，动态挂载共享 Skill 并验证热生效 | 已发布 Skill |
+| 25 | `langgraph/a2a/agentcard` | 自建 Agent/MCP，挂载共享 Skill 并验证显式 AgentCard 发布和跨框架调用 | 已发布 Skill |
+| 26 | `agentscope/monitoring` | A2A/MCP v2 七项调用指标云端 Push 验证（默认 `mixed`，8 组/56 样本） | 无 |
+| 27 | `langgraph/monitoring` | A2A/MCP/RemoteGraph v2 七项调用指标云端 Push 验证（默认 `mixed`，10 组/70 样本） | 无 |
+
+单独运行 LangGraph 用例可执行
+`./run-e2e.sh --server <host>:8091 --only langgraph`，或用
+`--only langgraph/a2a`、`--only langgraph/a2a-auto-discovery`、
+`--only langgraph/remote_graph` 或 `--only langgraph/monitoring` 选择单项。
+用例自行启动 Provider。
+[LangGraph 验证步骤](../cases/langgraph/test.md)
 
 `agentscope/a2a/provider` 与 `agentscope/a2a/consumer` 是 `agentscope/a2a`
-分组的子选择器，不在默认 16 项中单独重复执行。各 E2E 用例的详细文档位于
-`integration/cases/agentscope/<case>/test.md`。
+分组的子选择器，不在默认 27 项中单独重复执行。各 E2E 用例的详细文档位于
+`integration/cases/<framework>/<case>/test.md`。
 
 ## 运行产物
 
@@ -297,7 +345,8 @@ cloud-runs/<run-id>/
 ├── fixtures-sdk/
 ├── logs/
 │   └── agentscope/a2a-auto-discovery/verify-e2e-.../
-├── monitoring/
+├── monitoring-agentscope/
+├── monitoring-langgraph/
 │   ├── manifest.json
 │   ├── summary.json
 │   ├── analysis.txt
@@ -311,6 +360,10 @@ cloud-runs/<run-id>/
 │   └── push.mcp.metrics
 └── runtime-records/
 ```
+
+`fixtures-cleanup.log` 仅在非 `--retain` 的自动清理阶段生成；`--retain` 时
+`manifest.json` 记录 `fixtures.retained=true`，共享 fixture 留待
+`cleanup.sh --force --delete-services` 清理。
 
 `summary.json` 汇总每个 case 的退出码、超时和中断状态，并在监控选中时包含
 `metrics_verified`、`series`、`samples` 汇总。建议排查顺序：
@@ -365,15 +418,17 @@ integration/cloud/.build/  # 临时构建目录、wheel、requirements 和 stagi
 
 ### 清理监控验证资源
 
-监控用例（`agentscope/monitoring`）创建的 Agent/MCP 服务和 MCP Service
+两个监控用例创建的 Agent/MCP 服务和 MCP Service
 Contract 记录在对应运行目录的 `resources.json` 中，由
-`cleanup-monitoring.sh` 清理；普通 E2E 用例的
-`./cleanup.sh --delete-services` 不处理这些资源。
+`cleanup-monitoring.sh` 清理。`./cleanup.sh --delete-services` 会先清理普通
+E2E，再调用 `cleanup-monitoring.sh`，因此一条命令即可覆盖两类资源。只需清理
+监控资源或指定单个监控运行时，仍可直接使用 `cleanup-monitoring.sh`。
 
 监控验证正常结束（包括验证失败）时会自动反注册实例并删除归属资源，无需手工
-清理。只有在单独运行 `./run-monitoring-e2e.sh --keep-remote` 保留了资源，
-或验证进程被强制中断、自动清理未完成时，才需要手工执行清理。请在运行该次
-验证的同一解压部署包目录中执行以下命令。
+清理。只有使用 `./run-e2e.sh --retain`、`./run-monitoring-e2e.sh --retain`
+或 `./run-monitoring-e2e.sh --keep-remote` 保留了资源，或验证进程被强制中断、
+自动清理未完成时，才需要手工执行清理。请在运行该次验证的同一解压部署包目录中
+执行以下命令。
 
 先预览将要删除的资源（`--dry-run` 不修改远端）：
 
@@ -384,8 +439,8 @@ Contract 记录在对应运行目录的 `resources.json` 中，由
 # 单独运行 run-monitoring-e2e.sh 时，运行目录为 cloud-runs/<run-id>
 ./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>
 
-# 通过 run-e2e.sh 统一运行时，监控子运行目录为 cloud-runs/<run-id>/monitoring
-./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring
+# 通过 run-e2e.sh 运行 LangGraph 时，子目录为 monitoring-langgraph。AgentScope 为 monitoring-agentscope
+./cleanup-monitoring.sh --dry-run --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
 
 确认预览结果后去掉 `--dry-run` 执行删除：
@@ -393,8 +448,19 @@ Contract 记录在对应运行目录的 `resources.json` 中，由
 ```bash
 ./cleanup-monitoring.sh
 ./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>
-./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring
+./cleanup-monitoring.sh --run-dir cloud-runs/<run-id>/monitoring-langgraph
 ```
+
+统一命令会同时预览或清理普通 E2E 与监控资源：
+
+```bash
+./cleanup.sh --dry-run --delete-services
+./cleanup.sh --force --delete-services
+```
+
+`--dry-run` 会透传给监控清理。不带 `--delete-services` 时，`cleanup.sh` 不会
+扫描监控运行目录，也不会删除监控远端资源。普通 E2E 清理失败后，脚本仍会
+尝试监控清理，并优先返回 E2E 的失败状态。
 
 `cleanup-monitoring.sh` 会读取运行目录中的 `manifest.json` 和
 `resources.json`，只删除归属 metadata 匹配的 Agent/MCP 服务和 MCP Service
@@ -407,13 +473,14 @@ Contract，并在运行目录写入 `cleanup-result.json`。它不会删除 name
 一致的 `POLARIS_CONSOLE_TOKEN`、`POLARIS_SERVICE_TOKEN`（或
 `POLARIS_E2E_SERVICE_TOKEN`）和 `POLARIS_TOKEN`。
 
-### 清理普通 E2E 的远端 Polaris 资源
+### 清理普通 E2E 与监控的远端 Polaris 资源
 
-普通 AgentScope E2E 用例会反注册自己启动的 Provider 实例，但默认保留远端
-服务对象；监控验证资源由上一节的 `cleanup-monitoring.sh` 清理。这里的
-`cleanup.sh` 只处理有本次 E2E 运行归属记录的资源。执行前需要先指向本次验证
-的注册中心和 namespace，并进入运行该次 `run-e2e.sh` 的同一解压目录（清理
-脚本读取该目录下 `integration/cases/**/.runtime/resources` 中的归属记录）：
+普通 E2E 用例会反注册自己启动的 Provider 实例，但默认保留远端
+服务对象，其归属记录位于 `integration/cases/**/.runtime/resources`。监控归属
+记录位于 `cloud-runs/**/resources.json`，监控清理还会停止
+`retained-processes.json` 中 PID、创建时间和命令仍匹配的保留进程。执行前需要
+先指向本次验证的注册中心和 namespace，并进入运行该次 `run-e2e.sh` 的同一
+解压目录：
 
 ```bash
 cd <运行验证时使用的部署包目录>
@@ -443,13 +510,20 @@ export POLARIS_E2E_NAMESPACE=polaris-python-integration
 `cleanup.sh` 的行为边界：
 
 - 不带 `--delete-services` 时只停止有归属记录的本地进程并清理本地
-  `.logs`、`.runtime/processes`，远端服务和实例不会删除；加 `--keep-logs`
-  则只停止进程并保留日志。
+  `.logs`、`.runtime/processes`，远端服务、共享 fixture 和实例不会
+  删除；加 `--keep-logs` 则只停止进程并保留日志。此时不会扫描监控运行目录。
 - 带 `--delete-services` 时，会重新核对每条记录中的注册中心、管理端、
   namespace、service ID 和实例列表；任一身份不一致或发现未记录实例时跳过
   该服务，并在输出中显示 `Skipped service: ...`，不会按名称前缀批量删除。
-- `--dry-run` 只打印将要处理的进程、目录和远端服务，不修改任何资源。
-  `--force` 只跳过交互确认，不会绕过归属校验。
+- 同时核对并删除 `cloud-runs/<run-id>/fixtures.json` 中因 `--retain` 保留的
+  共享 Skill、挂载
+  Agent、MCP 服务及契约；归属不匹配的记录会跳过。
+- 普通 E2E 清理完成后，`--delete-services` 会继续扫描 `cloud-runs` 下的监控
+  资源，停止身份匹配的保留进程，并删除有归属记录的 Agent、MCP、LangGraph
+  Remote 服务和 MCP Service Contract。
+- `--dry-run` 只打印普通 E2E、保留 fixture 和监控范围内将要处理的进程、目录、
+  服务和共享 Skill，不修改任何资源。`--force` 只跳过普通 E2E 的交互确认，不会绕过
+  归属校验。
 - 清理脚本不会删除 namespace，也不会删除外部预置的
   `POLARIS_SKILL_NAME`、`POLARIS_AGENT_SERVICE`、`POLARIS_MCP_SERVICE`。
 
@@ -460,10 +534,9 @@ export POLARIS_E2E_NAMESPACE=polaris-python-integration
 
 ### 清理 fixture 和云端运行产物
 
-`run-e2e.sh` 自动准备的 fixture（Skill、带挂载元数据的 AI Agent 服务、
-MCP 服务及其 Service Contract 与实例）同样不属于
-`./cleanup.sh --delete-services` 的处理范围，它会在每次运行结束时按
-`fixtures.json` 精确删除。如运行被强制中断或自动清理失败，使用该次运行的
+普通非 retain 运行会在结束时按 `fixtures.json` 自动删除自动准备的 fixture。
+使用 `--retain` 时，`./cleanup.sh --force --delete-services` 会同时清理
+`cloud-runs` 下保留的 fixture。如运行被强制中断或自动清理失败，使用该次运行的
 `fixtures.json` 手工清理：
 
 ```bash

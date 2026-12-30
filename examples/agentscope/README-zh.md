@@ -20,6 +20,7 @@
 - `a2a/state_resume`：持久化并恢复 `A2AAgentState`。
 - `mcp/agent`：启动自包含 MCP Server，注册到 Polaris 并真实调用 Tool。
 - `skill/console_agent`：带动态 Skill 刷新的交互式 Agent。
+- `skill/dynamic_agent`：以 mounted 模式运行 A2A Agent，服务挂载变更无需重启。
 - `runtime/multi_agent`：一个 Runtime 创建两个隔离 Agent，共享 Skill 快照。
 - `agent_service`：提供 `/health` 和 `/chat` 的精简 FastAPI Agent 服务。
 
@@ -56,4 +57,8 @@ Provider 可用 `--skill-source published|mounted` 切换 Skill 驱动模式，
 验证条件与产物记录在 `integration/cases/agentscope/`。
 
 `agentscope/monitoring` 提供无需模型密钥的 A2A/MCP 确定性调用场景，用于验证
-Core SDK v2 七项调用监控指标；见 [`monitoring/README-zh.md`](monitoring/README-zh.md)。
+Core SDK v2 七项调用监控指标；Provider 也供
+[`langgraph/monitoring/caller.py`](../langgraph/monitoring/caller.py) 使用。
+运行 `integration/monitoring/run-local.sh --framework agentscope --retain`
+可保留 Provider 与 Pull Caller 直到 `integration/monitoring/cleanup.sh` 清理；
+见 [`monitoring/README-zh.md`](monitoring/README-zh.md)。

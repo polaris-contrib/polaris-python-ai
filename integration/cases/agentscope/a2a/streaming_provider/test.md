@@ -29,8 +29,9 @@ Provider 监听并注册 → Probe 发现健康非隔离实例并校验卡片 �
 两条消息分别为 `weather in Shanghai` 与 `12 + 30`，验证拼接后的回复包含
 `Sunny` / `Shanghai` 和 `42`。time Tool 已装配，但本用例不调用它。
 
-消费端传入 `--message`，不运行交互 `launch_console`。最后取消 Provider，
-等待 Probe 确认实例移除，关闭 Server/Context；真实服务对象可能保留。
+消费端传入 `--message`，不运行交互 `launch_console`。默认验证最后取消
+Provider，等待 Probe 确认实例移除，关闭 Server/Context；真实 `--retain`
+保留 Provider 进程直到 cleanup。真实服务对象可能保留。
 该函数不做跨 context 隔离矩阵，也不独立等待心跳阈值；主断言是流式回复、
 注册/发现/反注册及后台线程退出。产物保留 `console.log`、`verification.log`、
 `result.json` 和 `polaris/log/ai/a2a/`。

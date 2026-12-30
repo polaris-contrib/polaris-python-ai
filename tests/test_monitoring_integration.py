@@ -21,8 +21,8 @@ import asyncio
 import io
 import json
 import os
-import signal
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -35,6 +35,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase, skipUnless
 from unittest.mock import patch
 
 import httpx
+import psutil
 
 from examples.agentscope.monitoring.caller import (
     NonStreamingResolverView,
@@ -49,6 +50,8 @@ from examples.agentscope.monitoring.scenario import (
     create_scenario_mcp_server,
     mcp_scenario_from_body,
 )
+from integration.monitoring import cleanup as monitoring_cleanup
+from integration.monitoring import run as monitoring_run
 from integration.monitoring.assertions import (
     V2_METRICS,
     expected_series,
@@ -57,7 +60,6 @@ from integration.monitoring.assertions import (
     verify_metrics,
 )
 from integration.monitoring.relay import PushRelay
-from integration.monitoring import run as monitoring_run
 from integration.monitoring.run import (
     _load_receipts,
     _validate_accepted,
@@ -527,6 +529,47 @@ class MonitoringRunLifecycleTests(TestCase):
             "--polaris-server", "127.0.0.1:8091",
         ])
         self.assertEqual(MCP_PROTOCOL_VERSION, args.protocol_version)
+
+    def test_retain_parser_and_monitoring_cleanup_stops_owned_process(self):
+        args = monitoring_run.parser().parse_args([
+            "--polaris-server", "127.0.0.1:8091",
+            "--retain",
+        ])
+        self.assertTrue(args.retain)
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+        )
+        try:
+            owned = psutil.Process(process.pid)
+            with tempfile.TemporaryDirectory() as directory:
+                run_dir = Path(directory)
+                (run_dir / "retained-processes.json").write_text(
+                    json.dumps({
+                        "processes": [{
+                            "name": "provider",
+                            "pid": owned.pid,
+                            "created": owned.create_time(),
+                            "command": owned.cmdline(),
+                        }],
+                    }),
+                    encoding="utf-8",
+                )
+                monitoring_cleanup._stop_retained_processes(run_dir, True)
+                self.assertTrue(process.poll() is None)
+                result = monitoring_cleanup._stop_retained_processes(run_dir, False)
+                self.assertFalse(process.wait(timeout=5) is None)
+                self.assertEqual(
+                    [{"name": "provider", "pid": owned.pid}],
+                    result["stopped"],
+                )
+                self.assertEqual(
+                    {"stopped": [], "skipped": []},
+                    monitoring_cleanup._stop_retained_processes(run_dir, False),
+                )
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
 
     def test_explicit_run_dir_refuses_stale_verification_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1017,6 +1060,7 @@ class CloudWrapperTests(TestCase):
         self.assertIn("agentscope/a2a-auto-discovery", auto_discovery_help.stdout)
         self.assertIn("agentscope/monitoring", auto_discovery_help.stdout)
         self.assertIn("--pushgateway-address", auto_discovery_help.stdout)
+        self.assertIn("--retain", auto_discovery_help.stdout)
         self.assertIn("default: all registered cases", auto_discovery_help.stdout)
 
         monitoring_help = self._run(
@@ -1025,6 +1069,7 @@ class CloudWrapperTests(TestCase):
         self.assertEqual(0, monitoring_help.returncode, monitoring_help.stderr)
         self.assertIn("--pushgateway-address", monitoring_help.stdout)
         self.assertIn("http://<server-host>:9091", monitoring_help.stdout)
+        self.assertIn("--retain", monitoring_help.stdout)
         self.assertIn("only support push", monitoring_help.stdout)
 
         rejected = self._run([
@@ -1119,7 +1164,13 @@ class CloudWrapperTests(TestCase):
                 cloud / "lib.sh",
             )
             fake_push = monitoring / "run-cloud-push.sh"
-            fake_push.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_push.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "printf '%s\\n' \"$@\" > \"${FAKE_PUSH_ARGS_FILE}\"\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
             fake_push.chmod(0o755)
             fake_summarizer = cloud / "summarize-results.py"
             fake_summarizer.write_text(
@@ -1144,6 +1195,8 @@ class CloudWrapperTests(TestCase):
             )
             fake_packer.chmod(0o755)
             env = os.environ.copy()
+            args_file = root / "fake-push-args.txt"
+            env["FAKE_PUSH_ARGS_FILE"] = str(args_file)
             env["PYTHONPATH"] = os.pathsep.join([
                 str(REPO_ROOT / "src"),
                 str(REPO_ROOT.parent / "polaris-python-agent-mcp-monitoring" / "src"),
@@ -1156,6 +1209,7 @@ class CloudWrapperTests(TestCase):
                     "--python", sys.executable,
                     "--runs-root", str(root / "cloud-runs"),
                     "--run-id", "run-fallback",
+                    "--retain",
                 ],
                 env=env,
                 cwd=root,
@@ -1164,6 +1218,13 @@ class CloudWrapperTests(TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertTrue((cloud / "summarizer-called").is_file())
             self.assertTrue((cloud / "packer-called").is_file())
+            self.assertIn("--retain", args_file.read_text(encoding="utf-8").splitlines())
+            manifest = json.loads(
+                (root / "cloud-runs" / "run-fallback" / "manifest.json").read_text(
+                    encoding="utf-8",
+                )
+            )
+            self.assertTrue(manifest["retain"])
 
 
 if __name__ == "__main__":
